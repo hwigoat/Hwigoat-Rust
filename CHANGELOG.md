@@ -2,7 +2,13 @@
 
 공개 베타 버전별 주요 변경 사항을 최신순으로 기록합니다.
 
-## [1.1.2](release-notes/v1.1.2.md) — Fullscreen Experience (개발 후보)
+## [1.2.0](release-notes/v1.2.0.md) — Everyday Experience (Release Candidate)
+- 콘텐츠 포커스에서 작동하는 네이티브 브라우저 단축키와 창별 이벤트 전달.
+- 열린 탭 검색, 탭 복제, 가운데 버튼 닫기, 번호/순환 전환.
+- 북마크 토글과 상태 표시, 방문 기록 개별 삭제, 설정 바로가기 및 단축키 안내.
+- 정식 출시 검증 기준 추가.
+
+## [1.1.2](release-notes/v1.1.2.md) — Fullscreen Experience
 - WebView2 네이티브 전체화면 이벤트를 통한 동영상 전체화면.
 - F11 브라우저 전체화면, Esc 복귀, 기존 창 상태 및 UI 복원.
 - 창별 전체화면 상태 관리, 비활성 탭 요청 제한 및 도킹 보호.

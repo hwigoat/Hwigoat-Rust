@@ -32,7 +32,8 @@ Windows x64 및 Microsoft Edge WebView2 Runtime이 필요합니다. 설치기는
 
 | 버전 | 핵심 변경 사항 |
 | --- | --- |
-| [1.1.2](release-notes/v1.1.2.md) | 동영상 및 F11 전체화면, 원래 창 복귀 (개발 후보) |
+| [1.2.0](release-notes/v1.2.0.md) | 네이티브 단축키, 탭 검색, 북마크 및 설정 편의성 (RC 후보) |
+| [1.1.2](release-notes/v1.1.2.md) | 동영상 및 F11 전체화면, 원래 창 복귀 |
 | [1.1.1](release-notes/v1.1.1.md) | 부드러운 탭 추적, 고정 커서 기준점, 도킹 표시 개선 |
 | [1.1.0](release-notes/v1.1.0.md) | 실시간 네이티브 탭 드래그 미리보기, 도킹 범위 확장, 블랙 테마, 안정화 |
 | [1.0.8](release-notes/v1.0.8.md) | 창 간 탭 합치기, 순서 조정 및 가시성 개선 |
@@ -51,3 +52,7 @@ Windows CI 빌드와 테스트는 통과했지만 실제 Windows에서 자동 �
 [개발·배포 관리 가이드](docs/RELEASING.md) · [보안 안내](SECURITY.md) · [GitHub Issues](https://github.com/hwigoat/Hwigoat-Rust/issues)
 
 문의 시 브라우저 버전, Windows 버전, 재현 순서 및 오류 메시지를 공유해 주세요. 쿠키, 비밀번호, 인증 토큰 또는 개인 정보는 포함하지 마세요.
+
+## 정식 출시 준비
+
+[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다.

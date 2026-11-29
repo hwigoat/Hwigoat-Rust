@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare 1.1.2 source and branding
+      - name: Prepare 1.2.0 source and branding
         run: |
           python -m pip install pillow
           if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
@@ -57,6 +57,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '1.1.1 source preparation failed' }
           python ci/prepare_112.py work
           if ($LASTEXITCODE -ne 0) { throw '1.1.2 source preparation failed' }
+          python ci/prepare_120.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
           python -m py_compile work/test_ui.py work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py
@@ -177,4 +179,4 @@ jobs:
             echo "::error::Missing version-specific release notes: $notes"
             exit 1
           fi
-          gh release create "v$VERSION" dist/*.exe dist/SHA256.txt dist/Cargo.lock dist/update.json dist/update.sig --repo "$REPO" --target "$COMMIT" --title "Hwigoat Rust $VERSION | Public Beta" --draft --prerelease --notes-file "$notes"
+          gh release create "v$VERSION" dist/*.exe dist/SHA256.txt dist/Cargo.lock dist/update.json dist/update.sig --repo "$REPO" --target "$COMMIT" --title "Hwigoat Rust $VERSION | $(if [ "$VERSION" = 1.2.0 ]; then echo Release Candidate; else echo Public Beta; fi)" --draft --prerelease --notes-file "$notes"
