@@ -36,7 +36,7 @@ edit('project/src/main.rs',[
     if c.action=="fullscreen"''',1),
 ('"ready"=>{},"new"|"private"=>{self.add(Entry{url:HOME.into(),title:"New tab".into()},c.action=="private");self.panel=false;}','''"ready"=>{},"new"|"private"=>{let private=c.action=="private"||self.tabs.get(self.active).map(|t|t.private).unwrap_or(false);self.add(Entry{url:HOME.into(),title:"New tab".into()},private);self.panel=false;},
 "next_tab"|"previous_tab"|"tab_number"=>{if !self.tabs.is_empty(){let n=self.tabs.len();self.active=match c.action.as_str(){"next_tab"=>(self.active+1)%n,"previous_tab"=>(self.active+n-1)%n,_=>match c.value.parse::<usize>(){Ok(9)=>n-1,Ok(i) if (1..=8).contains(&i)&&i<=n=>i-1,_=>self.active}};self.panel=false;}},
-"duplicate_tab"=>{if let Some(t)=self.tabs.get(self.active){let e=t.entry.clone();let private=t.private;self.add(e,private);self.panel=false;}},''',1),
+"duplicate_tab"=>{if let Some(t)=self.tabs.get(self.active){let e=t.entry.clone();let private=t.private;self.add(e,private);self.panel=false;}}''',1),
 ('"bookmark"=>{let t=&self.tabs[self.active];if !t.private&&!self.saved.bookmarks.iter().any(|e|e.url==t.entry.url){self.saved.bookmarks.push(t.entry.clone());self.notice="Bookmark saved".into();}}','''"bookmark"=>{let t=&self.tabs[self.active];if t.private{self.notice="시크릿 탭의 주소는 자동 저장하지 않습니다.".into();}
 else if allowed(&t.entry.url){if self.saved.bookmarks.iter().any(|e|e.url==t.entry.url){self.saved.bookmarks.retain(|e|e.url!=t.entry.url);self.notice="북마크 삭제됨".into();}else{self.saved.bookmarks.push(t.entry.clone());self.notice="북마크 저장됨".into();}}},''',1),
 ('"clear_history"=>self.saved.history.clear(),"panel"=>','"delete_history"=>self.saved.history.retain(|e|e.url!=c.value),"clear_history"=>self.saved.history.clear(),"panel"=>',1),

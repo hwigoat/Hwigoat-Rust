@@ -75,10 +75,12 @@ jobs:
       - name: Rust tests and optimized binary
         working-directory: work/project
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component rustfmt
           if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
           rustup target add x86_64-pc-windows-msvc --toolchain stable
           if ($LASTEXITCODE -ne 0) { throw 'Target setup failed' }
+          rustfmt +stable --edition 2021 --emit stdout src/main.rs | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Rust syntax preflight failed' }
           cargo +stable generate-lockfile
           if ($LASTEXITCODE -ne 0) { throw 'Lockfile failed' }
           cargo +stable test --locked --target x86_64-pc-windows-msvc
