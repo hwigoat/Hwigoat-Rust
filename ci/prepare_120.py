@@ -193,6 +193,7 @@ if(e.ctrlKey&&!e.altKey){
 ("case'l':$('address').focus();$('address').select();break;","case'l':if(state.panel)send('focus_address');else window.focusAddress();break;",1)
 ])
 edit('test_ui.py',[
+("Hwigoat Rust 1.2.0 Public Beta","Hwigoat Rust 1.2.0 RC",1),
 ("    page.locator('#address').fill('test query')",'''    # Release candidate shortcuts, tab search and bookmark state.
     render(panel=False,bookmarked=False)
     page.keyboard.press('Control+Tab')
