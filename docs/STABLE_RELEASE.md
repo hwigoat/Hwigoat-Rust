@@ -1,6 +1,6 @@
 # Stable release readiness
 
-1.2.0 is a release candidate, not a stable release. Passing CI is necessary but insufficient. The maintainer must record the actual device, version and outcome of each applicable test before removing the prerelease flag.
+1.2.x releases are release candidates, not stable releases. Passing CI is necessary but insufficient. The maintainer must record the actual device, version and outcome of each applicable test before removing the prerelease flag.
 
 ## Automated gates
 - [ ] Build clean Windows x64 release from the tagged commit.
@@ -16,6 +16,7 @@
 - [ ] Keyboard shortcuts with content focus, Korean IME, AltGr, text entry, copy/paste and native find.
 - [ ] Tab detach/dock/reorder/cancel with media/forms/downloads, last-tab close, minimized/maximized windows, mixed-DPI monitors.
 - [ ] YouTube player fullscreen and F11/Esc restoration across monitors.
+- [ ] Two tabs playing audio independently; mute/unmute one background tab, navigate and move it between windows, verify sleeping-tab mute and private-tab behavior.
 - [ ] Bookmark add/remove, per-item history delete, tab search, settings navigation, theme readability at 100/125/150% scaling.
 - [ ] Confirm supported site login flows and document blocked OAuth providers; never bypass their policy.
 - [ ] Confirm Windows Defender and SmartScreen behavior on the actual installer; Authenticode signing is recommended before general availability.
