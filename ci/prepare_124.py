@@ -174,7 +174,7 @@ $('siteIcon').setAttribute('aria-label',$('siteIcon').title);$('siteIcon').datas
 #tabSearchResults .duplicate{flex:none;padding:6px 8px;font-size:11px;border:1px solid var(--line);border-radius:6px}
 </style><body>''',1),
 ('row.append(select,tabAudioButton(t),close);f.append(row);','const duplicate=button("복제",()=>send("duplicate_tab","",t.id));duplicate.className="duplicate";duplicate.setAttribute("aria-label","검색 결과 탭 복제");row.append(select,tabAudioButton(t),duplicate,close);f.append(row);',1),
-('b.title=e.url;row.append(b);if(action)','b.title=e.url;b.addEventListener("auxclick",event=>{if(event.button===1){event.preventDefault();send("open_url_tab",e.url);}});row.append(b);if(action)',1),
+('b.title=e.url;row.append(b);if(action)','b.title=e.url;let middle=null;b.addEventListener("pointerdown",event=>{if(event.button===1){event.preventDefault();middle={id:event.pointerId,x:event.clientX,y:event.clientY};}});b.addEventListener("mousedown",event=>{if(event.button===1)event.preventDefault();});b.addEventListener("pointerup",event=>{if(event.button!==1)return;event.preventDefault();const m=middle;middle=null;if(m&&m.id===event.pointerId&&Math.hypot(event.clientX-m.x,event.clientY-m.y)<=8)send("open_url_tab",e.url);});b.addEventListener("pointerleave",()=>{middle=null;});b.addEventListener("pointercancel",()=>{middle=null;});b.addEventListener("auxclick",event=>{if(event.button===1)event.preventDefault();});row.append(b);if(action)',1),
 ("if(e.altKey&&!e.ctrlKey&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key))", "if(e.altKey&&!e.ctrlKey&&!e.shiftKey&&e.key.toLowerCase()==='d'){e.preventDefault();if(state.panel)send('focus_address');else window.focusAddress();return;}\nif(e.altKey&&!e.ctrlKey&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key))",1),
 ("if(k==='tab')action=e.shiftKey?'previous_tab':'next_tab';","if(k==='tab')action=e.shiftKey?'previous_tab':'next_tab';\n    else if(!e.shiftKey&&k==='pageup')action='previous_tab';\n    else if(!e.shiftKey&&k==='pagedown')action='next_tab';",1),
 ("['l','t','w','r','d'].includes", "['l','k','t','w','r','d'].includes",1),
@@ -197,9 +197,22 @@ edit('test_ui.py',[
     assert page.evaluate('messages.at(-1).action')=='next_tab'
     page.keyboard.press('Control+PageUp')
     assert page.evaluate('messages.at(-1).action')=='previous_tab'
-    render(panel=True,history=[dict(title='Example',url='https://example.com/')])
-    page.locator('#history .entry button').first.click(button='middle')
-    assert page.evaluate('messages.at(-1).action')=='open_url_tab'
+    render(panel=True,history=[dict(title='Example',url='https://example.com/')],bookmarks=[dict(title='Bookmark',url='https://www.naver.com/')])
+    page.locator('#filter').fill('')
+    for selector,expected in [('#history .entry button[title="https://example.com/"]','https://example.com/'),('#bookmarks .entry button[title="https://www.naver.com/"]','https://www.naver.com/')]:
+        link=page.locator(selector)
+        link.scroll_into_view_if_needed()
+        page.evaluate('messages.length=0')
+        link.click(button='middle')
+        page.wait_for_function("messages.some(m=>m.action==='open_url_tab')")
+        assert page.evaluate('messages.map(m=>m.action)')==['open_url_tab']
+        assert page.evaluate('messages.at(-1).value')==expected
+        page.evaluate('messages.length=0')
+        link.click(button='right')
+        assert page.evaluate('messages.length')==0
+        link.click()
+        assert page.evaluate('messages.map(m=>m.action)')==['navigate']
+        assert page.evaluate('messages.at(-1).value')==expected
     page.locator('#tabSearch').fill('')
     page.locator('#tabSearchResults .duplicate').last.click()
     assert page.evaluate('messages.at(-1).action')=='duplicate_tab'
