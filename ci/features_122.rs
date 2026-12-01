@@ -80,7 +80,8 @@ pub(super) fn register_downloads(v:&WebView,tab:u64,private:bool,proxy:ScopedPro
     let p=proxy.inner.clone();
     let handler=DownloadStartingEventHandler::create(Box::new(move |_,args|{
         let Some(args)=args else{return Ok(());};
-        let op=args.DownloadOperation()?;
+        // The callback supplies valid WebView2 event arguments on the owning UI thread.
+        let op=unsafe{args.DownloadOperation()}?;
         let id=NEXT_DOWNLOAD.with(|n|{let id=n.get();n.set(id+1);id});
         let path=download_path(&op).unwrap_or_default();
         let name=path.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"Download".into());
