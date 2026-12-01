@@ -12,6 +12,8 @@
 - [ ] Clean install, update from 1.0.3 and the latest beta, uninstall/reinstall without unintended profile deletion.
 - [ ] Native WebView2 initialization, restart, network error/recovery, multiple launches and session restoration.
 - [ ] Signed update check/download/apply after all windows close, blocked invalid signature/hash and downgrade, interrupted update/reopen handling.
+- [ ] 1.2.3+: exactly one startup lookup and one final-exit lookup; no periodic/manual network polling. Verify startup offer, dismiss/continue, update-center restart, disabled auto-update and no duplicate offers across windows.
+- [ ] Silent automatic installer, hidden WebView2 smoke window, normal-profile session save/relaunch, active-download protection, install gate, offline/failed signature handling and rollback. Test 1.2.3 to a later signed RC on Windows (the first transition from an older agent may show its legacy console).
 - [ ] Normal and private cookies/history/session isolation, popup ownership, private tab transfer and close. Do not claim anonymity.
 - [ ] Keyboard shortcuts with content focus, Korean IME, AltGr, text entry, copy/paste and native find.
 - [ ] Tab detach/dock/reorder/cancel with media/forms/downloads, last-tab close, minimized/maximized windows, mixed-DPI monitors.

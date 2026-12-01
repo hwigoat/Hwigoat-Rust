@@ -4,7 +4,7 @@
 
 - `hwigoat-source.zip`: 기준 소스 아카이브.
 - `ci/prepare_*.py`: 버전별 소스 오버레이.
-- `ci/update.go`, `ci/sign_release.py`: 업데이트 에이전트와 서명 도구.
+- `ci/update.go`, `ci/upgrade_123.go`, `ci/upgrade_windows.go`, `ci/sign_release.py`: 업데이트 에이전트, 무창 업그레이드 정책 및 서명 도구.
 - `release-notes/vX.Y.Z.md`: 버전별 공식 릴리스 설명.
 - `.github/workflows/windows-build.yml`: Windows 빌드, 테스트, 서명 및 초안 생성.
 
@@ -32,6 +32,7 @@
 - 일반/시크릿 세션 분리 및 기록 미저장 확인.
 - Claude 및 외부 인증의 실제 동작과 제한 확인.
 - 이전 버전에서 서명된 업데이트 확인, 다운로드, 정상 종료, 재실행 및 버전 변경 확인.
+- 1.2.3 이후 시작 시 업데이트 선택/재시작, 마지막 창 종료 시 자동 확인 및 무창 설치, 진행 중 다운로드 보호, 설치 중 재실행 및 롤백 확인.
 - 쿠키, 북마크, 설정 유지 확인.
 - 네트워크 오류, 업데이트 중 재실행, 무효 서명 및 해시 불일치 시 안전한 실패 확인.
 
