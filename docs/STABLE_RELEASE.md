@@ -24,3 +24,6 @@
 
 ## Release decision
 Review blocking data-loss, privacy, update, startup or navigation defects. Resolve them before stable release. Preserve signing keys, publish clear known limitations and rollback/recovery steps, and keep prior signed releases immutable. Release candidate channel is still served by the existing updater; publishing a prerelease can update existing users, so test before publishing. A stable release is a separate explicit approval.
+
+- [ ] Download a known-size and unknown-size file; verify pause/resume/cancel, completion, folder reveal and closing protection; check native warnings and private scope.
+- [ ] Address prefix/title suggestions, no-match search, deletion, stale reply, keyboard navigation, Korean IME, private scope, history deletion and small-window layout.

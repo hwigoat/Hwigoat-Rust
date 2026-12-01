@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare 1.2.1 source and branding
+      - name: Prepare 1.2.2 source and branding
         run: |
           python -m pip install pillow
           if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
@@ -61,6 +61,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
           python ci/prepare_121.py work
           if ($LASTEXITCODE -ne 0) { throw '1.2.1 source preparation failed' }
+          python ci/prepare_122.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
           python -m py_compile work/test_ui.py work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py

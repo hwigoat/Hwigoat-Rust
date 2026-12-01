@@ -2,6 +2,11 @@
 
 공개 베타 버전별 주요 변경 사항을 최신순으로 기록합니다.
 
+## [1.2.2](release-notes/v1.2.2.md) — Downloads & Smart Address (Release Candidate)
+- WebView2 다운로드 진행 상태, 일시정지·재개·취소, 완료 파일 폴더 보기, Ctrl+J.
+- 로컬 방문 기록/북마크 기반 주소 추천 및 접두사 자동완성, 키보드 탐색.
+- 시크릿 범위 격리, 다운로드 진행 중 탭 해제/종료 보호.
+
 ## [1.2.1](release-notes/v1.2.1.md) — Tab Audio Control (Release Candidate)
 - 각 탭의 독립적인 WebView2 음소거 전환 및 오디오 재생 상태 표시.
 - 비활성 탭을 전환하지 않고 제어, 탭 검색의 개별 음소거, 시크릿/창 이동 및 절약 후 로딩 시 상태 유지.
