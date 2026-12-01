@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare 1.2.3 source and branding
+      - name: Prepare 1.2.4 source and branding
         run: |
           python -m pip install pillow
           if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
           python ci/prepare_123.py work
           if ($LASTEXITCODE -ne 0) { throw '1.2.3 source preparation failed' }
+          python ci/prepare_124.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.4 source preparation failed' }
           python -m py_compile work/test_ui.py work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py
@@ -95,7 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24.x'
+          go-version: '1.26.11'
           cache: false
       - name: Package precompiled installer
         id: package
@@ -146,9 +148,32 @@ jobs:
             work/frame.png
             work/preview.png
           if-no-files-found: error
+  security_audit:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: dist
+      - name: Audit the exact Windows build dependency lockfile
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked --version 0.22.2 cargo-audit
+          cargo audit --file dist/Cargo.lock --target-arch x86_64 --target-os windows --json > audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RustSec-Windows-audit
+          path: audit.json
+          if-no-files-found: warn
   draft:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.draft_release))
-    needs: build
+    needs: [build, security_audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write

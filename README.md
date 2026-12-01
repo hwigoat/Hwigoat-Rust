@@ -32,7 +32,8 @@ Windows x64 및 Microsoft Edge WebView2 Runtime이 필요합니다. 설치기는
 
 | 버전 | 핵심 변경 사항 |
 | --- | --- |
-| [1.2.3](release-notes/v1.2.3.md) | 백그라운드 업데이트, 시작 시 선택, 업그레이드 센터 (RC 후보) |
+| [1.2.4](release-notes/v1.2.4.md) | 안정화·경량화·탐색 편의성·보안 강화 (RC 후보) |
+| [1.2.3](release-notes/v1.2.3.md) | 백그라운드 업데이트, 시작 시 선택, 업그레이드 센터 |
 | [1.2.2](release-notes/v1.2.2.md) | 다운로드 관리자, 방문 기록 기반 주소 자동완성 |
 | [1.2.1](release-notes/v1.2.1.md) | 탭별 음소거, 오디오 재생 표시, 탭 검색 오디오 제어 |
 | [1.2.0](release-notes/v1.2.0.md) | 네이티브 단축키, 탭 검색, 북마크 및 설정 편의성 |
@@ -58,4 +59,4 @@ Windows CI 빌드와 테스트는 통과했지만 실제 Windows에서 자동 �
 
 ## 정식 출시 준비
 
-[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다.
+[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다. [성능 비교 절차](docs/PERFORMANCE.md)와 [보안 안내](SECURITY.md)를 함께 확인하세요. 1.2.4부터 Windows 대상 RustSec 취약점 검사가 릴리스 초안의 필수 조건입니다.

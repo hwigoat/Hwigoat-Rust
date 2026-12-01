@@ -7,6 +7,8 @@
 - [ ] Rust, Go, Chromium UI regression tests and Python syntax checks.
 - [ ] Verify installer version, hash, Ed25519 manifest and matching embedded public key.
 - [ ] Ensure prior published binaries and tags are unchanged.
+- [ ] Review the Windows x64 RustSec audit report for the exact built lockfile; no unresolved known vulnerabilities. Review warnings and explain any necessary exceptions; do not bypass the gate.
+- [ ] Confirm Go toolchain and installed WebView2 Runtime are still receiving security fixes.
 
 ## Windows end-to-end gates
 - [ ] Clean install, update from 1.0.3 and the latest beta, uninstall/reinstall without unintended profile deletion.
@@ -22,7 +24,10 @@
 - [ ] Bookmark add/remove, per-item history delete, tab search, settings navigation, theme readability at 100/125/150% scaling.
 - [ ] Confirm supported site login flows and document blocked OAuth providers; never bypass their policy.
 - [ ] Confirm Windows Defender and SmartScreen behavior on the actual installer; Authenticode signing is recommended before general availability.
-- [ ] Collect memory/CPU measurements using a reproducible 1/5/20-tab workload; do not advertise unmeasured performance.
+- [ ] Collect memory/CPU measurements using a reproducible 1/5/20-tab workload; do not advertise unmeasured performance. Follow PERFORMANCE.md.
+- [ ] Test a read-only/full profile directory and final-window close; confirm no lost live tabs when saving fails. Verify session restart after successful save.
+- [ ] Test invalid schemes, credential URLs, reserved chrome origins, HTTP warning, OAuth callback URLs in history/suggestions/restore, malformed or oversized local update metadata, and signed update origin restrictions.
+- [ ] Review the trusted UI/content boundary, permission-deny policy, native auth popup exceptions and WebView2 runtime security update path. Independent security review and Authenticode signing are recommended before broad distribution.
 
 ## Release decision
 Review blocking data-loss, privacy, update, startup or navigation defects. Resolve them before stable release. Preserve signing keys, publish clear known limitations and rollback/recovery steps, and keep prior signed releases immutable. Release candidate channel is still served by the existing updater; publishing a prerelease can update existing users, so test before publishing. A stable release is a separate explicit approval.
