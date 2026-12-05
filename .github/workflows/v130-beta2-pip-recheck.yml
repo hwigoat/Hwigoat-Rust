@@ -1,0 +1,28 @@
+name: Verify native PiP on the shipped Beta 2 Windows artifact
+on:
+  push:
+    branches: [verify/1.3.0-beta2-pip]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  native-pip:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: '47563393940'
+          github-token: ${{ github.token }}
+          name: Hwigoat-Rust-1.3.0-Beta-2-Windows-x64-unsigned-development
+          path: beta2-preview
+      - name: Prove the original browser and the PiP window have different native handles
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem beta2-preview -Recurse -Filter HwigoatRustCef.exe | Select-Object -First 1
+          if (!$exe) { throw 'The original CI artifact did not include the browser executable' }
+          & ./cef-browser/tools/smoke-windows.ps1 -Executable $exe.FullName -VerifyPip
