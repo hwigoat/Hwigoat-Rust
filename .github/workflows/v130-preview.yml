@@ -1,0 +1,52 @@
+name: Hwigoat Rust 1.3 development verification
+on:
+  push:
+    branches: [develop/1.3.0-rust-redesign]
+    paths:
+      - browser/**
+      - .github/workflows/v130-preview.yml
+permissions:
+  contents: read
+concurrency:
+  group: hwigoat-130-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: browser
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust tests and Windows x64 build
+        run: |
+          Remove-Item Env:HWIGOAT_130_INPLACE -ErrorAction SilentlyContinue
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust target setup failed' }
+          cargo test --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
+      - name: Real WebView2 and native-toolbar smoke
+        run: |
+          ./tools/windows-smoke.ps1 -Exe target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe
+      - name: Prepare isolated portable preview
+        run: |
+          New-Item -Type Directory -Force preview | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe preview/Hwigoat_Rust_1.3.0_Dev.exe
+          Copy-Item README.md preview/
+          '@start "" "%~dp0Hwigoat_Rust_1.3.0_Dev.exe" --native-shell' | Set-Content -Encoding ascii preview/START_NATIVE_BETA.cmd
+          "$( (Get-FileHash preview/Hwigoat_Rust_1.3.0_Dev.exe -Algorithm SHA256).Hash.ToLowerInvariant() )  Hwigoat_Rust_1.3.0_Dev.exe" | Set-Content -Encoding ascii preview/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-development-x64
+          path: browser/preview/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hwigoat-Rust-1.3.0-smoke-logs
+          path: browser/smoke-logs/
+          if-no-files-found: ignore
