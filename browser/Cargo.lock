@@ -858,9 +858,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwigoat-browser-core"
+version = "1.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "hwigoat-rust"
 version = "1.3.0"
 dependencies = [
+ "hwigoat-browser-core",
  "serde",
  "serde_json",
  "tao",

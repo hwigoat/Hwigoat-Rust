@@ -1,0 +1,9 @@
+# Windows package trust
+
+The download can be flagged for three distinct reasons: Defender reports an actual detection, SmartScreen considers the app unfamiliar, or UAC asks to elevate. Do not treat an antivirus detection as a signing issue. Do not switch Windows protection off or remove the Mark of the Web.
+
+- Verified here: the test browser executable from the Windows developer job has an empty PE Authenticode certificate table. The earlier Ed25519 update manifest authenticates the update manifest; it is not a Windows publisher signature.
+- Keep the development build isolated and explicitly unsigned. Do not present it as the signed installer. Do not attempt a stable install or automatic update until the installer, launchers, helpers and runtime PE files validate under Windows Authenticode with timestamps. Existing official vendor signatures should not be overwritten.
+- Build and stage first. On a controlled Windows signing machine, call `sign-staged-binaries.ps1` with an existing trusted publisher certificate thumbprint, the expected signing subject and a configured HTTPS RFC 3161 timestamp endpoint. Explicitly include each first-party executable (including installer, update helper and engine DLL) in `-OwnedBinary`. If any required vendor file is unsigned, do not distribute the staged bundle until a legitimate signature path is resolved. Generate hashes and the Ed25519 manifest **after** Authenticode signing.
+- Wire `verify-authenticode.ps1` before any publication step and run it against the exact packaged files, not an earlier build. Do not add signing secrets to the repo or chat. This workflow does not provision a signing identity or enable public release.
+- Per-user installer semantics should be explicit `asInvoker` only when every path is under the user profile; admin installation and SmartScreen reputation are separate. Signed apps can still be unknown to SmartScreen at first.
