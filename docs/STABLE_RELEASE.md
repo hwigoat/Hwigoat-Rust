@@ -34,3 +34,8 @@ Review blocking data-loss, privacy, update, startup or navigation defects. Resol
 
 - [ ] Download a known-size and unknown-size file; verify pause/resume/cancel, completion, folder reveal and closing protection; check native warnings and private scope.
 - [ ] Address prefix/title suggestions, no-match search, deletion, stale reply, keyboard navigation, Korean IME, private scope, history deletion and small-window layout.
+
+- [ ] 1.2.5+: category switching/search, keyboard shortcuts to each category, 620px minimum and 125/150% DPI; ensure no missing controls or duplicate IPC.
+- [ ] Enter successive address characters and Korean IME text on a live WebView2 page; verify no repeated content resize, stale suggestion navigation, focus loss, or tab-switch URL mismatch. Check opening/closing the reserved drawer separately.
+- [ ] Recent download panel and Ctrl+J full view, active download progress, pause/resume/cancel, private scope, Esc/blur close, folder reveal, and download protection during restart.
+- [ ] With 20 tabs and several windows, compare retained tab state, UI input latency, idle CPU and private working-set/commit against 1.2.4. Record actual measurements rather than estimating savings.
