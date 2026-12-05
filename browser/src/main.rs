@@ -51,7 +51,15 @@ impl FullscreenState{
     }
 }
 #[derive(Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
-struct UpgradeState{request:String,phase:String,version:String,message:String}
+struct UpgradeState{
+    request:String,phase:String,version:String,message:String,
+    // Older update agents only report a phase. Missing counts mean
+    // indeterminate progress instead of guessing a percentage.
+    #[serde(default)]
+    received:Option<u64>,
+    #[serde(default)]
+    total:Option<u64>,
+}
 struct App {panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
 fn rect(w:&Window,top:u32,height:Option<u32>)->Rect {let s=w.inner_size().to_logical::<u32>(w.scale_factor());Rect{position:LogicalPosition::new(0,top as i32).into(),size:LogicalSize::new(s.width.max(1),height.unwrap_or(s.height.saturating_sub(top)).max(1)).into()}}
 impl App {
@@ -237,7 +245,7 @@ fn sync(&self){
     let (private,tab)=self.download_scope();
     let downloads=if (self.panel&&self.panel_page=="downloads")||self.download_preview{download_rows(private,tab)}else{vec![]};
     let count=download_count(private,tab); self.last_download_count.set(count);
-    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
+    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":env!("CARGO_PKG_VERSION"),"browser_preview":!release_build(),"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
@@ -355,9 +363,9 @@ fn command(&mut self,c:Command){
         self.notice="다운로드 진행 중입니다. 완료하거나 다운로드 화면에서 취소해 주세요.".into();self.sync();return;
     }
     if c.action=="mute_tab"{self.toggle_tab_audio(c.id);return;}
-    if matches!(c.action.as_str(),"focus_address"|"open_tabs"|"open_history"|"open_bookmarks"|"open_settings"|"open_downloads"){
+    if matches!(c.action.as_str(),"focus_address"|"open_tabs"|"open_history"|"open_bookmarks"|"open_settings"|"open_downloads"|"open_update_center"){
         self.exit_page_fullscreen();self.fullscreen.browser=false;
-        self.panel=c.action!="focus_address";self.panel_page=match c.action.as_str(){"open_downloads"=>"downloads","open_tabs"=>"tabs","open_bookmarks"|"open_history"=>"library",_=>"appearance"};
+        self.panel=c.action!="focus_address";self.panel_page=match c.action.as_str(){"open_downloads"=>"downloads","open_update_center"=>"about","open_tabs"=>"tabs","open_bookmarks"|"open_history"=>"library",_=>"appearance"};
         self.apply_fullscreen();self.show();self.save();
         if c.action=="focus_address" {
             if let Some(native)=&self.native {native.focus_address();return;}
@@ -369,6 +377,7 @@ fn command(&mut self,c:Command){
             "open_tabs"=>"window.focusSection?.('tabSearchSection')",
             "open_history"=>"window.focusSection?.('historySection')",
             "open_downloads"=>"window.focusSection?.('downloadSection')",
+            "open_update_center"=>"window.focusSection?.('updateSection')",
             "open_bookmarks"=>"window.focusSection?.('bookmarkSection')",
             _=>"window.focusSection?.('settingsTop')",
         };
@@ -427,10 +436,15 @@ fn open_external(target:&str)->bool{if !allowed(target){return false;}
     let url:Vec<u16>=target.encode_utf16().chain(Some(0)).collect();
     unsafe{ShellExecuteW(0,verb.as_ptr(),url.as_ptr(),std::ptr::null(),std::ptr::null(),1)>32}
 }
-fn update_root()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("HwigoatRustSetup"))}
+fn cef_ota_preview()->bool{option_env!("HWIGOAT_CEF_OTA_PREVIEW")==Some("1")}
+fn update_root()->Option<PathBuf>{
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(if cef_ota_preview(){
+        "HwigoatRust130CefUpdatePreview"
+    }else{"HwigoatRustSetup"}))
+}
 fn update_agent(mode:&str)->bool{
     use std::os::windows::process::CommandExt;
-    if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){return false;}
+    if cef_ota_preview()||std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){return false;}
     let Some(root)=update_root() else{return false;};
     let agent=root.join(concat!("update-agent-",env!("CARGO_PKG_VERSION"),".exe"));
     if !agent.is_file(){return false;}
@@ -445,10 +459,22 @@ fn upgrade_request()->String{
 fn spawn_upgrade(mode:&str,request:&str,expected:Option<&str>)->Option<std::process::Child>{
     use std::os::windows::process::CommandExt;
     if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){return None;}
-    let agent=update_root()?.join(concat!("update-agent-",env!("CARGO_PKG_VERSION"),".exe"));
+    let (agent,action)=if cef_ota_preview(){
+        let action=match mode{
+            "--upgrade-start"=>"--cef-stage-preview",
+            "--upgrade-restart"=>"--cef-restart-preview",
+            // The preview never changes engines merely because a window closed.
+            _=>return None,
+        };
+        let exe=std::env::current_exe().ok()?;
+        (exe.parent()?.join("HwigoatRustCefUpdatePreview.exe"),action)
+    }else{
+        (update_root()?.join(concat!("update-agent-",env!("CARGO_PKG_VERSION"),".exe")),mode)
+    };
     if !agent.is_file(){return None;}
+    let work=agent.parent()?.to_owned();
     let mut cmd=std::process::Command::new(agent);
-    cmd.arg(mode).creation_flags(0x08000000);
+    cmd.arg(action).current_dir(work).creation_flags(0x08000000);
     if mode!="--upgrade-start"{cmd.arg(std::process::id().to_string());}
     if let Some(v)=expected{cmd.arg(v);}
     cmd.arg(request).spawn().ok()
@@ -477,9 +503,9 @@ fn wait_upgrade_install()->Result<(),Box<dyn std::error::Error>>{
 fn update_status()->String{
     update_root().and_then(|p|fs::read_to_string(p.join("update-status.txt")).ok()).map(|s|s.chars().take(300).collect()).unwrap_or_else(||"No update status yet.".into())
 }
-fn release_build()->bool {option_env!("HWIGOAT_130_INPLACE")==Some("1")}
-fn set_app_identity(){let name=if release_build(){"Hwigoat.Rust.Browser"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
-fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join("HwigoatRust-error.log"),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join("HwigoatRust-error.log"),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
+fn release_build()->bool {!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
+fn set_app_identity(){let name=if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
+fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
 #[link(name="user32")] extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
 fn show_error(msg:&str){let text:Vec<u16>=msg.encode_utf16().chain(Some(0)).collect();let title:Vec<u16>="Hwigoat Rust".encode_utf16().chain(Some(0)).collect();unsafe{MessageBoxW(0,text.as_ptr(),title.as_ptr(),0x10);}}
 #[link(name="kernel32")] extern "system" {fn CreateMutexW(attributes:*mut std::ffi::c_void,owner:i32,name:*const u16)->isize;fn GetLastError()->u32;fn CloseHandle(handle:isize)->i32;}
@@ -923,8 +949,12 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     use std::collections::BTreeMap;
     let use_release_profile=release_build() && std::env::var_os("HWIGOAT_130_TEST_PROFILE").is_none();
     if use_release_profile {wait_upgrade_install()?;}
-    let isolated=std::env::var_os("HWIGOAT_130_TEST_PROFILE").map(PathBuf::from);
-    let base=match isolated {Some(path)=>path,None=>PathBuf::from(std::env::var("LOCALAPPDATA")?).join(if use_release_profile{"HwigoatRust"}else{"HwigoatRust130Preview"})};
+    // Never share the stable browser's profile or update root with the CEF OTA preview.
+    let isolated=(!cef_ota_preview()).then(||std::env::var_os("HWIGOAT_130_TEST_PROFILE")).flatten().map(PathBuf::from);
+    let base=match isolated {Some(path)=>path,None=>PathBuf::from(std::env::var("LOCALAPPDATA")?).join(if use_release_profile{
+        "HwigoatRust"
+    }else if cef_ota_preview(){"HwigoatRust130CefUpdatePreviewProfile"}else{"HwigoatRust130Preview"})};
+    let updates_enabled=use_release_profile||cef_ota_preview();
     fs::create_dir_all(&base)?;
     // Create the auto-reset event before acquiring the mutex to avoid a startup race.
     let signal=open_window_signal(&base)?;
@@ -968,8 +998,8 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     // Exactly one startup lookup per real browser process. Reading local
     // status files is not another network check. No periodic update timer.
     let request=upgrade_request();
-    let mut startup_agent=if use_release_profile&&global.auto_update{spawn_upgrade("--upgrade-start",&request,None)}else{None};
-    let mut upgrade=UpgradeState{request:request.clone(),phase:(if startup_agent.is_some(){"checking"}else if global.auto_update{"unavailable"}else{"disabled"}).into(),version:String::new(),message:String::new()};
+    let mut startup_agent=if updates_enabled&&global.auto_update{spawn_upgrade("--upgrade-start",&request,None)}else{None};
+    let mut upgrade=UpgradeState{request:request.clone(),phase:(if startup_agent.is_some(){"checking"}else if global.auto_update{"unavailable"}else{"disabled"}).into(),..UpgradeState::default()};
     let mut upgrade_dismissed=false;
     let mut next_upgrade_poll=Instant::now();
     let mut next_status=Instant::now();
@@ -1035,7 +1065,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
                                     match c.action.as_str(){
                                         "new_window"=>new_window=true,
                                         "upgrade_later"=>{upgrade_dismissed=true;},
-                                        "upgrade_now"=>{if use_release_profile&&global.auto_update&&upgrade.phase=="ready"{restart_upgrade=Some(id);}},
+                                        "upgrade_now"=>{if updates_enabled&&global.auto_update&&upgrade.phase=="ready"{restart_upgrade=Some(id);}},
                                         "drag_hover"=>{
                                             if active_drag.is_none()&&!app.fullscreen.active()&&mouse_held(){
                                                 if let Some(i)=app.tabs.iter().position(|t|t.id==c.id){
@@ -1286,16 +1316,25 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
                 if let Some(s)=read_upgrade(&request){upgrade=s;}
                 if !matches!(upgrade.phase.as_str(),"ready"|"current"|"error"){
                     upgrade.phase="error".into();upgrade.message="Update agent stopped before confirmation.".into();
+                    upgrade.received=None;upgrade.total=None;
                 }
             }
         }
-        let offer=if use_release_profile&&global.auto_update&&!upgrade_dismissed&&upgrade.phase=="ready"&&startup_agent.is_none(){
+        let offer=if updates_enabled&&global.auto_update&&!upgrade_dismissed&&upgrade.phase=="ready"&&startup_agent.is_none(){
             windows.iter().find(|(_,w)|w.started&&!w.app.window.is_minimized()&&!w.app.fullscreen.active()).map(|(id,_)|*id)
         }else{None};
         for (id,w) in windows.iter_mut(){
             let banner=offer==Some(*id);
-            if w.app.upgrade!=upgrade||w.app.upgrade_banner!=banner{
-                w.app.upgrade=upgrade.clone();w.app.upgrade_banner=banner;w.app.layout();w.app.sync();
+            let banner_changed=w.app.upgrade_banner!=banner;
+            if w.app.upgrade!=upgrade||banner_changed{
+                w.app.upgrade=upgrade.clone();
+                w.app.upgrade_banner=banner;
+                // Byte counters do not change window bounds, and offscreen
+                // update cards do not need a render on every progress tick.
+                if banner_changed {w.app.layout();}
+                if banner_changed||banner||w.app.download_preview||(w.app.panel&&w.app.panel_page=="about"){
+                    w.app.sync();
+                }
             }
         }
         if now>=next_status{
@@ -1321,6 +1360,13 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
 
 #[cfg(test)]
 mod tests {
+    #[test] fn upgrade_progress_is_backward_compatible(){
+        let legacy:super::UpgradeState=serde_json::from_str(r#"{"request":"1-2","phase":"downloading","version":"1.3.1","message":""}"#).unwrap();
+        assert_eq!((legacy.received,legacy.total),(None,None));
+        let streaming:super::UpgradeState=serde_json::from_str(r#"{"request":"1-2","phase":"downloading","version":"1.3.1","message":"","received":0,"total":2147483648}"#).unwrap();
+        assert_eq!((streaming.received,streaming.total),(Some(0),Some(2_147_483_648)));
+        assert_ne!(legacy.phase,"ready");
+    }
     #[test] fn security_and_session_redaction(){
         use super::{safe_address,sensitive_url,durable_entry,sanitize_saved};
         assert!(safe_address("https://user:pass@example.com/").is_none());

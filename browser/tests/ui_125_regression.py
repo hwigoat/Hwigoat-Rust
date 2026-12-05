@@ -166,7 +166,48 @@ with sync_playwright() as p:
     render(panel=True,update_status='Update 1.3.0 ready')
     section('updateSection')
     assert page.locator('#updateState').inner_text()=='Update 1.3.0 ready'
-    render(panel=False,update_status='',auto_update=True,upgrade=dict(phase='checking',version='',message='',request='1-2'),upgrade_banner=False)
+    progress=page.locator('#upgradeProgress')
+    transfer=page.locator('#upgradeTransfer')
+    current=dict(phase='downloading',version='1.3.1',message='',request='1-2')
+    render(auto_update=True,upgrade=current)
+    assert progress.is_visible() and progress.get_attribute('value') is None
+    assert not transfer.is_visible()
+    render(upgrade=dict(current,received=0,total=256*1024**2))
+    assert progress.get_attribute('value')=='0'
+    render(upgrade=dict(current,received=64*1024**2,total=256*1024**2))
+    assert progress.get_attribute('value')=='25'
+    assert progress.get_attribute('aria-label')=='브라우저 업데이트 다운로드 진행률'
+    assert transfer.inner_text()=='64 MB / 256 MB · 25%'
+    assert not page.locator('#upgradeCenterActions').is_visible()
+    render(upgrade=dict(current,received=3,total=1))
+    assert progress.get_attribute('value') is None and not transfer.is_visible()
+    render(upgrade=dict(current,received=None,total=1))
+    assert progress.get_attribute('value') is None and not transfer.is_visible()
+    render(upgrade=dict(current,phase='verifying',received=1,total=1))
+    assert not progress.is_visible() and '검증 중' in page.locator('#upgradePhase').inner_text()
+    render(upgrade=dict(current,phase='error',message='<strong>not markup</strong>'))
+    assert '업데이트하지 못했습니다' in page.locator('#upgradePhase').inner_text()
+    assert not page.locator('#upgradeCenterActions').is_visible()
+    render(panel=False,download_preview=True,native_drawer=True,upgrade=dict(current,received=1,total=2))
+    assert page.locator('#recentUpdate').is_visible()
+    assert page.locator('#recentUpdateProgress').get_attribute('value')=='50'
+    assert not page.locator('#upgradeBanner').is_visible()
+    page.locator('#recentUpdate [data-a=open_update_center]').click()
+    assert page.evaluate('messages.at(-1).action')=='open_update_center'
+    render(download_preview=False,native_drawer=False,panel=True,panel_page='about')
+    assert page.locator('#upgradeProgress').is_visible()
+    assert not page.locator('#recentUpdate').is_visible()
+    render(cef_update_preview=True,upgrade=dict(current,phase='unavailable'))
+    assert '자동 업데이트를 사용할 수 없습니다' in page.locator('#upgradePhase').inner_text()
+    assert '다시 시작을 눌러야 전환' in page.locator('#upgradeDownloadNote').inner_text()
+    assert not progress.is_visible()
+    assert not page.locator('#upgradeCenterActions').is_visible()
+    render(upgrade=dict(current,phase='error'))
+    assert '개발판을 다시 열면 재확인' in page.locator('#upgradePhase').inner_text()
+    render(auto_update=False,upgrade=dict(current,phase='ready'))
+    assert '자동 업데이트 꺼짐' in page.locator('#upgradePhase').inner_text()
+    assert not page.locator('#upgradeCenterActions').is_visible()
+    render(panel=False,panel_page='appearance',update_status='',auto_update=True,upgrade=dict(phase='checking',version='',message='',request='1-2'),upgrade_banner=False)
     assert not page.locator('#upgradeBanner').is_visible()
     render(upgrade=dict(phase='ready',version='1.3.0',message='verified',request='1-2'),upgrade_banner=True)
     assert page.locator('#upgradeBanner').is_visible()
@@ -178,11 +219,13 @@ with sync_playwright() as p:
     render(panel=True)
     section('updateSection')
     assert page.locator('#upgradeCenterActions').is_visible()
+    assert page.locator('#upgradeCenterActions [data-a=upgrade_now]').inner_text()=='다시 시작'
+    assert '기존 설치는 바뀌지 않습니다' in page.locator('#upgradeRestartNote').inner_text()
     page.locator('#upgradeCenterActions [data-a=upgrade_now]').click()
     assert page.evaluate('messages.at(-1).action')=='upgrade_now'
     render(auto_update=False)
     assert not page.locator('#upgradeCenterActions').is_visible()
-    render(panel=False,auto_update=True,upgrade={},upgrade_banner=False)
+    render(panel=False,auto_update=True,cef_update_preview=False,upgrade={},upgrade_banner=False)
     # New-window command must not open another tab in the same window.
     assert page.locator('#newWindowButton').is_visible()
     page.locator('#newWindowButton').click()
@@ -501,4 +544,4 @@ with sync_playwright() as p:
     render(panel=False)
     page.screenshot(path=str(Path(__file__).parent/'frame.png'))
     browser.close()
-    print('PASS: frame commands and fallback, feedback IPC/link, redacted diagnostics, memory modes and confirmation, shortcut add/delete, 88/118px layout, theme, narrow viewport; no JS exceptions')
+    print('PASS: frame commands and fallback, feedback IPC/link, redacted diagnostics, memory modes and confirmation, shortcut add/delete, 88/118px layout, theme, narrow viewport, update progress and restart IPC; no JS exceptions')

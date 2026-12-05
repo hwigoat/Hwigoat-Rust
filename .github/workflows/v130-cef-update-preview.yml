@@ -1,0 +1,99 @@
+name: Hwigoat Rust CEF automatic update preview
+on:
+  push:
+    branches: [develop/1.3.0-cef-integrated]
+    paths: [auto-patch/**, 'browser/**', '.github/workflows/v130-cef-update-preview.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hwigoat-cef-update-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  update-ui:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Prepare installer and updater harness
+        run: ./auto-patch/prepare-ci.ps1
+      - name: Verify the progress UI through Chromium and compile the isolated preview
+        env:
+          HWIGOAT_CEF_OTA_PREVIEW: '1'
+        run: |
+          python -m pip install playwright
+          python -m playwright install chromium
+          python browser/tests/ui_125_regression.py
+          if ($LASTEXITCODE -ne 0) { throw 'Progress UI regression failed' }
+          cargo test --locked --manifest-path browser/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed' }
+          cargo build --locked --release --manifest-path browser/Cargo.toml --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows browser build failed' }
+          & ./browser/tools/windows-smoke.ps1 -Exe browser/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe
+      - name: Build the isolated update preview without real release keys
+        env:
+          GO111MODULE: 'off'
+        run: |
+          New-Item -ItemType Directory -Path ota-preview | Out-Null
+          Copy-Item browser/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe ota-preview/HwigoatRust130CefPreview.exe
+          Copy-Item auto-patch/README.md ota-preview/README.md
+          Push-Location patch-work
+          try {
+            go test -tags cefota -count=1 ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Updater tests failed' }
+            go build -tags cefota -trimpath -ldflags '-s -w -H=windowsgui' -o ../ota-preview/HwigoatRustCefUpdatePreview.exe .
+            if ($LASTEXITCODE -ne 0) { throw 'Updater build failed' }
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-CEF-OTA-unsigned-isolated-preview
+          path: ota-preview/
+          if-no-files-found: error
+  cef-payload:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Prepare installer and updater harness
+        run: ./auto-patch/prepare-ci.ps1
+      - name: Build actual CEF distribution
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vsPath) { throw 'MSVC build tools were not found' }
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Rust target setup failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'hwigoat-update-cef-sdk'))
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'integrated-preview')
+          Compress-Archive -Path integrated-preview/* -DestinationPath (Join-Path $env:RUNNER_TEMP 'hwigoat-cef-preview.zip') -CompressionLevel Optimal
+      - name: Stream, verify and stage the actual CEF distribution in an isolated directory
+        working-directory: patch-work
+        env:
+          GO111MODULE: 'off'
+        run: |
+          $env:CEF_TEST_ZIP = Join-Path $env:RUNNER_TEMP 'hwigoat-cef-preview.zip'
+          $env:CEF_TEST_SMOKE_SCRIPT = Join-Path $env:GITHUB_WORKSPACE 'cef-browser/tools/smoke-windows.ps1'
+          $env:CEF_TEST_DIR = Join-Path $env:GITHUB_WORKSPACE 'integrated-preview'
+          $env:CEF_TEST_EXE = Join-Path $env:CEF_TEST_DIR 'HwigoatRustCef.exe'
+          go test -v -tags cefota -ldflags '-X main.cefPublisherSubject=CI-not-a-real-publisher' -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'CEF update preparation and video rendering failed' }
