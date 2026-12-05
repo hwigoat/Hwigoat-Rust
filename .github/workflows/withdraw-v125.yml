@@ -1,0 +1,32 @@
+name: Withdraw Hwigoat Rust v1.2.5
+on:
+  push:
+    branches: [ops/withdraw-v1.2.5]
+    paths:
+      - .github/workflows/withdraw-v125.yml
+permissions:
+  contents: write
+concurrency:
+  group: hwigoat-rc-publication
+  cancel-in-progress: false
+jobs:
+  withdraw:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/ops/withdraw-v1.2.5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Return exact version to draft without deleting tags or assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=hwigoat/Hwigoat-Rust
+          tag=v1.2.5
+          release="$(gh api "repos/$repo/releases/tags/$tag")"
+          id="$(jq -er --arg tag "$tag" 'select(.tag_name == $tag and .immutable != true) | .id | numbers' <<<"$release")"
+          if ! jq -e '.draft == true' <<<"$release" >/dev/null; then
+            gh api --method PATCH "repos/$repo/releases/$id" -F draft=true --jq '{id,tag_name,draft}'
+          fi
+          gh api "repos/$repo/releases/$id" | jq -e --arg tag "$tag" 'select(.tag_name == $tag and .draft == true) | {id,tag_name,draft}'
+          gh api "repos/$repo/releases/tags/v1.2.4" | jq -e 'select(.tag_name == "v1.2.4" and .draft == false) | {id,tag_name,draft}'
