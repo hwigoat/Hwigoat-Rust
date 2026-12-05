@@ -1,0 +1,51 @@
+name: Publish verified 1.2.5 RC transition
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/publish-125-transition.yml
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: hwigoat-rc-publication
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SOURCE_COMMIT: 0efe97d4891c99489cbf650915074cad6695895e
+      SOURCE_RUN: '47554445639'
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm original Windows build, audit and signed draft succeeded
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$SOURCE_RUN" > source-run.json
+          jq -e --arg sha "$SOURCE_COMMIT" '.head_sha == $sha and .status == "completed" and .conclusion == "success" and .event == "push"' source-run.json
+          gh api "repos/$REPO/actions/runs/$SOURCE_RUN/jobs?per_page=100" > source-jobs.json
+          jq -e '[.jobs[] | select(.conclusion == "success") | .name] | (index("build") != null and index("security_audit") != null and index("draft") != null)' source-jobs.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: dist
+          run-id: '47554445639'
+          github-token: ${{ github.token }}
+      - name: Reconstruct signed manifest for the original exact build
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          python -m pip install cryptography
+          python ci/sign_release.py 1.2.5 dist
+      - name: Publish the existing verified draft without modifying assets
+        run: |
+          set -euo pipefail
+          python ci/publish_rc.py 1.2.5 "$SOURCE_COMMIT" dist --existing-only

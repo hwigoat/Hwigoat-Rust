@@ -2,8 +2,8 @@ name: Windows precompiled installer
 on:
   workflow_dispatch:
     inputs:
-      draft_release:
-        description: Create an unpublished draft release after successful build
+      publish_rc:
+        description: Publish a verified 1.2.x prerelease after successful build
         type: boolean
         default: false
   push:
@@ -174,8 +174,11 @@ jobs:
           name: RustSec-Windows-audit
           path: audit.json
           if-no-files-found: warn
-  draft:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.draft_release))
+  publish_rc:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_rc))
+    concurrency:
+      group: hwigoat-rc-publication
+      cancel-in-progress: false
     needs: [build, security_audit]
     runs-on: ubuntu-latest
     permissions:
@@ -199,20 +202,14 @@ jobs:
           test "$(cat dist/update-public-key.txt)" = "$UPDATE_PUBLIC_KEY"
           python -m pip install cryptography
           python ci/sign_release.py "$VERSION" dist
-      - name: Create draft only
+      - name: Verify uploaded package and automatically publish RC
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           REPO: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
         run: |
-          if gh release view "v$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-            echo "Release v$VERSION already exists; leaving all assets untouched. Bump version to publish a new update."
-            exit 0
-          fi
-          notes="release-notes/v$VERSION.md"
-          if [ ! -s "$notes" ]; then
-            echo "::error::Missing version-specific release notes: $notes"
-            exit 1
-          fi
-          gh release create "v$VERSION" dist/*.exe dist/SHA256.txt dist/Cargo.lock dist/update.json dist/update.sig --repo "$REPO" --target "$COMMIT" --title "Hwigoat Rust $VERSION | $(if [[ "$VERSION" =~ ^1\.2\.[0-9]+$ ]]; then echo Release Candidate; else echo Public Beta; fi)" --draft --prerelease --notes-file "$notes"
+          set -euo pipefail
+          python -m py_compile ci/publish_rc.py
+          python ci/publish_rc.py "$VERSION" "$COMMIT" dist

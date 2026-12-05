@@ -60,4 +60,4 @@ Windows CI 빌드와 테스트는 통과했지만 실제 Windows에서 자동 �
 
 ## 정식 출시 준비
 
-[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다. [성능 비교 절차](docs/PERFORMANCE.md)와 [보안 안내](SECURITY.md)를 함께 확인하세요. 1.2.4부터 Windows 대상 RustSec 취약점 검사가 릴리스 초안의 필수 조건입니다.
+[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다. [성능 비교 절차](docs/PERFORMANCE.md)와 [보안 안내](SECURITY.md)를 함께 확인하세요. 1.2.4부터 Windows 대상 RustSec 취약점 검사가 배포의 필수 조건입니다. 1.2.5부터 1.2.x RC는 빌드·테스트·보안 검사·서명 및 업로드 파일 검증을 통과하면 별도 수동 승인 없이 자동 공개됩니다. 정식 출시에는 별도 승인이 필요합니다.
