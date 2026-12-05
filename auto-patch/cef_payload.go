@@ -60,7 +60,7 @@ func safeCefName(name string, dir bool) bool {
 		return true
 	}
 	switch name {
-	case "HwigoatRustCef.exe", "HwigoatRustCef.exe.manifest", "LICENSE.txt", "CREDITS.html":
+	case "HwigoatRustCef.exe", "HwigoatRustCefUpdatePreview.exe", "HwigoatRustCef.exe.manifest", "LICENSE.txt", "CREDITS.html":
 		return true
 	}
 	return false
@@ -172,4 +172,17 @@ func verifiedArchive(f *os.File, m manifest) (*zip.Reader, error) {
 		return nil, errors.New("CEF archive digest mismatch")
 	}
 	return zip.NewReader(f, m.Size)
+}
+
+// Embedded in the first Beta 2 agent by CI. Empty preserves the earlier
+// compatibility test harness; the separate preview ledger never reads stable
+// upgrade state.
+var cefBuildVersion string
+
+func cefUpdateFloor(root string) string {
+	base := installedVersion(root)
+	if newer(cefBuildVersion, base) {
+		return cefBuildVersion
+	}
+	return base
 }

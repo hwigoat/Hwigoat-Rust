@@ -1,8 +1,21 @@
+#[path = "beta_downloads.rs"]
+mod beta_downloads;
+#[path = "beta_panel.rs"]
+mod beta_panel;
+#[path = "beta_profile.rs"]
+mod beta_profile;
+#[path = "beta_update.rs"]
+mod beta_update;
 use crate::{
     BLANK_TAB, Pressure, TabId, Tabs, content_address, launch::Launch, metrics::Ledger, pip,
     typed_address, web_address,
 };
+use beta_downloads::{Downloads, Operation as DownloadOperation, SiteDownloads};
+use beta_panel::{NativePanel, Section};
+use beta_profile::Profile;
+use beta_update::UpdateController;
 use cef::*;
+use hwigoat_browser_core::profile::{Entry, WindowSession};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -14,7 +27,7 @@ use std::{
 };
 
 const MAX_TABS: usize = 20;
-const TITLE: &str = "Hwigoat Rust 1.3.0 | Integrated CEF";
+const TITLE: &str = "Hwigoat Rust 1.3.0 Beta 2 | Integrated CEF";
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -28,6 +41,24 @@ enum Action {
     Navigate,
     FocusAddress,
     NextTab,
+    AddPrivate,
+    Home,
+    Panel(Section),
+    ClosePanel,
+    BookmarkActive,
+    OpenBookmark(usize),
+    RemoveBookmark(usize),
+    OpenHistory(usize),
+    ArmHistoryClear,
+    ClearHistory,
+    SetHome,
+    ClearHome,
+    ToggleTheme,
+    ToggleRestore,
+    ToggleAutoUpdate,
+    Download(u32, DownloadOperation),
+    CheckUpdate,
+    RestartUpdate,
     Select(TabId),
 }
 
@@ -36,6 +67,12 @@ pub(super) struct State {
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     captions: RefCell<BTreeMap<TabId, String>>,
     initial_pending: Cell<bool>,
+    profile: RefCell<Option<Profile>>,
+    private: RefCell<std::collections::BTreeSet<TabId>>,
+    panel: NativePanel,
+    downloads: RefCell<Downloads>,
+    update: RefCell<UpdateController>,
+    update_timer: Cell<bool>,
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
     address: RefCell<Option<Textfield>>,
@@ -122,6 +159,10 @@ impl State {
     }
 
     fn add_url(self: &Shared<Self>, url: url::Url) {
+        self.create_tab(url, false);
+    }
+
+    fn create_tab(self: &Shared<Self>, url: url::Url, private: bool) {
         if self.tabs.borrow().iter().count() >= MAX_TABS {
             if let Some(window) = self.window.borrow().as_ref() {
                 window.set_title(Some(&CefString::from("Hwigoat Rust | Tab limit (20)")));
@@ -129,7 +170,143 @@ impl State {
             return;
         }
         let id = self.tabs.borrow_mut().create(url);
+        if private {
+            self.private.borrow_mut().insert(id);
+        }
         self.select(id);
+    }
+
+    fn policy_private(&self, id: TabId) -> bool {
+        self.fixture_origin.is_some() || self.private.borrow().contains(&id)
+    }
+
+    fn initial_tabs(self: &Shared<Self>) {
+        if self.home == BLANK_TAB {
+            let restored = self.profile.borrow().as_ref().and_then(Profile::restore);
+            let mut selected = None;
+            if let Some(session) = restored {
+                for (idx, item) in session.tabs.iter().take(MAX_TABS).enumerate() {
+                    if beta_profile::durable_site(&item.url)
+                        && let Some(url) = web_address(&item.url)
+                    {
+                        let id = self.tabs.borrow_mut().create(url);
+                        self.captions.borrow_mut().insert(id, item.title.clone());
+                        if selected.is_none() || idx <= session.active {
+                            selected = Some(id);
+                        }
+                    }
+                }
+            }
+            if let Some(id) = selected {
+                self.initial_pending.set(false);
+                self.select(id);
+                return;
+            }
+        }
+        self.add();
+    }
+
+    fn persist_session(&self) {
+        let mut guard = self.profile.borrow_mut();
+        let Some(profile) = guard.as_mut() else {
+            return;
+        };
+        let tabs = self.tabs.borrow();
+        let captions = self.captions.borrow();
+        let private = self.private.borrow();
+        let mut session = WindowSession {
+            tabs: Vec::new(),
+            active: 0,
+        };
+        for (id, tab) in tabs.iter() {
+            if private.contains(&id) || !beta_profile::durable_site(tab.url.as_str()) {
+                continue;
+            }
+            if tabs.active().is_some_and(|active| id <= active) {
+                session.active = session.tabs.len();
+            }
+            session.tabs.push(Entry {
+                url: tab.url.as_str().to_owned(),
+                title: captions.get(&id).cloned().unwrap_or_default(),
+            });
+        }
+        profile.set_session(session);
+    }
+
+    fn refresh_download_label(&self) {
+        self.panel.refresh_downloads(self);
+    }
+
+    fn schedule_update(self: &Shared<Self>) {
+        if self.window.borrow().is_some()
+            && self.update.borrow().is_checking()
+            && !self.update_timer.replace(true)
+        {
+            let mut task = UpdateTick::new(Shared::downgrade(self));
+            if post_delayed_task(ThreadId::UI, Some(&mut task), 500) == 0 {
+                self.update_timer.set(false);
+            }
+        }
+    }
+
+    fn page_panel(self: &Shared<Self>, section: Option<Section>) {
+        self.panel.section.set(section);
+        self.panel.arm_clear(false);
+        if let Some(content) = self.content.borrow().as_ref() {
+            content.set_visible(i32::from(section.is_none()));
+        }
+        if let Some(panel) = self.panel.root.borrow().as_ref() {
+            panel.set_visible(i32::from(section.is_some()));
+        }
+        if let Some(section) = section {
+            self.panel.paint(self, section);
+        }
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.layout();
+        }
+    }
+
+    fn repaint_panel(self: &Shared<Self>) {
+        if let Some(section) = self.panel.section.get() {
+            self.panel.paint(self, section);
+        }
+    }
+
+    fn apply_chrome_theme(&self) {
+        let light = self.profile.borrow().as_ref().is_none_or(|p| p.saved.light);
+        let color = if light { 0xFFF5F7FC } else { 0xFFCAD4EA };
+        if let Some(panel) = self.strip.borrow().as_ref() {
+            panel.set_background_color(color);
+        }
+        if let Some(panel) = self.panel.root.borrow().as_ref() {
+            panel.set_background_color(color);
+        }
+    }
+
+    fn active_entry(&self) -> Option<Entry> {
+        let tabs = self.tabs.borrow();
+        let id = tabs.active()?;
+        if self.policy_private(id) {
+            return None;
+        }
+        let tab = tabs.get(id)?;
+        if !beta_profile::durable_site(tab.url.as_str()) {
+            return None;
+        }
+        Some(Entry {
+            url: tab.url.as_str().to_owned(),
+            title: self.captions.borrow().get(&id).cloned().unwrap_or_default(),
+        })
+    }
+
+    fn history_open(self: &Shared<Self>, idx: usize, bookmark: bool) {
+        let _ = bookmark;
+        if let Some(address) = self.panel.link_at(idx)
+            && beta_profile::durable_site(&address)
+            && let Some(url) = web_address(&address)
+        {
+            self.add_url(url);
+        }
     }
 
     fn report_smoke_rendered(self: &Shared<Self>, id: TabId) {
@@ -216,6 +393,9 @@ impl State {
     }
 
     fn select(self: &Shared<Self>, id: TabId) {
+        if self.panel.section.get().is_some() {
+            self.page_panel(None);
+        }
         let already_active = self.active_tab() == Some(id);
         let Some(need_view) = self
             .tabs
@@ -237,12 +417,23 @@ impl State {
             let mut client = LabClient::new(self.clone(), id);
             let mut delegate = ContentDelegate::new();
             let settings = BrowserSettings::default();
+            let mut private_context = if self.private.borrow().contains(&id) {
+                let context =
+                    request_context_create_context(Some(&RequestContextSettings::default()), None);
+                if context.is_none() {
+                    self.set_address("Could not create private site context");
+                    return;
+                }
+                context
+            } else {
+                None
+            };
             if let Some(view) = browser_view_create(
                 Some(&mut client),
                 url.as_ref(),
                 Some(&settings),
                 None,
-                None,
+                private_context.as_mut(),
                 Some(&mut delegate),
             ) {
                 let mut base = View::from(&view);
@@ -302,6 +493,7 @@ impl State {
             self.set_address(if url == BLANK_TAB { "" } else { &url });
         }
         self.redraw_strip();
+        self.persist_session();
     }
 
     fn close_active(self: &Shared<Self>) {
@@ -311,6 +503,7 @@ impl State {
         let next = self.tabs.borrow().adjacent_to(id);
         self.tabs.borrow_mut().close(id);
         self.captions.borrow_mut().remove(&id);
+        self.private.borrow_mut().remove(&id);
         self.release_view(id);
         if let Some(next) = next {
             self.select(next);
@@ -372,6 +565,11 @@ impl State {
                         (false, true) => format!("{id} {compact}"),
                         (false, false) => format!("{id} {compact} Z"),
                     };
+                    let label = if self.private.borrow().contains(&id) {
+                        format!("P {label}")
+                    } else {
+                        label
+                    };
                     (id, label, title.to_owned())
                 })
                 .collect()
@@ -393,6 +591,9 @@ impl State {
     }
 
     fn clear(&self) {
+        self.persist_session();
+        self.panel.clear();
+        self.profile.borrow_mut().take();
         self.with_metrics(|ledger| {
             ledger.stop("closed")?;
             ledger.flush()
@@ -408,6 +609,119 @@ impl State {
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::AddPrivate => {
+                if self.fixture_origin.is_none() {
+                    self.create_tab(content_address(BLANK_TAB).expect("static blank URL"), true);
+                    self.act(Action::FocusAddress);
+                }
+            }
+            Action::Home => {
+                if self.fixture_origin.is_none() {
+                    let home = self
+                        .profile
+                        .borrow()
+                        .as_ref()
+                        .and_then(Profile::home)
+                        .map(str::to_owned);
+                    let safe = home.as_deref().unwrap_or(BLANK_TAB);
+                    if let Some(frame) = self.active_browser().and_then(|b| b.main_frame()) {
+                        self.page_panel(None);
+                        frame.load_url(Some(&CefString::from(safe)));
+                    }
+                }
+            }
+            Action::Panel(section) => {
+                if self.fixture_origin.is_none() || section == Section::Downloads {
+                    if section == Section::Settings {
+                        self.update.borrow_mut().poll();
+                    }
+                    self.page_panel((self.panel.section.get() != Some(section)).then_some(section));
+                }
+            }
+            Action::ClosePanel => self.page_panel(None),
+            Action::OpenBookmark(i) => self.history_open(i, true),
+            Action::OpenHistory(i) => self.history_open(i, false),
+            Action::RemoveBookmark(i) => {
+                if let Some(p) = self.profile.borrow_mut().as_mut()
+                    && let Some(url) = self.panel.link_at(i)
+                {
+                    p.remove_bookmark(&url);
+                }
+                self.repaint_panel();
+            }
+            Action::BookmarkActive => {
+                if let Some(entry) = self.active_entry()
+                    && let Some(p) = self.profile.borrow_mut().as_mut()
+                {
+                    p.toggle_bookmark(&entry.url, &entry.title);
+                }
+                self.repaint_panel();
+            }
+            Action::ArmHistoryClear => {
+                self.panel.arm_clear(true);
+                self.repaint_panel();
+            }
+            Action::ClearHistory => {
+                if let Some(p) = self.profile.borrow_mut().as_mut() {
+                    p.saved.history.clear();
+                    p.save();
+                }
+                self.panel.arm_clear(false);
+                self.repaint_panel();
+            }
+            Action::SetHome | Action::ClearHome => {
+                let url = self.active_entry().map(|entry| entry.url);
+                if let Some(p) = self.profile.borrow_mut().as_mut() {
+                    if matches!(a, Action::ClearHome) {
+                        p.set_home(None);
+                    } else if let Some(url) = url.as_deref() {
+                        p.set_home(Some(url));
+                    }
+                    p.save();
+                }
+                self.repaint_panel();
+            }
+            Action::ToggleTheme | Action::ToggleRestore | Action::ToggleAutoUpdate => {
+                if let Some(p) = self.profile.borrow_mut().as_mut() {
+                    match a {
+                        Action::ToggleTheme => p.saved.light = !p.saved.light,
+                        Action::ToggleRestore => p.toggle_restore(),
+                        Action::ToggleAutoUpdate => p.saved.auto_update = !p.saved.auto_update,
+                        _ => {}
+                    }
+                    p.save();
+                }
+                self.apply_chrome_theme();
+                self.persist_session();
+                self.repaint_panel();
+            }
+            Action::Download(id, op) => {
+                let callback = self.downloads.borrow().control(id);
+                if let Some(callback) = callback {
+                    match op {
+                        DownloadOperation::Pause => callback.pause(),
+                        DownloadOperation::Resume => callback.resume(),
+                        DownloadOperation::Cancel => callback.cancel(),
+                    }
+                }
+            }
+            Action::CheckUpdate => {
+                if self.fixture_origin.is_none() {
+                    self.update.borrow_mut().start();
+                    self.panel.refresh_update(self);
+                    self.schedule_update();
+                }
+            }
+            Action::RestartUpdate => {
+                if self.fixture_origin.is_none() {
+                    let restart = self.update.borrow_mut().request_restart();
+                    self.panel.refresh_update(self);
+                    self.schedule_update();
+                    if restart && let Some(window) = self.window.borrow().clone() {
+                        window.close();
+                    }
+                }
+            }
             Action::Select(id) => self.select(id),
             Action::Close => self.close_active(),
             Action::Pip => self.toggle_pip(),
@@ -512,13 +826,32 @@ wrap_task! {
     }
 }
 
+wrap_task! {
+    struct UpdateTick { state: std::rc::Weak<State> }
+    impl Task {
+        fn execute(&self) {
+            if let Some(state) = self.state.upgrade() {
+                state.update_timer.set(false);
+                if state.window.borrow().is_some() {
+                    let changed = state.update.borrow_mut().poll();
+                    if changed { state.panel.refresh_update(&state); }
+                    state.schedule_update();
+                }
+            }
+        }
+    }
+}
+
 wrap_request_handler! {
     struct WebOnly { fixture_origin: Option<url::Origin> }
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: i32, _redirect: i32) -> i32 {
             if frame.is_some_and(|f| f.is_main() != 0) {
                 let target = request.and_then(|r| content_address(&CefString::from(&r.url()).to_string()));
-                return i32::from(target.is_none_or(|url| self.fixture_origin.as_ref().is_some_and(|o| url.origin() != *o || url.path() != "/fixture")));
+                return i32::from(target.is_none_or(|url| self.fixture_origin.as_ref().is_some_and(|o| {
+                    url.origin() != *o || url.query().is_some() || url.fragment().is_some()
+                        || !(url.path() == "/fixture" || (_user_gesture != 0 && url.path() == "/fixture-download.txt"))
+                })));
 
             }
             0
@@ -527,14 +860,14 @@ wrap_request_handler! {
 }
 
 wrap_life_span_handler! {
-    struct InAppLinks { state: std::rc::Weak<State> }
+    struct InAppLinks { state: std::rc::Weak<State>, id: TabId }
     impl LifeSpanHandler {
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32, target_url: Option<&CefString>, _target_frame_name: Option<&CefString>, _target_disposition: WindowOpenDisposition, user_gesture: i32, _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>, _extra_info: Option<&mut Option<DictionaryValue>>, _no_js: Option<&mut i32>) -> i32 {
             // Cancel popup creation (and its window.opener). Explicit link
             // clicks can become tabs in our existing browser window.
             if user_gesture != 0
                 && let Some(state) = self.state.upgrade()
-                && state.fixture_origin.is_none()
+                && !state.policy_private(self.id)
                 && let Some(url) = target_url.and_then(|url| web_address(&url.to_string()))
             {
                 let mut task = DeferredTab::new(self.state.clone(), url.into());
@@ -545,11 +878,20 @@ wrap_life_span_handler! {
     }
 }
 
-wrap_download_handler! {
-    struct NoDownloads;
-    impl DownloadHandler {
-        fn on_before_download(&self, _browser: Option<&mut Browser>, _item: Option<&mut DownloadItem>, _name: Option<&CefString>, _callback: Option<&mut BeforeDownloadCallback>) -> i32 {
-            1 // handled without calling Continue
+wrap_load_handler! {
+    struct CompletePage { state: std::rc::Weak<State>, id: TabId }
+    impl LoadHandler {
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, status_code: i32) {
+            let Some(state) = self.state.upgrade() else { return; };
+            if !(200..400).contains(&status_code) || state.policy_private(self.id)
+                || state.tabs.borrow().get(self.id).is_none() { return; }
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return; };
+            let address = CefString::from(&frame.url()).to_string();
+            let title = state.captions.borrow().get(&self.id).cloned().unwrap_or_default();
+            if let Some(profile) = state.profile.borrow_mut().as_mut() {
+                profile.visit(&address, &title);
+            }
+            state.persist_session();
         }
     }
 }
@@ -613,8 +955,12 @@ wrap_client! {
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.state.clone(), self.id)) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(WebOnly::new(self.state.fixture_origin.clone())) }
-        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(InAppLinks::new(Shared::downgrade(&self.state))) }
-        fn download_handler(&self) -> Option<DownloadHandler> { Some(NoDownloads::new()) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(InAppLinks::new(Shared::downgrade(&self.state), self.id)) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(CompletePage::new(Shared::downgrade(&self.state), self.id)) }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(SiteDownloads::new(Shared::downgrade(&self.state), self.id,
+                !self.state.private.borrow().contains(&self.id)))
+        }
     }
 }
 
@@ -630,7 +976,7 @@ wrap_window_delegate! {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
-            let (Some(strip),Some(toolbar),Some(content)) = (panel_create(None),panel_create(None),panel_create(None)) else { return };
+            let (Some(strip),Some(toolbar),Some(content),Some(management)) = (panel_create(None),panel_create(None),panel_create(None),panel_create(None)) else { return };
             let Some(layout) = window.set_to_box_layout(Some(&BoxLayoutSettings { cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default() })) else { return };
             let row = BoxLayoutSettings { horizontal: 1, between_child_spacing: 4, inside_border_horizontal_spacing: 8, inside_border_vertical_spacing: 4, ..Default::default() };
             strip.set_to_box_layout(Some(&row));
@@ -638,16 +984,19 @@ wrap_window_delegate! {
             if content.set_to_box_layout(Some(&BoxLayoutSettings {
                 cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default()
             })).is_none() { return; }
+            management.set_to_fill_layout();
+            management.set_visible(0);
             let mut addr_delegate = AddressDelegate::new(self.state.clone());
             let Some(address) = textfield_create(Some(&mut addr_delegate)) else { return };
             address.set_placeholder_text(Some(&CefString::from("https://")));
-            for (name,action) in [("Back", Action::Back), ("Forward", Action::Forward), ("Reload", Action::Reload), ("+ Tab", Action::Add), ("Close tab", Action::Close), ("Video PIP", Action::Pip)] {
+            for (name,action) in [("Back", Action::Back), ("Forward", Action::Forward), ("Reload", Action::Reload), ("홈", Action::Home), ("+ Tab", Action::Add), ("Close tab", Action::Close), ("Video PIP", Action::Pip)] {
                 append_button(&self.state, &toolbar, name, action);
             }
             if self.state.fixture_origin.is_some() {
                 append_button(&self.state, &toolbar, "Reclaim fixture tabs", Action::TrimFixtures);
                 address.set_read_only(1);
             }
+            self.state.panel.install_buttons(&self.state, &toolbar, self.state.fixture_origin.is_some());
             let mut address_view = View::from(&address);
             toolbar.add_child_view(Some(&mut address_view));
             toolbar_layout.set_flex_for_view(Some(&mut address_view),1);
@@ -658,6 +1007,10 @@ wrap_window_delegate! {
             let mut content_view = View::from(&content);
             window.add_child_view(Some(&mut content_view));
             layout.set_flex_for_view(Some(&mut content_view),1);
+            let mut management_view = View::from(&management);
+            window.add_child_view(Some(&mut management_view));
+            layout.set_flex_for_view(Some(&mut management_view),1);
+            self.state.panel.root.replace(Some(management));
             window.set_title(Some(&CefString::from(TITLE)));
             self.state.window.replace(Some(window.clone()));
             self.state.address.replace(Some(address));
@@ -666,8 +1019,17 @@ wrap_window_delegate! {
             window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
             window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
             window.set_accelerator(104, 9, 0, 1, 0, 1); // Ctrl+Tab
-            self.state.add();
+            window.set_accelerator(105, b'P' as i32, 1, 1, 0, 1); // Ctrl+Shift+P
+            window.set_accelerator(106, b'J' as i32, 0, 1, 0, 1); // Ctrl+J
+            window.set_accelerator(107, b'H' as i32, 0, 1, 0, 1);
+            window.set_accelerator(108, b'D' as i32, 0, 1, 0, 1);
+            window.set_accelerator(109, b'N' as i32, 1, 1, 0, 1);
+            self.state.initial_tabs();
+            self.state.apply_chrome_theme();
             window.show();
+            if self.state.profile.borrow().as_ref().is_some_and(|p| p.saved.auto_update) {
+                self.state.act(Action::CheckUpdate);
+            }
         }
         fn on_accelerator(&self, _window: Option<&mut Window>, command_id: i32) -> i32 {
             let action = match command_id {
@@ -675,6 +1037,11 @@ wrap_window_delegate! {
                 102 => Action::Add,
                 103 => Action::Close,
                 104 => Action::NextTab,
+                105 => Action::Pip,
+                106 => Action::Panel(Section::Downloads),
+                107 => Action::Panel(Section::History),
+                108 => Action::BookmarkActive,
+                109 => Action::AddPrivate,
                 _ => return 0,
             };
             self.state.act(action);
@@ -813,6 +1180,17 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
     } else {
         None
     };
+    let profile = if launch.fixture_origin.is_none() {
+        match Profile::open() {
+            Ok(profile) => Some(profile),
+            Err(e) => {
+                eprintln!("Cannot load the isolated CEF Beta 2 profile: {e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
     let dir = match LabDirectory::create(&std::env::temp_dir()) {
         Ok(dir) => dir,
         Err(e) => {
@@ -820,11 +1198,21 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
             return 1;
         }
     };
+    let root_path = profile.as_ref().map_or(dir.0.clone(), |p| p.root.clone());
+    let cache_path = profile.as_ref().map_or_else(CefString::default, |p| {
+        CefString::from(p.site_cache().to_string_lossy().as_ref())
+    });
     let state = Shared::new(State {
         tabs: RefCell::default(),
         views: RefCell::default(),
         captions: RefCell::default(),
         initial_pending: Cell::new(true),
+        profile: RefCell::new(profile),
+        private: RefCell::default(),
+        panel: NativePanel::default(),
+        downloads: RefCell::default(),
+        update: RefCell::new(UpdateController::new()),
+        update_timer: Cell::new(false),
         content: RefCell::default(),
         strip: RefCell::default(),
         address: RefCell::default(),
@@ -842,10 +1230,11 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
     let settings = Settings {
         no_sandbox: 0,
         command_line_args_disabled: 1,
-        root_cache_path: CefString::from(dir.0.to_string_lossy().as_ref()),
+        root_cache_path: CefString::from(root_path.to_string_lossy().as_ref()),
+        cache_path,
         // Avoid writing debug.log beside the installed browser.
         log_file: CefString::from(dir.0.join("cef.log").to_string_lossy().as_ref()),
-        // Empty cache_path keeps web content storage in memory.
+        // Private views get a separate in-memory RequestContext; fixtures use the temp root.
         ..Default::default()
     };
     if initialize(Some(main), Some(&settings), Some(&mut app), sandbox_info) != 1 {

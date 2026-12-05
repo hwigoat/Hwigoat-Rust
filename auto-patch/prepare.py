@@ -64,6 +64,7 @@ edit("upgrade_123.go","fetch upgradeFetch,report upgradeReport)(manifest,error){
 func prepareUpgradeType(root string,key ed25519.PublicKey,fetch upgradeFetch,download assetDownload,report upgradeReport,request string,cef bool)(manifest,error){
  folder,metadata,signature:=updateNames(cef)
  tagSuffix:="";if cef{tagSuffix="-cef-preview"}""")
+edit("upgrade_123.go","floor:=installedVersion(root)\n report","floor:=installedVersion(root);if cef{floor=cefUpdateFloor(root)}\n report")
 edit("upgrade_123.go", 'v:=strings.TrimPrefix(r.Tag_name,"v")', 'v:=strings.TrimSuffix(strings.TrimPrefix(r.Tag_name,"v"),tagSuffix)')
 edit("upgrade_123.go", 'return newer(strings.TrimPrefix(releases[i].Tag_name,"v"),strings.TrimPrefix(releases[j].Tag_name,"v"))', 'return newer(strings.TrimSuffix(strings.TrimPrefix(releases[i].Tag_name,"v"),tagSuffix),strings.TrimSuffix(strings.TrimPrefix(releases[j].Tag_name,"v"),tagSuffix))')
 edit("upgrade_123.go", 'r.Tag_name!="v"+v', 'r.Tag_name!="v"+v+tagSuffix')

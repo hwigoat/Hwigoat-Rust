@@ -1,0 +1,115 @@
+name: Hwigoat Rust 1.3.0 Beta 2 unified development build
+on:
+  push:
+    branches: [develop/1.3.0-beta2]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hwigoat-beta2-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  beta2-windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Prepare Go updater harness
+        run: ./auto-patch/prepare-ci.ps1
+      - name: Build and test the Windows x64 Rust CEF browser
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vsPath) { throw 'MSVC build tools were not found' }
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Rust target setup failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'hwigoat-beta2-cef-sdk'))
+          cargo test --locked --manifest-path browser-core/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Browser core unit tests failed' }
+          $env:PATH = "$env:CEF_PATH;$env:PATH"
+          cargo test --locked --manifest-path cef-browser/Cargo.toml --features cef-preview --lib
+          if ($LASTEXITCODE -ne 0) { throw 'CEF browser unit tests failed' }
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'beta2-preview')
+          $helper = Join-Path $env:GITHUB_WORKSPACE 'beta2-preview/HwigoatRustCefUpdatePreview.exe'
+          $env:GO111MODULE = 'off'
+          Push-Location patch-work
+          try {
+            go build -tags cefota -trimpath -ldflags '-s -w -H=windowsgui -X main.cefBuildVersion=1.3.0' -o $helper .
+            if ($LASTEXITCODE -ne 0) { throw 'Beta 2 updater build failed' }
+          } finally { Pop-Location }
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'windows-security/per-user-installer.manifest'
+          & mt.exe '-nologo' '-manifest' $manifest "-outputresource:$helper;#1"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not embed updater execution level' }
+          foreach ($exe in @($helper,(Join-Path $env:GITHUB_WORKSPACE 'beta2-preview/HwigoatRustCef.exe'))) {
+            $manifestOut = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileName($exe) + '.manifest')
+            & mt.exe "-inputresource:$exe;#1" "-out:$manifestOut"
+            if ($LASTEXITCODE -ne 0) { throw 'Execution manifest missing' }
+            $node = ([xml](Get-Content -Raw $manifestOut)).SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+            if (!$node -or $node.level -ne 'asInvoker' -or $node.uiAccess -ne 'false') { throw "Unexpected execution level: $exe" }
+          }
+      - name: Native video smoke, package streaming and unsigned guard
+        env:
+          GO111MODULE: 'off'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CEF_TEST_DIR = (Resolve-Path beta2-preview).Path
+          $env:CEF_TEST_EXE = Join-Path $env:CEF_TEST_DIR 'HwigoatRustCef.exe'
+          $env:CEF_TEST_ZIP = Join-Path $env:RUNNER_TEMP 'hwigoat-beta2-preview.zip'
+          $env:CEF_TEST_REQUIRE_HELPER = '1'
+          $env:CEF_TEST_SMOKE_SCRIPT = Join-Path $env:GITHUB_WORKSPACE 'cef-browser/tools/smoke-windows.ps1'
+          Compress-Archive -Path beta2-preview/* -DestinationPath $env:CEF_TEST_ZIP -CompressionLevel Optimal
+          Push-Location patch-work
+          try {
+            go test -v -tags cefota -ldflags '-X main.cefPublisherSubject=CI-not-a-real-publisher' -count=1 ./...
+            if ($LASTEXITCODE -ne 0) { throw 'CEF update packaging or native video smoke failed' }
+          } finally { Pop-Location }
+          node --test cef-browser/tools/test-pip-action.cjs cef-browser/tools/test-fixture-probe.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'CEF PiP action and fixture tests failed' }
+      - name: Check preview helper cannot update without credentials
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-beta2-clean-profile'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $env:LOCALAPPDATA = $root
+          $helper = (Resolve-Path beta2-preview/HwigoatRustCefUpdatePreview.exe).Path
+          $p = Start-Process -FilePath $helper -ArgumentList '--cef-stage-preview','20261205-2' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Preview updater startup failed' }
+          $state = Get-Content -Raw (Join-Path $root 'HwigoatRust130CefUpdatePreview/upgrade-state.json') | ConvertFrom-Json
+          if ($state.phase -ne 'unavailable' -or $state.request -ne '20261205-2') { throw 'Unsigned preview did not fail closed' }
+          if (Test-Path (Join-Path $root 'HwigoatRustSetup')) { throw 'Preview wrote to the stable updater directory' }
+      - name: Windows native PiP window diagnostic
+        id: native-pip
+        continue-on-error: true
+        run: |
+          & ./cef-browser/tools/smoke-windows.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path -VerifyPip
+      - name: Record native PiP diagnostic outcome
+        env:
+          NATIVE_PIP_RESULT: ${{ steps.native-pip.outcome }}
+        run: |
+          "Windows native PIP test: $env:NATIVE_PIP_RESULT" | Tee-Object -FilePath beta2-preview/PIP-TEST.txt >> $env:GITHUB_STEP_SUMMARY
+      - name: Label the unsigned development artifact
+        run: |
+          Copy-Item release-notes/1.3.0-beta2-ko.md beta2-preview/README.md
+          'UNSIGNED DEVELOPMENT BUILD; no installed version is changed.' | Set-Content -Encoding ascii beta2-preview/UNSIGNED.txt
+          Get-ChildItem beta2-preview -Recurse -File | ForEach-Object {
+             $rel = [IO.Path]::GetRelativePath((Resolve-Path beta2-preview).Path,$_.FullName)
+             "$( (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant() )  $rel"
+          } | Set-Content -Encoding ascii beta2-preview/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-Beta-2-Windows-x64-unsigned-development
+          path: beta2-preview/
+          if-no-files-found: error
+          compression-level: 3

@@ -31,6 +31,21 @@ const cefPreviewOnly = true
 
 var cefPublisherSubject string
 
+func colocatedPreviewBrowser() string {
+	self, e := os.Executable()
+	if e != nil {
+		return ""
+	}
+	dir := filepath.Dir(self)
+	for _, name := range []string{"HwigoatRustCef.exe", "HwigoatRust130CefPreview.exe"} {
+		p := filepath.Join(dir, name)
+		if exists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
 func runCefPreviewMode() bool {
 	if len(os.Args) < 2 {
 		return false
@@ -57,12 +72,21 @@ func runCefPreviewMode() bool {
 	report := reportUpgrade(root, request)
 	key, err := trustedKey()
 	if err != nil || strings.TrimSpace(cefPublisherSubject) == "" {
-		report("error", "", "Preview updates disabled: release and Windows publisher signing are not configured.")
+		report("unavailable", "", "Preview updates disabled: release and Windows publisher signing are not configured.")
 		return true
 	}
 	if mode == "--cef-stage-preview" {
-		unlock, e := acquireSetupLock(filepath.Join(root, "agent-lock"))
+		lock := filepath.Join(root, "agent-lock")
+		unlock, e := acquireSetupLock(lock)
+		// The freshly launched candidate may check while the previous
+		// agent is still committing its version ledger.
+		until := time.Now().Add(4 * time.Second)
+		for e != nil && time.Now().Before(until) {
+			time.Sleep(200 * time.Millisecond)
+			unlock, e = acquireSetupLock(lock)
+		}
 		if e != nil {
+			report("error", "", "Another preview update is in progress.")
 			return true
 		}
 		defer unlock()
@@ -74,7 +98,7 @@ func runCefPreviewMode() bool {
 		if b, e := boundedUpdateRead(filepath.Join(root, "preview-blocked.json"), 8192); e == nil {
 			var blocked manifest
 			if json.Unmarshal(b, &blocked) == nil && m.Version != "" && blocked == m {
-				report("error", m.Version, "This preview failed validation previously. The compatibility browser is still available.")
+				report("error", m.Version, "This preview failed validation previously. The previous Beta browser is still available.")
 			}
 		}
 		return true
@@ -84,14 +108,7 @@ func runCefPreviewMode() bool {
 		return true
 	}
 	recoverLegacy := func() {
-		self, e := os.Executable()
-		if e != nil {
-			return
-		}
-		p := filepath.Join(filepath.Dir(self), "HwigoatRust130CefPreview.exe")
-		// Use only the known colocated compatibility browser. Never run CEF on
-		// error or attempt to relaunch the main installed browser.
-		if exists(p) {
+		if p := colocatedPreviewBrowser(); p != "" {
 			_ = startPreviewBrowser(p)
 		}
 	}
@@ -107,7 +124,7 @@ func runCefPreviewMode() bool {
 	}
 	defer unlock()
 	if e = applyCefPreview(root, key, expected, request, report); e != nil {
-		if m, _, err := pendingType(root, key, installedVersion(root), true); err == nil && m.Version == expected {
+		if m, _, err := pendingType(root, key, cefUpdateFloor(root), true); err == nil && m.Version == expected {
 			if b, err := json.Marshal(m); err == nil {
 				_ = writeSmall(root, "preview-blocked.json", string(b))
 			}
@@ -119,7 +136,7 @@ func runCefPreviewMode() bool {
 }
 
 func applyCefPreview(root string, key ed25519.PublicKey, expected, request string, report upgradeReport) error {
-	cached, _, e := pendingType(root, key, installedVersion(root), true)
+	cached, _, e := pendingType(root, key, cefUpdateFloor(root), true)
 	if e != nil || cached.Version != expected {
 		return errors.New("Expected signed engine bundle is not staged")
 	}
@@ -133,7 +150,7 @@ func applyCefPreview(root string, key ed25519.PublicKey, expected, request strin
 	if fresh != cached {
 		return errors.New("Preview withdrawn or changed")
 	}
-	_, path, e := pendingType(root, key, installedVersion(root), true)
+	_, path, e := pendingType(root, key, cefUpdateFloor(root), true)
 	if e != nil {
 		return e
 	}
@@ -157,14 +174,19 @@ func applyCefPreview(root string, key ed25519.PublicKey, expected, request strin
 		if err := verifyCefPublisher(filepath.Dir(exe)); err != nil {
 			return err
 		}
+		if !exists(filepath.Join(filepath.Dir(exe), "HwigoatRustCefUpdatePreview.exe")) {
+			return errors.New("CEF update agent missing from package")
+		}
 		return smokeCEF(exe)
 	}); e != nil {
 		return e
 	}
-	if e = startPreviewBrowser(filepath.Join(dest, "HwigoatRustCef.exe")); e != nil {
+	if e = startCandidate(filepath.Join(dest, "HwigoatRustCef.exe")); e != nil {
 		_ = os.RemoveAll(dest)
 		return e
 	}
+	// The preview launcher itself is immutable. The ledger only records
+	// verified substitutions and prevents offering a downgrade.
 	_ = writeInstalledVersion(root, expected)
 	report("installed", expected, "CEF preview started. Existing browser and user profile were not changed.")
 	return nil
@@ -177,6 +199,45 @@ func startPreviewBrowser(path string) error {
 	}
 	_ = cmd.Process.Release()
 	return nil
+}
+
+// Unlike a successful CreateProcess alone, require the verified executable
+// to stay alive long enough to show its own normal-profile browser window.
+func startCandidate(path string) error {
+	cmd := exec.Command(path)
+	cmd.Dir = filepath.Dir(path)
+	if e := cmd.Start(); e != nil {
+		return e
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	until := time.NewTimer(12 * time.Second)
+	defer until.Stop()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case e := <-done:
+			return fmt.Errorf("Updated preview did not open its window (exit %v)", e)
+		case <-until.C:
+			if closePreviewWindow(cmd.Process.Pid) {
+				select {
+				case <-done:
+					return errors.New("Updated preview startup timed out")
+				case <-time.After(3 * time.Second):
+				}
+			}
+			// This is the exact new child started by this transaction, never a
+			// pre-existing browser or app. Stop it before attempting fallback.
+			_ = cmd.Process.Kill()
+			<-done
+			return errors.New("Updated preview startup timed out")
+		case <-tick.C:
+			if visiblePreviewWindow(cmd.Process.Pid) {
+				return nil
+			}
+		}
+	}
 }
 
 const smokeHTML = `<!doctype html><meta charset="utf-8"><video muted autoplay loop src="/fixture.webm"></video><script>
@@ -253,6 +314,7 @@ func smokeCEF(exe string) error {
 var closePreviewLock sync.Mutex
 var closePID uint32
 var closePosted bool
+var sendClose bool
 var userWindows = syscall.NewLazyDLL("user32.dll")
 var previewWindowCallback = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 	var p uint32
@@ -264,6 +326,10 @@ var previewWindowCallback = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 	if shown == 0 {
 		return 1
 	}
+	if !sendClose {
+		closePosted = true
+		return 0
+	}
 	ok, _, _ := userWindows.NewProc("PostMessageW").Call(hwnd, 0x0010, 0, 0)
 	if ok != 0 {
 		closePosted = true
@@ -272,10 +338,12 @@ var previewWindowCallback = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 	return 1
 })
 
-func closePreviewWindow(pid int) bool {
+func closePreviewWindow(pid int) bool   { return previewWindow(pid, true) }
+func visiblePreviewWindow(pid int) bool { return previewWindow(pid, false) }
+func previewWindow(pid int, shouldClose bool) bool {
 	closePreviewLock.Lock()
 	defer closePreviewLock.Unlock()
-	closePID, closePosted = uint32(pid), false
+	closePID, closePosted, sendClose = uint32(pid), false, shouldClose
 	userWindows.NewProc("EnumWindows").Call(previewWindowCallback, 0)
 	return closePosted
 }
@@ -293,7 +361,7 @@ func verifyCefPublisher(root string) error {
   if($file.Extension -notin '.dll','.exe'){continue}
   $sig=Get-AuthenticodeSignature -LiteralPath $file.FullName
   if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate){throw "Missing Windows trust or timestamp: $($file.Name)"}
-  if($file.Name -eq 'HwigoatRustCef.dll' -and
+  if(($file.Name -in 'HwigoatRustCef.dll','HwigoatRustCefUpdatePreview.exe') -and
      ![string]::Equals($sig.SignerCertificate.Subject,$env:HWIGOAT_CEF_PUBLISHER,[StringComparison]::OrdinalIgnoreCase)){
     throw 'Unexpected Hwigoat publisher'
   }

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Executable,
-  [ValidateRange(5,90)][int]$TimeoutSeconds = 35
+  [ValidateRange(5,90)][int]$TimeoutSeconds = 35,
+  [switch]$VerifyPip
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,29 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) ('hwigoat-cef-smoke-' + [Guid]::
 $marker = Join-Path $scratch 'render-marker.txt'
 $fixture = $null
 $app = $null
+
+if ($VerifyPip) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class Beta2WindowProbe {
+  private delegate bool Visitor(IntPtr hwnd, IntPtr context);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(Visitor visit, IntPtr context);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  public static long[] Visible(int id) {
+    List<long> matched = new List<long>();
+    EnumWindows(delegate(IntPtr hwnd, IntPtr context) {
+      uint pid; GetWindowThreadProcessId(hwnd, out pid);
+      if (pid == id && IsWindowVisible(hwnd)) matched.Add(hwnd.ToInt64());
+      return true;
+    }, IntPtr.Zero);
+    return matched.ToArray();
+  }
+}
+'@
+}
 
 try {
   New-Item -ItemType Directory -Path $scratch | Out-Null
@@ -46,6 +70,26 @@ try {
     if ((Test-Path -LiteralPath $marker -PathType Leaf) -and
         ((Get-Content -Raw -LiteralPath $marker) -ceq "integrated-cef-two-tabs`n")) {
       $app.Refresh()
+      if ($VerifyPip) {
+        $main = $app.MainWindowHandle.ToInt64()
+        if (!$main) { throw 'Native CEF main window not found' }
+        $before = @([Beta2WindowProbe]::Visible($app.Id))
+        $keyboard = New-Object -ComObject WScript.Shell
+        if (!$keyboard.AppActivate($app.Id)) { throw 'Could not focus the native CEF window' }
+        Start-Sleep -Milliseconds 250
+        $keyboard.SendKeys('^+p')
+        $piClock = [Diagnostics.Stopwatch]::StartNew()
+        $on = $false
+        while ($piClock.Elapsed.TotalSeconds -lt 10 -and !$on) {
+          Start-Sleep -Milliseconds 150
+          $app.Refresh()
+          if ($app.HasExited) { throw 'The CEF process ended while entering PIP' }
+          $newWindows = @([Beta2WindowProbe]::Visible($app.Id) | Where-Object { $_ -ne $main -and $_ -notin $before })
+          $on = $app.MainWindowTitle -match ' [|] PIP on$' -and $newWindows.Count -gt 0
+        }
+        if (!$on) { throw "No separate native PIP window was confirmed; title: $($app.MainWindowTitle)" }
+        Write-Output 'PASS: CEF confirmed PIP and created a second visible native window.'
+      }
       if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(10000)) {
         throw 'A video frame decoded, but the browser window did not close cleanly.'
       }

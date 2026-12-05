@@ -1,0 +1,316 @@
+//! Native Views chrome. This is not HTML and receives no messages from page scripts.
+use super::{Action, State, beta_downloads::Operation};
+use cef::*;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Section {
+    Settings,
+    Bookmarks,
+    History,
+    Downloads,
+}
+
+#[derive(Default)]
+pub(super) struct NativePanel {
+    pub(super) section: Cell<Option<Section>>,
+    pub(super) root: RefCell<Option<Panel>>,
+    download_button: RefCell<Option<LabelButton>>,
+    download_labels: RefCell<BTreeMap<u32, LabelButton>>,
+    update_label: RefCell<Option<LabelButton>>,
+    restart_button: RefCell<Option<LabelButton>>,
+    clear_armed: Cell<bool>,
+    visible_links: RefCell<Vec<String>>,
+}
+
+fn line(text: &str) -> Option<LabelButton> {
+    let control = label_button_create(None, Some(&CefString::from(text)))?;
+    control.set_enabled(0);
+    Some(control)
+}
+
+fn append(panel: &Panel, label: &LabelButton) {
+    panel.add_child_view(Some(&mut View::from(label)));
+}
+
+fn heading(panel: &Panel, text: &str) {
+    if let Some(label) = line(text) {
+        append(panel, &label);
+    }
+}
+
+fn abbr(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_control())
+        .take(84)
+        .collect()
+}
+
+impl NativePanel {
+    pub(super) fn install_buttons(&self, state: &Rc<State>, toolbar: &Panel, fixture: bool) {
+        if !fixture {
+            super::append_button(state, toolbar, "시크릿", Action::AddPrivate);
+            super::append_button(
+                state,
+                toolbar,
+                "즐겨찾기",
+                Action::Panel(Section::Bookmarks),
+            );
+            super::append_button(state, toolbar, "기록", Action::Panel(Section::History));
+            super::append_button(state, toolbar, "설정", Action::Panel(Section::Settings));
+        }
+        let mut delegate =
+            super::ToolbarButton::new(state.clone(), Action::Panel(Section::Downloads));
+        let button = label_button_create(Some(&mut delegate), Some(&CefString::from("다운로드")));
+        if let Some(button) = button {
+            append(toolbar, &button);
+            self.download_button.replace(Some(button));
+        }
+    }
+
+    pub(super) fn paint(&self, state: &Rc<State>, section: Section) {
+        let Some(root) = self.root.borrow().clone() else {
+            return;
+        };
+        self.download_labels.borrow_mut().clear();
+        self.update_label.borrow_mut().take();
+        self.restart_button.borrow_mut().take();
+        self.visible_links.borrow_mut().clear();
+        root.remove_all_child_views();
+
+        let Some(scroll) = scroll_view_create(None) else {
+            return;
+        };
+        let Some(rows) = panel_create(None) else {
+            return;
+        };
+        rows.set_to_box_layout(Some(&BoxLayoutSettings {
+            horizontal: 0,
+            cross_axis_alignment: AxisAlignment::START,
+            inside_border_horizontal_spacing: 20,
+            inside_border_vertical_spacing: 16,
+            between_child_spacing: 5,
+            ..Default::default()
+        }));
+        scroll.set_content_view(Some(&mut View::from(&rows)));
+        root.add_child_view(Some(&mut View::from(&scroll)));
+        super::append_button(state, &rows, "웹페이지로 돌아가기", Action::ClosePanel);
+        match section {
+            Section::Settings => {
+                heading(&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
+                let (light, restore, startup, home) = state.profile.borrow().as_ref().map_or(
+                    (true, false, false, String::new()),
+                    |p| {
+                        (
+                            p.saved.light,
+                            p.restore_enabled(),
+                            p.saved.auto_update,
+                            p.home().map(abbr).unwrap_or_default(),
+                        )
+                    },
+                );
+                super::append_button(
+                    state,
+                    &rows,
+                    if light {
+                        "어두운 브라우저 테두리로 전환"
+                    } else {
+                        "밝은 브라우저 테두리로 전환"
+                    },
+                    Action::ToggleTheme,
+                );
+                super::append_button(
+                    state,
+                    &rows,
+                    if restore {
+                        "시작 시 탭 복원 끄기"
+                    } else {
+                        "시작 시 탭 복원 켜기"
+                    },
+                    Action::ToggleRestore,
+                );
+                super::append_button(state, &rows, "현재 페이지를 홈으로 설정", Action::SetHome);
+                if !home.is_empty() {
+                    heading(&rows, &format!("홈: {home}"));
+                    super::append_button(state, &rows, "홈 설정 지우기", Action::ClearHome);
+                }
+                super::append_button(
+                    state,
+                    &rows,
+                    if startup {
+                        "시작 시 업데이트 확인 끄기"
+                    } else {
+                        "시작 시 업데이트 확인 켜기"
+                    },
+                    Action::ToggleAutoUpdate,
+                );
+                if let Some(label) = line("") {
+                    append(&rows, &label);
+                    self.update_label.replace(Some(label));
+                }
+                super::append_button(
+                    state,
+                    &rows,
+                    "서명된 개발판 업데이트 확인",
+                    Action::CheckUpdate,
+                );
+                let mut delegate = super::ToolbarButton::new(state.clone(), Action::RestartUpdate);
+                if let Some(button) = label_button_create(
+                    Some(&mut delegate),
+                    Some(&CefString::from("업데이트 적용 후 다시 시작")),
+                ) {
+                    append(&rows, &button);
+                    self.restart_button.replace(Some(button));
+                }
+                self.refresh_update(state);
+                heading(
+                    &rows,
+                    "Beta 2 전용 프로필 · WebView2 데이터는 가져오지 않습니다.",
+                );
+            }
+            Section::Bookmarks | Section::History => {
+                let history = section == Section::History;
+                heading(
+                    &rows,
+                    if history {
+                        "방문 기록"
+                    } else {
+                        "즐겨찾기"
+                    },
+                );
+                if history {
+                    if self.clear_armed.get() {
+                        super::append_button(
+                            state,
+                            &rows,
+                            "확인: 이 개발판의 방문 기록 삭제",
+                            Action::ClearHistory,
+                        );
+                    } else {
+                        super::append_button(
+                            state,
+                            &rows,
+                            "방문 기록 지우기…",
+                            Action::ArmHistoryClear,
+                        );
+                    }
+                } else {
+                    super::append_button(
+                        state,
+                        &rows,
+                        "현재 페이지 즐겨찾기 추가 / 제거",
+                        Action::BookmarkActive,
+                    );
+                }
+                let profile = state.profile.borrow();
+                if let Some(profile) = profile.as_ref() {
+                    let entries = if history {
+                        &profile.saved.history
+                    } else {
+                        &profile.saved.bookmarks
+                    };
+                    if entries.is_empty() {
+                        heading(&rows, "아직 항목이 없습니다.");
+                    }
+                    for (i, entry) in entries.iter().take(30).enumerate() {
+                        self.visible_links.borrow_mut().push(entry.url.clone());
+                        let label = if entry.title.is_empty() {
+                            abbr(&entry.url)
+                        } else {
+                            format!("{} · {}", abbr(&entry.title), abbr(&entry.url))
+                        };
+                        let action = if history {
+                            Action::OpenHistory(i)
+                        } else {
+                            Action::OpenBookmark(i)
+                        };
+                        super::append_button(state, &rows, &label, action);
+                        if !history {
+                            super::append_button(
+                                state,
+                                &rows,
+                                "이 즐겨찾기 제거",
+                                Action::RemoveBookmark(i),
+                            );
+                        }
+                    }
+                }
+            }
+            Section::Downloads => {
+                heading(&rows, "이 앱 실행 중 받은 파일 · 다운로드");
+                let downloads = state.downloads.borrow();
+                if downloads.entries.is_empty() {
+                    heading(&rows, "아직 받은 파일이 없습니다.");
+                }
+                for (&id, entry) in downloads.entries.iter().rev().take(20) {
+                    if let Some(label) = line(&download_text(entry)) {
+                        append(&rows, &label);
+                        self.download_labels.borrow_mut().insert(id, label);
+                    }
+                    if entry.active {
+                        for (label, op) in [
+                            ("일시 정지", Operation::Pause),
+                            ("계속", Operation::Resume),
+                            ("취소", Operation::Cancel),
+                        ] {
+                            super::append_button(state, &rows, label, Action::Download(id, op));
+                        }
+                    }
+                }
+            }
+        }
+        root.layout();
+    }
+
+    pub(super) fn refresh_downloads(&self, state: &State) {
+        let records = state.downloads.borrow();
+        if let Some(button) = self.download_button.borrow().as_ref() {
+            let active = records.entries.values().filter(|item| item.active).count();
+            let text = if active == 0 {
+                "다운로드".to_owned()
+            } else {
+                format!("다운로드 ({active})")
+            };
+            button.set_text(Some(&CefString::from(text.as_str())));
+        }
+        for (id, label) in self.download_labels.borrow().iter() {
+            if let Some(item) = records.entries.get(id) {
+                label.set_text(Some(&CefString::from(download_text(item).as_str())));
+            }
+        }
+    }
+
+    pub(super) fn refresh_update(&self, state: &State) {
+        let update = state.update.borrow();
+        if let Some(label) = self.update_label.borrow().as_ref() {
+            label.set_text(Some(&CefString::from(update.snapshot().status.as_str())));
+        }
+        if let Some(button) = self.restart_button.borrow().as_ref() {
+            button.set_enabled(i32::from(update.snapshot().can_restart()));
+        }
+    }
+
+    pub(super) fn link_at(&self, index: usize) -> Option<String> {
+        self.visible_links.borrow().get(index).cloned()
+    }
+
+    pub(super) fn arm_clear(&self, yes: bool) {
+        self.clear_armed.set(yes);
+    }
+
+    pub(super) fn clear(&self) {
+        self.download_labels.borrow_mut().clear();
+        self.download_button.borrow_mut().take();
+        self.update_label.borrow_mut().take();
+        self.restart_button.borrow_mut().take();
+        self.root.borrow_mut().take();
+    }
+}
+fn download_text(item: &super::beta_downloads::Download) -> String {
+    let percent = item.percent.map(|p| format!(" · {p}%")).unwrap_or_default();
+    format!("{} · {}{percent}", item.name, item.status)
+}

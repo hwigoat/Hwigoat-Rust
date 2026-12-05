@@ -8,7 +8,8 @@ PAGE = b"""<!doctype html><meta charset="utf-8"><title>Hwigoat fixture</title>
 main{display:grid;grid-template-columns:1fr 1fr;gap:12px}p{margin:0;padding:6px;background:white}
 canvas,video{max-width:100%;height:auto}h1{margin:.2em 0}</style>
 <h1>Hwigoat local renderer fixture</h1>
-<p>This page has no accounts, requests to other hosts, forms or downloads.</p>
+<p>This page has no accounts, requests to other hosts or forms.</p>
+<p><a href="/fixture-download.txt" download="fixture-download.txt">Download a harmless test file</a></p>
 <video controls muted loop preload="metadata" width="480" src="/pip-test.webm"></video><br><canvas width="840" height="300"></canvas><main></main>
 <script>
 __FIXTURE_PROBE__
@@ -79,6 +80,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if send_body:
                 self.wfile.write(data[first:last + 1])
+            return
+        if self.path == "/fixture-download.txt":
+            data = b"Hwigoat Rust Beta 2 fixture download\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="fixture-download.txt"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if send_body:
+                self.wfile.write(data)
             return
         if self.path != "/fixture":
             self.send_error(404)

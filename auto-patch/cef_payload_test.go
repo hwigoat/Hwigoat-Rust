@@ -190,6 +190,11 @@ func TestRealCEFUpdateRoundTrip(t *testing.T) {
 	if _, e = os.Stat(filepath.Join(dest, "HwigoatRustCef.exe")); e != nil {
 		t.Fatal(e)
 	}
+	if os.Getenv("CEF_TEST_REQUIRE_HELPER") == "1" {
+		if _, e = os.Stat(filepath.Join(dest, "HwigoatRustCefUpdatePreview.exe")); e != nil {
+			t.Fatal(e)
+		}
+	}
 	if got, e := os.ReadFile(profile); e != nil || string(got) != "leave me alone" {
 		t.Fatal("existing profile changed")
 	}
