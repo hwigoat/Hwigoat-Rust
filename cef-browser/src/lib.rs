@@ -4,6 +4,7 @@
 mod launch;
 #[cfg(feature = "cef-preview")]
 mod metrics;
+mod omnibox;
 #[cfg(feature = "cef-preview")]
 mod pip;
 #[cfg(feature = "cef-preview")]
@@ -39,26 +40,10 @@ pub fn content_address(value: &str) -> Option<Url> {
     }
 }
 
-/// A predictable URL-only address field. Accept shorthand hostnames, but never
-/// send invalid or free-form input to an external search provider.
+/// Resolve a deliberately submitted address or Google search. Typing alone
+/// never calls this to load a page or contact a suggestion provider.
 pub fn typed_address(value: &str) -> Option<Url> {
-    if let Some(url) = web_address(value) {
-        return Some(url);
-    }
-    let value = value.trim();
-    if value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-        || value.contains([':', '@'])
-        || !value
-            .split('/')
-            .next()
-            .is_some_and(|host| host.contains('.'))
-    {
-        return None;
-    }
-    web_address(&format!("https://{value}"))
+    omnibox::target(value)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -263,14 +248,13 @@ mod tests {
     }
 
     #[test]
-    fn integrated_address_policy_never_searches_unknown_input_or_treats_it_as_code() {
+    fn integrated_address_policy_rejects_non_web_targets() {
         assert_eq!(
             typed_address("example.org/path").unwrap().as_str(),
             "https://example.org/path"
         );
         assert_eq!(content_address(BLANK_TAB).unwrap().as_str(), BLANK_TAB);
         for url in [
-            "a phrase",
             "about:blank",
             "javascript:alert(1)",
             "file:///temp/secret",

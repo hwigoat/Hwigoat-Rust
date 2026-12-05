@@ -6,6 +6,8 @@ mod beta_panel;
 mod beta_profile;
 #[path = "beta_update.rs"]
 mod beta_update;
+#[path = "omnibox_view.rs"]
+mod omnibox_view;
 use crate::{
     BLANK_TAB, Pressure, TabId, Tabs, content_address, launch::Launch, metrics::Ledger, pip,
     typed_address, web_address,
@@ -76,6 +78,7 @@ pub(super) struct State {
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
     address: RefCell<Option<Textfield>>,
+    omnibox: omnibox_view::OmniboxView,
     window: RefCell<Option<Window>>,
     pip_controllers: RefCell<BTreeMap<TabId, pip::Controller>>,
     started: Instant,
@@ -140,8 +143,81 @@ impl State {
     }
 
     fn set_address(&self, value: &str) {
-        if let Some(input) = self.url_input() {
+        self.omnibox.reset();
+        if let Some(input) = self.url_input()
+            && CefString::from(&input.text()).to_string() != value
+        {
             input.set_text(Some(&CefString::from(value)));
+        }
+    }
+
+    fn restore_address(&self) {
+        let address = self.active_tab().and_then(|id| {
+            self.tabs
+                .borrow()
+                .get(id)
+                .map(|tab| tab.url.as_str().to_owned())
+        });
+        self.set_address(address.as_deref().filter(|s| *s != BLANK_TAB).unwrap_or(""));
+    }
+
+    fn address_edited(&self, input: &Textfield) {
+        let Some(tab) = self.active_tab() else { return };
+        if self.fixture_origin.is_some() || input.has_focus() == 0 {
+            return;
+        }
+        let text = CefString::from(&input.text()).to_string();
+        let is_live_address = self.tabs.borrow().get(tab).is_some_and(|active| {
+            let url = active.url.as_str();
+            text == if url == BLANK_TAB { "" } else { url }
+        });
+        if is_live_address && !self.omnibox.editing.get() {
+            return;
+        }
+        self.omnibox.editing.set(true);
+        if !self.omnibox.changed(&text) {
+            return;
+        }
+        let results = if self.policy_private(tab) {
+            Vec::new()
+        } else {
+            let profile = self.profile.borrow();
+            crate::omnibox::suggestions(
+                &text,
+                profile
+                    .as_ref()
+                    .map(|p| (p.saved.bookmarks.as_slice(), p.saved.history.as_slice())),
+            )
+        };
+        self.omnibox.show(tab, results, input);
+    }
+
+    fn open_suggestion(self: &Shared<Self>, index: usize) {
+        let Some(tab) = self.active_tab() else { return };
+        if self.policy_private(tab) {
+            self.omnibox.dismiss();
+            return;
+        }
+        if let Some(target) = self.omnibox.result(tab, index)
+            && let Some(url) = web_address(&target)
+        {
+            self.navigate_committed(url);
+        }
+    }
+
+    fn navigate_committed(self: &Shared<Self>, url: url::Url) {
+        let Some(browser) = self.active_browser() else {
+            return;
+        };
+        if let Some(frame) = browser.main_frame() {
+            self.set_address(url.as_str());
+            self.page_panel(None);
+            if let Some(id) = self.active_tab()
+                && let Some(view) = self.views.borrow().get(&id)
+            {
+                view.request_focus();
+            }
+            frame.load_url(Some(&CefString::from(url.as_str())));
         }
     }
 
@@ -250,6 +326,7 @@ impl State {
     }
 
     fn page_panel(self: &Shared<Self>, section: Option<Section>) {
+        self.omnibox.dismiss();
         self.panel.section.set(section);
         self.panel.arm_clear(false);
         if let Some(content) = self.content.borrow().as_ref() {
@@ -599,6 +676,7 @@ impl State {
             ledger.flush()
         });
         self.pip_controllers.borrow_mut().clear();
+        self.omnibox.destroy();
         self.window.borrow_mut().take();
         self.address.borrow_mut().take();
         self.content.borrow_mut().take();
@@ -728,6 +806,7 @@ impl State {
             Action::TrimFixtures => self.trim_fixtures(),
             Action::FocusAddress => {
                 if let Some(input) = self.url_input() {
+                    self.omnibox.dismiss();
                     input.request_focus();
                     input.select_all(0);
                 }
@@ -745,6 +824,10 @@ impl State {
                 }
             }
             Action::Navigate => {
+                if let Some(index) = self.omnibox.selected() {
+                    self.open_suggestion(index);
+                    return;
+                }
                 let Some(input) = self.url_input() else {
                     return;
                 };
@@ -757,12 +840,7 @@ impl State {
                     input.select_all(0);
                     return;
                 };
-                if let Some(frame) = self
-                    .active_browser()
-                    .and_then(|browser| browser.main_frame())
-                {
-                    frame.load_url(Some(&CefString::from(url.as_str())));
-                }
+                self.navigate_committed(url);
             }
             action => {
                 if let Some(browser) = self.active_browser() {
@@ -789,20 +867,39 @@ wrap_button_delegate! {
 fn append_button(state: &Shared<State>, panel: &Panel, label: &str, action: Action) {
     let mut delegate = ToolbarButton::new(state.clone(), action);
     if let Some(button) = label_button_create(Some(&mut delegate), Some(&CefString::from(label))) {
+        if matches!(action, Action::Navigate) {
+            // Mouse Go should preserve address focus until it reads the draft;
+            // keyboard users already submit with Enter from the textfield.
+            button.set_focusable(0);
+        }
         panel.add_child_view(Some(&mut View::from(&button)));
     }
 }
 
 wrap_textfield_delegate! {
     struct AddressDelegate { state: Shared<State> }
-    impl ViewDelegate {}
-    impl TextfieldDelegate {
-        fn on_key_event(&self, _field: Option<&mut Textfield>, event: Option<&KeyEvent>) -> i32 {
-            if event.is_some_and(|e| e.windows_key_code == 13 && e.type_ == KeyEventType::RAWKEYDOWN) {
-                self.state.act(Action::Navigate);
-                return 1;
+    impl ViewDelegate {
+        fn on_blur(&self, _view: Option<&mut View>) {
+            if self.state.omnibox.editing.get() {
+                self.state.restore_address();
+            } else {
+                self.state.omnibox.dismiss();
             }
-            0
+        }
+        fn on_layout_changed(&self, _view: Option<&mut View>, _bounds: Option<&Rect>) {
+            if let Some(input) = self.state.url_input() {
+                self.state.omnibox.place(&input);
+            }
+        }
+    }
+    impl TextfieldDelegate {
+        fn on_keyboard_event(&self, _field: Option<&mut Textfield>, event: Option<&KeyboardInputEvent>) -> i32 {
+            i32::from(event.is_some_and(|e| self.state.omnibox.keyboard(&self.state, e)))
+        }
+        fn on_after_user_action(&self, field: Option<&mut Textfield>) {
+            if let Some(field) = field {
+                self.state.address_edited(field);
+            }
         }
     }
 }
@@ -903,7 +1000,7 @@ wrap_display_handler! {
             if !frame.is_some_and(|f| f.is_main() != 0) { return; }
             let Some(url) = url.and_then(|s| content_address(&s.to_string())) else { return };
             let active = self.state.tabs.borrow().active() == Some(self.id);
-            if active { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
+            if active && !self.state.omnibox.editing.get() { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
             let changed = self.state.tabs.borrow().get(self.id).is_some_and(|tab| tab.url != url);
             self.state.tabs.borrow_mut().update_url(self.id, url);
             if changed && let Ok(sessions) = self.state.pip_controllers.try_borrow()
@@ -980,7 +1077,9 @@ wrap_window_delegate! {
             let Some(layout) = window.set_to_box_layout(Some(&BoxLayoutSettings { cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default() })) else { return };
             let row = BoxLayoutSettings { horizontal: 1, between_child_spacing: 4, inside_border_horizontal_spacing: 8, inside_border_vertical_spacing: 4, ..Default::default() };
             strip.set_to_box_layout(Some(&row));
-            let Some(toolbar_layout) = toolbar.set_to_box_layout(Some(&row)) else { return };
+            if toolbar.set_to_box_layout(Some(&row)).is_none() { return; }
+            let Some(address_bar) = panel_create(None) else { return };
+            let Some(address_layout) = address_bar.set_to_box_layout(Some(&row)) else { return };
             if content.set_to_box_layout(Some(&BoxLayoutSettings {
                 cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default()
             })).is_none() { return; }
@@ -988,7 +1087,8 @@ wrap_window_delegate! {
             management.set_visible(0);
             let mut addr_delegate = AddressDelegate::new(self.state.clone());
             let Some(address) = textfield_create(Some(&mut addr_delegate)) else { return };
-            address.set_placeholder_text(Some(&CefString::from("https://")));
+            address.set_placeholder_text(Some(&CefString::from("주소 입력 또는 Google 검색")));
+            address.set_accessible_name(Some(&CefString::from("주소 입력 또는 Google 검색")));
             for (name,action) in [("Back", Action::Back), ("Forward", Action::Forward), ("Reload", Action::Reload), ("홈", Action::Home), ("+ Tab", Action::Add), ("Close tab", Action::Close), ("Video PIP", Action::Pip)] {
                 append_button(&self.state, &toolbar, name, action);
             }
@@ -998,12 +1098,13 @@ wrap_window_delegate! {
             }
             self.state.panel.install_buttons(&self.state, &toolbar, self.state.fixture_origin.is_some());
             let mut address_view = View::from(&address);
-            toolbar.add_child_view(Some(&mut address_view));
-            toolbar_layout.set_flex_for_view(Some(&mut address_view),1);
-            append_button(&self.state, &toolbar, "Go", Action::Navigate);
+            address_bar.add_child_view(Some(&mut address_view));
+            address_layout.set_flex_for_view(Some(&mut address_view),1);
+            append_button(&self.state, &address_bar, "이동", Action::Navigate);
             window.add_child_view(Some(&mut View::from(&strip)));
             self.state.strip.replace(Some(strip));
             window.add_child_view(Some(&mut View::from(&toolbar)));
+            window.add_child_view(Some(&mut View::from(&address_bar)));
             let mut content_view = View::from(&content);
             window.add_child_view(Some(&mut content_view));
             layout.set_flex_for_view(Some(&mut content_view),1);
@@ -1015,6 +1116,9 @@ wrap_window_delegate! {
             self.state.window.replace(Some(window.clone()));
             self.state.address.replace(Some(address));
             self.state.content.replace(Some(content));
+            if self.state.fixture_origin.is_none() {
+                self.state.omnibox.install(&self.state, window);
+            }
             window.set_accelerator(101, b'L' as i32, 0, 1, 0, 1);
             window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
             window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
@@ -1216,6 +1320,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         content: RefCell::default(),
         strip: RefCell::default(),
         address: RefCell::default(),
+        omnibox: omnibox_view::OmniboxView::default(),
         window: RefCell::default(),
         pip_controllers: RefCell::default(),
         started: Instant::now(),
