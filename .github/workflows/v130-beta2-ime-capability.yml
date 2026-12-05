@@ -1,0 +1,26 @@
+name: Inspect Korean IME capability on a disposable Windows runner
+on:
+  push:
+    branches: [verify/1.3.0-beta2-ime]
+permissions:
+  contents: read
+jobs:
+  capability:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Inspect input capabilities without changing the runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lang = @(Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ',')" })
+          $module = [bool](Get-Command Install-Language -ErrorAction SilentlyContinue)
+          $shown = @(
+            "Interactive session: $([Environment]::UserInteractive)"
+            "User language profiles: $($lang -join '; ')"
+            "Korean keyboard registration present: $(Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\00000412')"
+            "Text input service registration present: $(Test-Path 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{A028AE76-01B1-46C2-99C4-ACD9858AE02F}')"
+            "Install-Language cmdlet present: $module"
+          )
+          $shown | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY
+          Get-WindowsCapability -Online -Name 'Language.Basic~~~ko-KR*' | Select-Object Name,State | Format-Table -AutoSize
