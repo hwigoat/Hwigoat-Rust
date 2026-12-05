@@ -64,11 +64,23 @@ jobs:
             throw 'Public RC installer size or hash differs from the pinned baseline.'
           }
           $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
-          $p = Start-Process -FilePath $installer -ArgumentList '--automatic' -Wait -PassThru
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
           $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
           if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.4') {
             Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
             throw "Pinned RC failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
           }
           "BENCH_RC=$exe" >> $env:GITHUB_ENV
       - name: Verify Beta 2 files and compare on the same runner
