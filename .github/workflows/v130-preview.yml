@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hwigoat-130-hardened-preview-${{ github.ref }}
+  group: hwigoat-130-regression-preview-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows:

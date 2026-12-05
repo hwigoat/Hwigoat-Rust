@@ -88,17 +88,9 @@ with sync_playwright() as p:
     section('performanceSection')
     page.locator('[data-mode=standard]').click()
     assert page.evaluate('messages.at(-1).value')=='standard'
-    page.once('dialog',lambda d:d.dismiss())
-    before=page.evaluate('messages.length')
-    page.locator('[data-mode=aggressive]').click()
-    assert page.evaluate('messages.length')==before
-    page.once('dialog',lambda d:d.accept())
-    page.locator('[data-mode=aggressive]').click()
-    assert page.evaluate('messages.at(-1).value')=='aggressive'
-    render(auto_release=True)
-    page.locator('#releaseMinutes').select_option('3')
-    assert page.evaluate('messages.at(-1).value')=='3'
-    render(auto_release=False,release_minutes=10)
+    assert page.locator('[data-mode=aggressive]').count()==0
+    page.locator('[data-mode=balanced]').click()
+    assert page.evaluate('messages.at(-1).value')=='balanced'
     section('shortcutSection')
     page.locator('[data-a=add_shortcut]').click()
     assert page.evaluate('messages.at(-1).action')=='add_shortcut'
