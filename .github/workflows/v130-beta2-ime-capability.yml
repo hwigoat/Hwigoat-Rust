@@ -7,7 +7,7 @@ permissions:
 jobs:
   capability:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Inspect input capabilities without changing the runner
         shell: pwsh
@@ -24,3 +24,89 @@ jobs:
           )
           $shown | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY
           Get-WindowsCapability -Online -Name 'Language.Basic~~~ko-KR*' | Select-Object Name,State | Format-Table -AutoSize
+      - uses: actions/checkout@v4
+        with:
+          ref: c1d3595caff613612ddbbacf43768498609fb0e0
+          path: native-test-support
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Enable Korean input in the disposable runner account
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $basic = Get-WindowsCapability -Online -Name 'Language.Basic~~~ko-KR~0.0.1.0'
+          if ($basic.State -ne 'Installed') {
+            Add-WindowsCapability -Online -Name $basic.Name -ErrorAction Stop | Out-Host
+          }
+          $languages = New-WinUserLanguageList 'en-US'
+          $languages.Add('ko-KR')
+          Set-WinUserLanguageList $languages -Force
+          Get-WinUserLanguageList | Format-List LanguageTag,InputMethodTips
+      - name: Observe genuine composed Hangul in Notepad
+        shell: pwsh
+        run: |
+          @'
+import ctypes as C
+from ctypes import wintypes as W
+import importlib
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path('native-test-support/benchmarks').resolve()))
+bench = importlib.import_module('compare')
+win = bench.Windows()
+u = C.WinDLL('user32')
+get_thread = bench.bind(u, 'GetWindowThreadProcessId', W.DWORD, W.HWND, C.POINTER(W.DWORD))
+get_layout = bench.bind(u, 'GetKeyboardLayout', C.c_size_t, W.DWORD)
+
+def key(vk):
+    win.keys((vk, 0, 0), (vk, 0, 2))
+
+def korean_layout(hwnd):
+    return get_layout(get_thread(hwnd, None)) & 0xffff == 0x0412
+
+app = sp.Popen([str(Path.home().drive) + r'\Windows\System32\notepad.exe'])
+h = None
+try:
+    h = win.get_window(app)
+    win.focus(h, app)
+    for _ in range(4):
+        if korean_layout(h):
+            break
+        win.keys((0x5b,0,0),(0x20,0,0),(0x20,0,2),(0x5b,0,2))
+        time.sleep(0.5)
+    if not korean_layout(h):
+        raise RuntimeError('No active Korean keyboard layout was observed')
+    # Only hardware-like VK/scancode input: do not insert Unicode or clipboard content.
+    def attempt():
+        win.ctrl(h, 0x41)
+        key(0x08)
+        for scan in (0x22, 0x25, 0x1f): # G K S
+            win.keys((0,scan,8),(0,scan,10))
+            time.sleep(0.08)
+        key(0x20)
+        win.ctrl(h, 0x41)
+        win.ctrl(h, 0x43)
+        return sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',
+            '[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Clipboard -Raw)))'],
+            timeout=5, creationflags=sp.CREATE_NO_WINDOW).decode('ascii').strip()
+    import base64
+    expected = base64.b64encode(('\ud55c'+' ').encode('utf-8')).decode('ascii')
+    if attempt() != expected:
+        # Switch English/Hangul in the Korean profile, as recommended by Microsoft.
+        win.keys((0xa5,0x38,1),(0xa5,0x38,3))
+        time.sleep(0.35)
+        if attempt() != expected:
+            raise RuntimeError('Independent control did not produce genuine Korean composition')
+    print('PASS: Korean Microsoft IME composed U+D55C in the independent Notepad control.')
+finally:
+    if app.poll() is None:
+        app.terminate()
+        app.wait(timeout=8)
+'@ | Set-Content -LiteralPath ime-control.py -Encoding utf8NoBOM
+          python ime-control.py
+          if ($LASTEXITCODE -ne 0) { throw 'No real Korean IME input was established' }
