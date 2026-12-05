@@ -1,0 +1,7 @@
+# Beta 2 / WebView2 benchmark
+
+Temporary read-only Windows CI on `verify/1.3.0-beta2-benchmark`, comparing the published 1.2.4 RC installer with the exact prebuilt Beta 2 artifact. No source rebuild, release publication, normal installation path, or automatic update. The runner is disposable; the RC installer may make its normal Windows shortcuts only within that runner's account.
+
+Every trial starts a separate process tree with fresh local data and automatic updates/reclamation off. Both load equivalent HTTP pages from a single loopback server with deterministic DOM/data payloads, and use Ctrl+T/L/Tab in their normal native window. A tab is considered resident for this task only after revisiting the same visible in-document token without a new HTTP navigation. Take six one-second `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` readings once the fixture settles; comparisons require three completed trials per version for the requested tab count. A1/B1, B2/A2, A3/B3 order (inverted for larger configurations) limits order bias.
+
+Warm switch timings, if available, are keyboard-send-to-observed-foreground-pixel timings; no performance number is derived from the JavaScript beacon. Video, CPU, application startup, real sites and non-CI users are not represented. Results from 1, 5 and 20 tabs are reported separately; failed residency verification and pixel instrumentation are marked unmeasured, not smoothed into a number.

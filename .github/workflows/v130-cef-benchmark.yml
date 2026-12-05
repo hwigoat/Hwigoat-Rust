@@ -1,0 +1,100 @@
+name: Hwigoat Rust WebView2 vs Beta 2 benchmark
+on:
+  push:
+    branches: [verify/1.3.0-beta2-benchmark]
+    paths:
+      - 'benchmarks/**'
+      - '.github/workflows/v130-cef-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: hwigoat-beta2-benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/verify/1.3.0-beta2-benchmark'
+    runs-on: windows-latest
+    timeout-minutes: 27
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BETA_ARTIFACT_ID: '15950224571'
+      BETA_RUN_ID: '47563393940'
+      RC_SHA256: d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test harness fixture and reporting
+        run: python -m unittest discover -s benchmarks
+      - name: Verify provenance of the exact Beta 2 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:BETA_ARTIFACT_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $m.expired -or
+              [string]$m.id -ne $env:BETA_ARTIFACT_ID -or [string]$m.workflow_run.id -ne $env:BETA_RUN_ID -or
+              $m.workflow_run.head_sha -cne '725b3ce73697b0dde05c76ae96c3bd782507430d' -or
+              $m.name -cne 'Hwigoat-Rust-1.3.0-Beta-2-Windows-x64-unsigned-development' -or
+              $m.digest -cne 'sha256:e9e39dc26a97a4c83c9d4015981013f995911c49ed7d095166f517e4124e6150') {
+              throw 'Artifact did not match the delivered Beta 2.'
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47563393940'
+          name: Hwigoat-Rust-1.3.0-Beta-2-Windows-x64-unsigned-development
+          path: bench-cef
+      - name: Install exact public RC into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4/Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8641536 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+            throw 'Public RC installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          $p = Start-Process -FilePath $installer -ArgumentList '--automatic' -Wait -PassThru
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.4') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned RC failed to install in the runner's test profile."
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Verify Beta 2 files and compare on the same runner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cef = (Resolve-Path 'bench-cef').Path
+          foreach ($line in Get-Content (Join-Path $cef 'SHA256SUMS.txt')) {
+            if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid packaged hash line' }
+            $hash = $matches[1]
+            $rel = $matches[2]
+            $file = [IO.Path]::GetFullPath((Join-Path $cef $rel))
+            if (!$file.StartsWith(($cef + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $hash) { throw "Beta 2 artifact file hash failed: $rel" }
+          }
+          "Windows image: $env:ImageOS $env:ImageVersion" >> $env:GITHUB_STEP_SUMMARY
+          "CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)" >> $env:GITHUB_STEP_SUMMARY
+          $bench = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-trials'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'bench-results'
+          python benchmarks/compare.py --rc "$env:BENCH_RC" --cef (Join-Path $cef 'HwigoatRustCef.exe') --scratch $bench --out $out
+          $code = $LASTEXITCODE
+          $summary = Join-Path $out 'report.md'
+          if (Test-Path $summary) { Get-Content -Raw $summary >> $env:GITHUB_STEP_SUMMARY }
+          if ($code -ne 0) { throw 'Fewer than three matched one-tab benchmark trials passed; see logs for unmeasured cases.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hwigoat-Rust-WebView2-vs-CEF-Beta2-benchmark
+          path: bench-results/
+          if-no-files-found: warn
