@@ -200,7 +200,7 @@ impl OmniboxView {
             | Flags::CEF_EVENTFLAG_ALT_DOWN.0
             | Flags::CEF_EVENTFLAG_COMMAND_DOWN.0
             | Flags::CEF_EVENTFLAG_ALTGR_DOWN.0;
-        if event.modifiers & modified != 0 {
+        if i64::from(event.modifiers) & i64::from(modified) != 0 {
             return false;
         }
         let key = event.dom_key;
@@ -209,7 +209,8 @@ impl OmniboxView {
             key == code as u32
         };
         if is(DomKey::ENTER) && event.windows_key_code == 13 {
-            let repeat = event.modifiers & Flags::CEF_EVENTFLAG_IS_REPEAT.0 != 0;
+            let repeat =
+                i64::from(event.modifiers) & i64::from(Flags::CEF_EVENTFLAG_IS_REPEAT.0) != 0;
             if self
                 .submit_gate
                 .borrow_mut()
