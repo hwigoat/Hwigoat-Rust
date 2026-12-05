@@ -1,9 +1,10 @@
-name: Hwigoat Rust 1.3 development verification
+name: Hwigoat Rust 1.3 development and Video Engine verification
 on:
   push:
     branches: [develop/1.3.0-rust-redesign]
     paths:
       - browser/**
+      - video-engine/**
       - .github/workflows/v130-preview.yml
 permissions:
   contents: read
@@ -20,6 +21,17 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 1.2.5 UI behavior integration tests
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium installation failed' }
+          python tests/ui_125_regression.py
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 UI regression failed' }
       - name: Rust tests and Windows x64 build
         run: |
           Remove-Item Env:HWIGOAT_130_INPLACE -ErrorAction SilentlyContinue
@@ -50,3 +62,66 @@ jobs:
           name: Hwigoat-Rust-1.3.0-smoke-logs
           path: browser/smoke-logs/
           if-no-files-found: ignore
+  video:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Hwigoat Video Engine with the official CEF sandbox bootstrap
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vsPath) { throw 'MSVC build tools were not found' }
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Sidecar Rust target setup failed' }
+          cargo test --manifest-path video-engine/Cargo.toml --lib --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Video engine core tests failed' }
+          node --test video-engine/tools/test-pip-action.cjs video-engine/tools/test-fixture-probe.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Video and PIP behavior tests failed' }
+          & ./video-engine/tools/build-windows.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'video-preview')
+      - name: Play the VP9 fixture inside the sandboxed Windows renderer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./video-engine/tools/smoke-windows.ps1 -Executable (Join-Path $env:GITHUB_WORKSPACE 'video-preview/HwigoatVideoEngine.exe') -TimeoutSeconds 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Video-Engine-verified-x64
+          path: video-preview/
+          if-no-files-found: error
+          compression-level: 3
+  bundle:
+    needs: [windows, video]
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-development-x64
+          path: combined-preview
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Video-Engine-verified-x64
+          path: combined-preview/video-engine
+      - name: Check browser-to-video-engine package layout
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($p in @('Hwigoat_Rust_1.3.0_Dev.exe','START_NATIVE_BETA.cmd','video-engine/HwigoatVideoEngine.exe','video-engine/HwigoatVideoEngine.dll','video-engine/libcef.dll')) {
+            if (!(Test-Path (Join-Path combined-preview $p) -PathType Leaf)) { throw "Missing packaged file: $p" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-Video-Engine-Preview-x64
+          path: combined-preview/
+          if-no-files-found: error
+          compression-level: 3

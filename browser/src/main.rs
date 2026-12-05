@@ -8,6 +8,7 @@ mod features_122;
 use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 mod native_chrome;
+mod video_engine;
 use webview2_backend::*;
 use features_122::*;
 const HOME:&str="https://www.google.com/";
@@ -51,11 +52,11 @@ impl FullscreenState{
 }
 #[derive(Clone,Default,Serialize,Deserialize,PartialEq,Eq)]
 struct UpgradeState{request:String,phase:String,version:String,message:String}
-struct App {native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
+struct App {panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
 fn rect(w:&Window,top:u32,height:Option<u32>)->Rect {let s=w.inner_size().to_logical::<u32>(w.scale_factor());Rect{position:LogicalPosition::new(0,top as i32).into(),size:LogicalSize::new(s.width.max(1),height.unwrap_or(s.height.saturating_sub(top)).max(1)).into()}}
 impl App {
 fn add(&mut self,e:Entry,private:bool){if self.tabs.len()>=80{self.notice="Tab limit reached (80)".into();return;}let id=self.next;self.next+=1;self.tabs.push(Tab{audio:TabAudio::default(),id,entry:e,private,view:None,zoom:1.,low:Cell::new(None),shown:Cell::new(None),hidden_since:Cell::new(None),downloads:0});self.active=self.tabs.len()-1;}
-fn show(&mut self){self.close_suggestions();if self.tabs.is_empty(){self.add(Entry{url:HOME.into(),title:"New tab".into()},false);} self.reconcile_fullscreen();if self.tabs[self.active].view.is_none(){let bar=self.bar();let t=&self.tabs[self.active];let id=t.id;let private=t.private;let muted=t.audio.muted;let requested=t.entry.url.clone();let result=build_content(&self.window,&mut self.ctx,&self.chrome,self.proxy.clone(),id,private,&t.entry.url,bar);match result{Ok(v)=>{
+fn show(&mut self){self.close_transients();if self.tabs.is_empty(){self.add(Entry{url:HOME.into(),title:"New tab".into()},false);} self.reconcile_fullscreen();if self.tabs[self.active].view.is_none(){let bar=self.bar();let t=&self.tabs[self.active];let id=t.id;let private=t.private;let muted=t.audio.muted;let requested=t.entry.url.clone();let result=build_content(&self.window,&mut self.ctx,&self.chrome,self.proxy.clone(),id,private,&t.entry.url,bar);match result{Ok(v)=>{
     if private {
         // Never navigate a private tab until the runtime confirms an InPrivate controller.
         if !in_private(&v){self.notice="Private mode unavailable. Update Microsoft WebView2 Runtime.".into();self.panel=true;self.layout();self.sync();return;}
@@ -74,8 +75,13 @@ fn show(&mut self){self.close_suggestions();if self.tabs.is_empty(){self.add(Ent
     register_fullscreen_handlers(&v,id,self.proxy.clone(),true);
     trace("Content WebView created");let _=v.zoom(self.tabs[self.active].zoom);self.tabs[self.active].audio=read_tab_audio(&v).unwrap_or(TabAudio{muted,playing:false,unsupported:true});self.tabs[self.active].view=Some(v);self.tabs[self.active].low.set(None);self.tabs[self.active].shown.set(None);},Err(e)=>{trace(&format!("Content creation failed: {e}"));self.notice=format!("Engine error: {e}");self.panel=true;if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){std::process::exit(3);}}}}
 self.layout();self.sync();}
-fn bar(&self)->u32 { if self.fullscreen.active(){0}else if self.native.is_some()&&!self.panel{native_chrome::HEIGHT}else{BAR + (if self.saved.shortcuts.is_empty(){0}else{SHORTCUT_BAR}) + if self.panel{0}else{self.suggest_height+if self.upgrade_banner&&self.suggest_height==0{76}else{0}}} }
+fn bar(&self)->u32 { if self.fullscreen.active(){0}else if self.native.is_some()&&!self.panel{native_chrome::HEIGHT+if self.download_preview{264}else{self.native.as_ref().map_or(0,|n|n.suggestion_height())}}else{BAR + (if self.saved.shortcuts.is_empty(){0}else{SHORTCUT_BAR}) + if self.panel{0}else if self.download_preview{264}else{self.suggest_height+if self.upgrade_banner&&self.suggest_height==0{76}else{0}}} }
+fn close_transients(&mut self){
+    self.download_preview=false;
+    self.close_suggestions();
+}
 fn close_suggestions(&mut self){
+    if let Some(native)=&self.native{native.clear_suggestions();}
     if self.suggest_height!=0{
         self.suggest_height=0;
         let _=self.chrome.evaluate_script("window.clearAddressSuggestions?.()");
@@ -86,7 +92,8 @@ fn update_download_counts(&mut self){
     let mut changed=false;
     for t in &mut self.tabs{let count=busy_count(t.id);if t.downloads!=count{t.downloads=count;changed=true;}}
     if changed{self.layout();}
-    self.sync();
+    let (private,tab)=self.download_scope();
+    if changed||(self.panel&&self.panel_page=="downloads")||self.download_preview||download_count(private,tab)!=self.last_download_count.get(){self.sync();}
 }
 fn download_scope(&self)->(bool,u64){
     self.tabs.get(self.active).map(|t|(t.private,t.id)).unwrap_or((false,0))
@@ -94,7 +101,7 @@ fn download_scope(&self)->(bool,u64){
 fn active_id(&self)->Option<u64>{self.tabs.get(self.active).map(|t|t.id)}
 fn apply_fullscreen(&mut self){
     let desired=self.fullscreen.active();
-    if desired{self.close_suggestions();}
+    if desired{self.close_transients();}
     if desired==self.fullscreen_applied{return;}
     self.fullscreen_applied=desired;
     self.last_layout.set(None);
@@ -149,7 +156,9 @@ fn fullscreen_key(&mut self,id:u64,escape:bool){
     self.apply_fullscreen();self.layout();self.sync();
     if let Some(v)=self.tabs.get(self.active).and_then(|t|t.view.as_ref()){let _=v.focus();}
 }
-fn layout(&self){
+fn layout(&self){self.layout_impl(true);}
+fn layout_transient(&self){self.layout_impl(false);}
+fn layout_impl(&self,refresh_memory:bool){
     let bar=self.bar();
     let size=self.window.inner_size();
     let key=(size.width,size.height,self.window.scale_factor().to_bits(),bar,self.panel);
@@ -159,17 +168,22 @@ fn layout(&self){
         // Hide the trusted chrome view instead of leaving a one-pixel overlay.
         let show_native=self.native.is_some()&&!self.panel&&!self.fullscreen.active();
         if let Some(native)=&self.native {native.show(size.width,self.window.scale_factor(),show_native);}
-        let chrome_ok=if self.fullscreen.active()||show_native{self.chrome.set_visible(false).is_ok()}
-        else{self.chrome.set_bounds(rect(&self.window,0,if self.panel{None}else{Some(bar)})).is_ok()&&self.chrome.set_visible(true).is_ok()};
+        let native_drawer=show_native&&self.download_preview;
+        let chrome_visible=!self.fullscreen.active()&&(!show_native||native_drawer);
+        let bounds_ok=!chrome_visible||self.chrome.set_bounds(if native_drawer{rect(&self.window,native_chrome::HEIGHT,Some(264))}else{rect(&self.window,0,if self.panel{None}else{Some(bar)})}).is_ok();
+        let visible_ok=self.chrome_visible.get()==Some(chrome_visible)||(bounds_ok&&self.chrome.set_visible(chrome_visible).is_ok());
+        if visible_ok{self.chrome_visible.set(Some(chrome_visible));}
+        let chrome_ok=bounds_ok&&visible_ok;
         if chrome_ok{self.last_layout.set(Some(key));}
     }
     for(i,t)in self.tabs.iter().enumerate(){if let Some(v)=&t.view{
         let visible=display_content(i==self.active,self.panel);
+        if !refresh_memory&&!visible{continue;}
         if i==self.active {t.hidden_since.set(None);} else if t.hidden_since.get().is_none(){t.hidden_since.set(Some(Instant::now()));}
         // Hide before applying the low-memory hint; restore before showing.
         if !visible && t.shown.get()!=Some(false){if v.set_visible(false).is_ok(){t.shown.set(Some(false));}}
         // Do not lower the active tab just because the settings panel covers it.
-        let low=memory_hint(self.saved.memory_saver,i==self.active,t.downloads!=0,auth_url(&t.entry.url),||quiet_view(v));
+        let low=memory_hint(self.saved.memory_saver,i==self.active,t.downloads!=0||t.audio.playing||t.audio.unsupported,auth_url(&t.entry.url),||quiet_view(v));
         if t.low.get()!=Some(low){
             t.low.set(set_memory_target(v,low).then_some(low));
         }
@@ -209,16 +223,21 @@ fn sync(&self){
                 native.render(rows,self.active_id(),self.tabs.get(self.active).map(|tab|tab.entry.url.as_str()).unwrap_or(""));
             }
             // Render the compatibility panel only when it is visible.
-            self.invalidate_ui();
-            return;
+            if !self.download_preview {
+                let (private,id)=self.download_scope();
+                self.last_download_count.set(download_count(private,id));
+                self.invalidate_ui();
+                return;
+            }
         }
     }
     let tabs:Vec<_>=self.tabs.iter().map(|t|serde_json::json!({"id":t.id,"title":t.entry.title,"url":t.entry.url,"private":t.private,"sleep":t.view.is_none(),"low":t.low.get()==Some(true),"muted":t.audio.muted,"playing":t.audio.playing,"audio_unsupported":t.audio.unsupported})).collect();
     let active=self.tabs.get(self.active);
-    let (bookmarks,history):(&[Entry],&[Entry])=if self.panel{(&self.saved.bookmarks,&self.saved.history)}else{(&[],&[])};
+    let (bookmarks,history):(&[Entry],&[Entry])=if self.panel&&self.panel_page=="library"{(&self.saved.bookmarks,&self.saved.history)}else{(&[],&[])};
     let (private,tab)=self.download_scope();
-    let downloads=if self.panel{download_rows(private,tab)}else{vec![]};
-    let data=serde_json::json!({"download_count":download_count(private,tab),"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel{update_status()}else{String::new()},"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel{self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
+    let downloads=if (self.panel&&self.panel_page=="downloads")||self.download_preview{download_rows(private,tab)}else{vec![]};
+    let count=download_count(private,tab); self.last_download_count.set(count);
+    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
@@ -264,13 +283,53 @@ fn toggle_tab_audio(&mut self,id:u64){
     // Do not select, load, navigate or write the session to toggle a tab.
 }
 fn command(&mut self,c:Command){
+    if c.action=="open_video_engine"{
+        // The trusted chrome supplies only a command; use the live tab's URL, not IPC input.
+        self.notice=match self.tabs.get(self.active) {
+            Some(tab)=>match video_engine::launch(&tab.entry.url,tab.private) {
+                Ok(())=>"휘고트 비디오 엔진을 열었어. 영상 재생 후 Video PIP를 눌러줘.".into(),
+                Err(e)=>e,
+            },
+            None=>"열려 있는 영상 페이지가 없어요.".into(),
+        };
+        if let Some(native)=&self.native{native.status(&self.notice);}
+        self.sync();
+        return;
+    }
+    if c.action=="native_suggest" {
+        if let Some(native)=&self.native {
+            if !self.panel&&!self.fullscreen.active()&&!self.download_preview&&self.active_id()==Some(c.id)&&!self.download_scope().0 {
+                let rows=suggest(&self.saved,&c.value);
+                if native.set_suggestions(&c.value,rows){self.layout_transient();}
+            }
+        }
+        return;
+    }
+    if c.action=="native_suggest_close" {
+        if let Some(native)=&self.native{if native.clear_suggestions(){self.layout_transient();}}
+        return;
+    }
     if c.action=="native_address_blur"{
-        if let Some(native)=&self.native{native.blur_to_site();self.sync();}
+        if let Some(native)=&self.native{native.blur_to_site();if native.clear_suggestions(){self.layout_transient();}self.sync();}
+        return;
+    }
+    if c.action=="panel_section"{
+        if self.panel {
+            if let Some(next)=hwigoat_rust::shell::settings_section(&c.value) {
+                if self.panel_page!=next{self.panel_page=next;self.sync();}
+            }
+        }
+        return;
+    }
+    if c.action=="download_preview"||c.action=="download_preview_close"{
+        let open=c.action=="download_preview"&&!self.download_preview&&!self.panel&&!self.fullscreen.active();
+        if open{self.close_suggestions();}
+        if open!=self.download_preview{self.download_preview=open;self.layout_transient();self.sync();}
         return;
     }
     if c.action=="suggest_query"{
         if let Ok(r)=serde_json::from_str::<SuggestRequest>(&c.value){
-            if !self.panel&&!self.fullscreen.active()&&self.active_id()==Some(c.id)&&r.query.len()<=1024{
+            if !self.panel&&!self.download_preview&&!self.fullscreen.active()&&self.active_id()==Some(c.id)&&r.query.len()<=1024{
                 let rows=if self.download_scope().0{vec![]}else{suggest(&self.saved,&r.query)};
                 if let (Ok(q),Ok(rows))=(serde_json::to_string(&r.query),serde_json::to_string(&rows)){
                     let _=self.chrome.evaluate_script(&format!("window.renderSuggestions?.({},{},{},{})",r.seq,c.id,q,rows));
@@ -281,9 +340,9 @@ fn command(&mut self,c:Command){
     }
     if c.action=="suggest_height"{
         let value=c.value.parse::<u32>().unwrap_or(0).min(263);
-        let allowed=!self.panel&&!self.fullscreen.active()&&!self.download_scope().0&&self.active_id()==Some(c.id);
+        let allowed=!self.panel&&!self.download_preview&&!self.fullscreen.active()&&!self.download_scope().0&&self.active_id()==Some(c.id);
         let next=if allowed{value}else{0};
-        if next!=self.suggest_height{self.suggest_height=next;self.last_layout.set(None);self.layout();}
+        if next!=self.suggest_height{self.suggest_height=next;self.layout_transient();}
         return;
     }
     if c.action.starts_with("download_"){
@@ -298,7 +357,7 @@ fn command(&mut self,c:Command){
     if c.action=="mute_tab"{self.toggle_tab_audio(c.id);return;}
     if matches!(c.action.as_str(),"focus_address"|"open_tabs"|"open_history"|"open_bookmarks"|"open_settings"|"open_downloads"){
         self.exit_page_fullscreen();self.fullscreen.browser=false;
-        self.panel=c.action!="focus_address";
+        self.panel=c.action!="focus_address";self.panel_page=match c.action.as_str(){"open_downloads"=>"downloads","open_tabs"=>"tabs","open_bookmarks"|"open_history"=>"library",_=>"appearance"};
         self.apply_fullscreen();self.show();self.save();
         if c.action=="focus_address" {
             if let Some(native)=&self.native {native.focus_address();return;}
@@ -340,7 +399,7 @@ else if allowed(&t.entry.url)&&!sensitive_url(&t.entry.url){if self.saved.bookma
 
 
 "engine_tasks"=>{if !open_engine_tasks(&self.chrome){self.notice="Engine task manager unavailable".into();}},
-"delete_history"=>self.saved.history.retain(|e|e.url!=c.value),"clear_history"=>self.saved.history.clear(),"panel"=>{self.panel=!self.panel;if self.panel{let _=self.chrome.focus();}},"theme"=>self.saved.light=!self.saved.light,"sleep"=>self.release_background(false),_=>{}}self.show();self.save();}
+"delete_history"=>self.saved.history.retain(|e|e.url!=c.value),"clear_history"=>self.saved.history.clear(),"panel"=>{self.panel=!self.panel;if self.panel{self.panel_page="appearance";let _=self.chrome.focus();}},"theme"=>self.saved.light=!self.saved.light,"sleep"=>self.release_background(false),_=>{}}self.show();self.save();}
 }
 // Subscribe to genuine native WebView2 events. Content pages never receive
 // the privileged chrome IPC handler, and cannot synthesize host F11 keys.
@@ -440,6 +499,10 @@ fn lock_instance(base:&Path)->Result<InstanceGuard,Box<dyn std::error::Error>>{
 fn ui_origin(s:&str)->bool {matches!(s,"https://hwigoat.localhost/"|"hwigoat://localhost/"|"https://hwigoat.localhost"|"hwigoat://localhost")}
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
+    if let Some(url)=video_engine::launch_argument() {
+        video_engine::launch(&url,false)?;
+        return Ok(());
+    }
     if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){run_single()}else{run_multi()}
 }
 fn run_single()->Result<(),Box<dyn std::error::Error>> {
@@ -470,7 +533,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let native=if shell_requested {native_chrome::NativeChrome::create(window.hwnd() as _,proxy.clone())}else{None};
     if shell_requested && native.is_none() {return Err("Native toolbar creation failed".into());}
     if native.is_some() {trace("Native browser controls created");}
-    let mut app=App{native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
     // A model exists before the page is initialized; create the second controller only
@@ -839,7 +902,7 @@ fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,
     }
     let entries=session.tabs;let selected=session.active;
     let save_tx=Some(tx);let save_thread=None;
-    let mut app=App{native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
 
@@ -1019,7 +1082,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         }
         if refresh_downloads||(polling_needed()&&Instant::now()>=next_download_tick){
             let changed_download=poll_downloads();
-            next_download_tick=Instant::now()+Duration::from_millis(if windows.values().any(|w|w.app.panel){300}else{1000});
+            next_download_tick=Instant::now()+Duration::from_millis(if windows.values().any(|w|(w.app.panel&&w.app.panel_page=="downloads")||w.app.download_preview){300}else{1000});
             if changed_download||refresh_downloads{for w in windows.values_mut(){w.app.update_download_counts();}}
         }
         // Do not interrupt an active download or its retained controller.
@@ -1034,9 +1097,10 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         if settings_changed{
             for w in windows.values_mut(){
                 let frame=global.native_frame||std::env::var_os("HWIGOAT_NATIVE_FRAME").is_some();
-                w.app.saved=global.clone();
-                if !w.app.fullscreen.active()&&w.app.window.is_decorated()!=frame{w.app.window.set_decorations(frame);}
-                w.app.layout();w.app.sync();
+                let layout_changed=w.app.saved.memory_saver!=global.memory_saver||w.app.saved.shortcuts.is_empty()!=global.shortcuts.is_empty()||w.app.saved.native_frame!=global.native_frame;
+                if w.app.saved!=global{w.app.saved=global.clone();}
+                if w.app.native.is_none()&&!w.app.fullscreen.active()&&w.app.window.is_decorated()!=frame{w.app.window.set_decorations(frame);}
+                if layout_changed {w.app.layout();} w.app.sync();
             }
         }
         if let Some(id)=restart_upgrade{
@@ -1235,7 +1299,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
             }
         }
         if now>=next_status{
-            for w in windows.values(){if w.app.panel{w.app.sync();}}
+            for w in windows.values(){if w.app.panel&&w.app.panel_page=="about"{w.app.sync();}}
             next_status=now+Duration::from_secs(10);
         }
         let memory_due=automatic_release_ready() && windows.values().any(|w|w.app.saved.memory_saver&&w.app.saved.auto_release&&w.app.tabs.iter().enumerate().any(|(i,t)|i!=w.app.active&&!t.private&&t.view.is_some()));
@@ -1246,7 +1310,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         let mut due=if memory_due{Some(next_memory)}else{None};
         let mut schedule=|t:Instant|{due=Some(due.map(|d|d.min(t)).unwrap_or(t));};
         if startup_agent.is_some(){schedule(next_upgrade_poll);}
-        if windows.values().any(|w|w.app.panel){schedule(next_status);}
+        if windows.values().any(|w|w.app.panel&&w.app.panel_page=="about"){schedule(next_status);}
         for w in windows.values(){if !w.started{schedule(w.created+Duration::from_secs(3));}}
         if let Some(d)=dirty_due{schedule(d);}
         if active_drag.is_some(){schedule(next_drag_tick);}

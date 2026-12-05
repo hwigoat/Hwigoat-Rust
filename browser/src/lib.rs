@@ -5,3 +5,5 @@ pub mod navigation;
 pub mod profile;
 #[path = "core/tabs.rs"]
 pub mod tabs;
+#[path = "core/shell.rs"]
+pub mod shell;
