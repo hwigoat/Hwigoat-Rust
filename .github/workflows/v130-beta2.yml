@@ -89,9 +89,15 @@ jobs:
           $state = Get-Content -Raw (Join-Path $root 'HwigoatRust130CefUpdatePreview/upgrade-state.json') | ConvertFrom-Json
           if ($state.phase -ne 'unavailable' -or $state.request -ne '20261205-2') { throw 'Unsigned preview did not fail closed' }
           if (Test-Path (Join-Path $root 'HwigoatRustSetup')) { throw 'Preview wrote to the stable updater directory' }
+      - uses: actions/checkout@v4
+        with:
+          ref: c1d3595caff613612ddbbacf43768498609fb0e0
+          path: native-test-support
+          persist-credentials: false
       - name: Windows native omnibox commit on an isolated normal profile
         run: |
-          & ./cef-browser/tools/smoke-omnibox.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path
+          python cef-browser/tools/smoke-omnibox.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native omnibox check failed' }
       - name: Windows native PiP window diagnostic
         id: native-pip
         continue-on-error: true
