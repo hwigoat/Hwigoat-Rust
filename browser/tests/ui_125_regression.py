@@ -82,7 +82,7 @@ with sync_playwright() as p:
     assert page.locator('.settings-head .emblem').is_visible()
     assert page.locator('#feedbackLink').input_value()=='https://discord.com/channels/1213126669385338920/1575778721946796062'
     diag=page.locator('#diagnostics').input_value()
-    assert 'Hwigoat Rust 1.3.0 RC' in diag and 'naver.com' not in diag
+    assert 'Hwigoat Rust 1.3.0 개발판' in diag and 'naver.com' not in diag
     page.locator('#copyDiagnostics').click()
     assert page.locator('#copyStatus').inner_text()
     section('performanceSection')

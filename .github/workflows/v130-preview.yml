@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hwigoat-130-preview-${{ github.ref }}
+  group: hwigoat-130-hardened-preview-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows:
@@ -86,6 +86,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Video engine core tests failed' }
           node --test video-engine/tools/test-pip-action.cjs video-engine/tools/test-fixture-probe.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Video and PIP behavior tests failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'hwigoat-verified-cef'))
           & ./video-engine/tools/build-windows.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'video-preview')
       - name: Play the VP9 fixture inside the sandboxed Windows renderer
         run: |
