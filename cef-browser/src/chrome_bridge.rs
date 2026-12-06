@@ -19,7 +19,12 @@ pub(super) fn trace(line:&str){
 pub(super) fn html()->&'static str {
     static HTML:OnceLock<String>=OnceLock::new();
     HTML.get_or_init(|| {
-        let original=include_str!("../../browser/src/ui.html");
+        build_html(include_str!("../../browser/src/ui.html"))
+    })
+}
+fn build_html(source:&str)->String {
+        // Windows Git checkouts may use CRLF; normalize before matching the embedded UI markers.
+        let original=source.replace("\r\n","\n");
         assert_eq!(original.matches("<script>\n'use strict';").count(),1);
         assert_eq!(original.matches("</script></body></html>").count(),1);
         original
@@ -27,7 +32,6 @@ pub(super) fn html()->&'static str {
             .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
             .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
             .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Beta 3 개발판")
-    })
 }
 pub(super) fn trusted(frame:&Frame)->bool {
     frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
@@ -70,6 +74,10 @@ mod tests{
             format!("{}#fragment",url.as_str()),
             format!("{COMMAND}?message=%7B%7D")
         ]{assert!(decode_command(&invalid).is_none());}
+    }
+    #[test]fn embedded_ui_is_independent_of_checkout_line_endings(){
+        let source=include_str!("../../browser/src/ui.html").replace("\r\n","\n");
+        assert_eq!(build_html(&source),build_html(&source.replace("\n","\r\n")));
     }
     #[test]fn bundled_document_has_transport_and_security_policy(){
         let h=html();assert!(h.contains("connect-src 'self'"));assert!(h.contains("window.ipc=Object.freeze"));
