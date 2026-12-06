@@ -4,13 +4,15 @@ body:not(.light){
   --panel:#151517;--line:#29292d;--hover:#29292d;
   --text:#f0f0f2;--muted:#aaaab3;--accent:#9bbcff;
 }
-body.cef-integrated .strip{border-top:0;padding-top:4px}
-body.cef-integrated #dragArea{-webkit-app-region:drag}
+/* Reserve caption buttons independently of tab count and responsive widths. */
+body.cef-integrated .strip{position:relative;border-top:0;padding:4px 138px 0 8px}
+body.cef-integrated #dragArea{min-width:0;flex:1 1 auto;-webkit-app-region:drag}
+body.cef-integrated #windowControls{position:absolute;top:4px;right:0;width:138px;height:35px;z-index:2;margin:0}
+body.cef-integrated #windowControls button{flex:0 0 46px;width:46px;min-width:46px;height:35px}
 body.cef-integrated #windowControls,
 body.cef-integrated #windowControls button,
 body.cef-integrated #tabs,
 body.cef-integrated .strip button{-webkit-app-region:no-drag}
-body.cef-integrated #windowControls button{width:46px}
 body.cef-integrated #windowControls button:focus-visible{outline-offset:-3px}
 body.cef-integrated.cef-fullscreen #dragArea{-webkit-app-region:no-drag}
 body.cef-integrated #cefPreviewHome input{border:1px solid var(--line);border-radius:24px;padding:12px 16px;color:var(--text);background:var(--field);min-width:0}

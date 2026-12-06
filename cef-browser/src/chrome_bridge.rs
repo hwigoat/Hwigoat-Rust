@@ -42,8 +42,16 @@ pub(super) fn document_response()->Option<ResourceHandler>{
     let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
     Some(StreamResourceHandler::new_with_stream("text/html".into(),stream))
 }
+// The CEF stream handler's empty-stream read implementation can report a
+// failed request even after a 204 was delivered. Supply a real, finite body
+// so an accepted UI command has a successful Fetch response and EOF.
+pub(super) fn command_ack()->Option<ResourceHandler>{
+    let mut bytes=b"OK".to_vec();
+    let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
+    Some(StreamResourceHandler::new_with_stream("text/plain".into(),stream))
+}
 pub(super) fn status(code:i32)->Option<ResourceHandler>{
-    Some(StreamResourceHandler::new(code,if code==204{"No Content"}else{"Forbidden"}.into(),"text/plain".into(),None,None))
+    Some(StreamResourceHandler::new(code,"Forbidden".into(),"text/plain".into(),None,None))
 }
 pub(super) fn decode_command(address:&str)->Option<String>{
     if address.len()>131072{return None;}

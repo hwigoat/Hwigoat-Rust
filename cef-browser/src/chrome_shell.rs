@@ -196,7 +196,37 @@ impl Chrome {
         let active=state.active_tab().unwrap_or(0);
         let target=if id==0{active}else{id};
         match action{
-            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
+            "ready"=>{
+                chrome_bridge::trace("command: ready");
+                if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some(){
+                    self.js("window.__hwigoatDiagnostics=true;");
+                }
+                self.ready.set(true);self.last.borrow_mut().clear();
+            },
+            "caption_geometry"=>{
+                // The diagnostics message is read-only and only comes from the
+                // already authenticated embedded UI. Translate view coordinates
+                // to real screen pixels using CEF's per-monitor DPI conversion.
+                if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some()
+                    && let Ok(Value::Array(a))=serde_json::from_str::<Value>(value)
+                    && a.len()==6
+                    && let (Some(mode),Some(x),Some(y),Some(vw),Some(vh),Some(hit))=
+                        (a[0].as_str(),a[1].as_i64(),a[2].as_i64(),a[3].as_i64(),a[4].as_i64(),a[5].as_bool())
+                    && matches!(mode,"maximize"|"unmaximize")
+                    && vw>0&&vw<=32768&&vh>0&&vh<=32768&&x>=0&&x<vw&&y>=0&&y<vh
+                {
+                    let size=self.view.size();
+                    if size.width>0&&size.height>0{
+                        let mut point=Point{x:((x*size.width as i64)/vw) as i32,y:((y*size.height as i64)/vh) as i32};
+                        if self.view.convert_point_to_screen(Some(&mut point))!=0{
+                            #[cfg(target_os="windows")]
+                            let point=display_convert_screen_point_to_pixels(Some(&point));
+                            chrome_bridge::trace(&format!("caption: {mode} x={} y={} hit={}",point.x,point.y,u8::from(hit)));
+                        }
+                    }
+                }
+                return;
+            },
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
@@ -259,9 +289,28 @@ impl Chrome {
                     }
                 }
             },
-            "window_close"=>if let Some(w)=state.window.borrow().clone(){w.close();},
-            "window_minimize"=>if let Some(w)=state.window.borrow().clone(){w.minimize();},
-            "window_maximize"=>if let Some(w)=state.window.borrow().clone(){if w.is_maximized()!=0{w.restore();}else{w.maximize();}},
+            "window_close"=>{
+                chrome_bridge::trace("window: close requested");
+                let window=state.window.borrow().clone();
+                if let Some(w)=window{w.close();}
+                return;
+            },
+            "window_minimize"=>{
+                chrome_bridge::trace("window: minimize requested");
+                let window=state.window.borrow().clone();
+                if let Some(w)=window{w.minimize();}
+            },
+            "window_maximize"=>{
+                // Release RefCell borrows before calling CEF. Native window
+                // transitions can synchronously invoke window-delegate callbacks.
+                let window=state.window.borrow().clone();
+                if let Some(w)=window{
+                    let maximized=w.is_maximized()!=0;
+                    chrome_bridge::trace(if maximized{"window: restore requested"}else{"window: maximize requested"});
+                    if maximized{w.restore();}else{w.maximize();}
+                    chrome_bridge::trace(&format!("window: immediate maximized={}",w.is_maximized()));
+                }
+            },
             "detach_tab"=>{self.notice.replace("창 분리는 검증 전입니다. 탭을 유지했습니다.".into());},
             // No external process launch, updater, filesystem, arbitrary script, or network command.
             _=>{}
@@ -328,8 +377,10 @@ wrap_resource_request_handler! {
                 return handler;
             }
             if let Some(raw)=self.raw.as_ref(){
-                let mut task=ChromeAction::new(self.browser_id,raw.clone());
-                if post_task(ThreadId::UI,Some(&mut task))!=0{return chrome_bridge::status(204);}
+                if let Some(ack)=chrome_bridge::command_ack(){
+                    let mut task=ChromeAction::new(self.browser_id,raw.clone());
+                    if post_task(ThreadId::UI,Some(&mut task))!=0{return Some(ack);}
+                }
             }
             chrome_bridge::status(403)
         }
@@ -344,6 +395,18 @@ wrap_resource_request_handler! {
 #[cfg(test)]
 mod resource_tests{
     use super::*;
+    #[test]
+    fn title_drag_regions_preserve_exclusions_and_never_cover_caption_buttons(){
+        let r=|x,y,width,height,draggable|DraggableRegion{bounds:Rect{x,y,width,height},draggable};
+        let safe=clip_chrome_drag_regions(&[r(200,0,800,45,1),r(210,5,60,25,0),r(900,0,40,35,1),r(0,50,100,30,1)],1000);
+        assert_eq!(safe.len(),2);
+        assert_eq!(safe[0].bounds.x,200);
+        assert_eq!(safe[0].bounds.width,662);
+        assert_eq!(safe[0].bounds.height,40);
+        assert_eq!(safe[1].draggable,0);
+        assert!(safe.iter().all(|r|r.bounds.x+r.bounds.width<=862));
+        assert!(clip_chrome_drag_regions(&[r(0,0,100,40,1)],100).is_empty());
+    }
     #[test]
     fn admitted_chrome_requests_continue_and_unknown_requests_fail_closed(){
         // Exercise the actual generated CEF handler callback, not a mock policy.
@@ -379,6 +442,21 @@ wrap_display_handler! {
         }
     }
 }
+// Clip draggable and non-draggable rectangles to the title row and the
+// space BEFORE the reserved 3 x 46-DIP caption controls. Preserve exclusions.
+fn clip_chrome_drag_regions(regions:&[DraggableRegion],width:i32)->Vec<DraggableRegion>{
+    let end=width.saturating_sub(138).max(0);
+    regions.iter().filter_map(|r|{
+        let q=&r.bounds;
+        if q.width<=0||q.height<=0{return None;}
+        let x=q.x.max(0).min(end);
+        let y=q.y.max(0).min(40);
+        let right=q.x.saturating_add(q.width).max(0).min(end);
+        let bottom=q.y.saturating_add(q.height).max(0).min(40);
+        if right<=x||bottom<=y{return None;}
+        Some(DraggableRegion{bounds:Rect{x,y,width:right-x,height:bottom-y},draggable:i32::from(r.draggable!=0)})
+    }).collect()
+}
 // Native CEF drag regions are only accepted from the dedicated chrome view.
 // Site content never receives this handler and cannot move the outer window.
 wrap_drag_handler! {
@@ -388,19 +466,23 @@ wrap_drag_handler! {
             let (Some(s),Some(b),Some(f))=(self.state.upgrade(),b,f) else{return;};
             if !chrome_bridge::trusted(f){return;}
             let chrome=s.chrome.borrow().clone();
-            if !chrome.is_some_and(|c|c.owns_id(b.identifier())){return;}
+            let Some(chrome)=chrome.filter(|c|c.owns_id(b.identifier()))else{return;};
             let Some(window)=s.window.borrow().clone() else{return;};
             if s.manual_fullscreen.get()||s.page_fullscreen.get().is_some(){
                 window.set_draggable_regions(Some(&[]));
                 return;
             }
-            let width=window.size().width;
-            let safe:Vec<_>=regions.unwrap_or_default().iter().filter(|r|{
-                let q=&r.bounds;
-                r.draggable!=0&&q.x>=0&&q.y>=0&&q.width>0&&q.height>0&&q.y.saturating_add(q.height)<=40&&q.x.saturating_add(q.width)<=width.saturating_sub(128)
-            }).cloned().collect();
+            let mut origin=Point{x:0,y:0};
+            if chrome.view.convert_point_to_window(Some(&mut origin))==0{
+                window.set_draggable_regions(Some(&[]));return;
+            }
+            let mut safe=clip_chrome_drag_regions(regions.unwrap_or_default(),chrome.view.size().width);
+            for region in &mut safe{
+                region.bounds.x=region.bounds.x.saturating_add(origin.x);
+                region.bounds.y=region.bounds.y.saturating_add(origin.y);
+            }
             window.set_draggable_regions(Some(&safe));
-            if !safe.is_empty(){chrome_bridge::trace("window: native drag region ready");}
+            if safe.iter().any(|r|r.draggable!=0){chrome_bridge::trace("window: native drag region ready");}
         }
     }
 }

@@ -17,6 +17,23 @@ const input=document.createElement('input');input.placeholder='Google 검색 또
 const go=document.createElement('button');go.textContent='검색';go.type='submit';
 search.append(input,go);search.onsubmit=e=>{e.preventDefault();send('navigate',input.value);};
 home.append(heading,note,search);document.body.append(home);
+// Diagnostics only: report the actual rendered caption-button center, not a
+// guessed offset from the outer HWND. No URLs or profile fields are reported.
+let captionProbePending=false;
+function scheduleCaptionProbe(){
+  if(window.__hwigoatDiagnostics!==true||captionProbePending)return;
+  captionProbePending=true;
+  requestAnimationFrame(()=>{
+    captionProbePending=false;
+    const button=document.getElementById('maximize');
+    const rect=button.getBoundingClientRect();
+    if(!rect.width||!rect.height||!innerWidth||!innerHeight)return;
+    const x=Math.round(rect.left+rect.width/2),y=Math.round(rect.top+rect.height/2);
+    const hit=document.elementFromPoint(x,y);
+    send('caption_geometry',JSON.stringify([button.dataset.mode||'maximize',x,y,innerWidth,innerHeight,hit===button||button.contains(hit)]));
+  });
+}
+window.addEventListener('resize',scheduleCaptionProbe);
 window.renderState=function(s){
   originalRender(s);
   home.style.display=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview?'flex':'none';
@@ -24,6 +41,7 @@ window.renderState=function(s){
   const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='Public Beta 검증판 · 자동 업데이트 비활성화';
   document.body.classList.toggle('cef-fullscreen',!!s.fullscreen);
   if(window.__hwigoatReadyAck!==true)send('ui_rendered');
+  scheduleCaptionProbe();
 };
 previewDisable();
 const pipButton=document.getElementById('videoEngineButton');
