@@ -30,11 +30,11 @@ impl Chrome {
         panel.set_to_fill_layout();
         // A distinct in-memory request context, not a site or private-tab context.
         let mut context=request_context_create_context(Some(&RequestContextSettings::default()),None)?;
-        if !chrome_bridge::register(&context){return None;}
-        let mut role=chrome_bridge::designation()?;
+        ACTIVE_SHELL.with(|slot|slot.replace(Shared::downgrade(state)));
+        chrome_bridge::trace("install: dedicated context created");
         let mut client=ChromeClient::new(Shared::downgrade(state));
         let mut view_delegate=ContentDelegate::new();
-        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::DOCUMENT)),Some(&BrowserSettings::default()),Some(&mut role),Some(&mut context),Some(&mut view_delegate))?;
+        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::DOCUMENT)),Some(&BrowserSettings::default()),None,Some(&mut context),Some(&mut view_delegate))?;
         panel.add_child_view(Some(&mut View::from(&view)));
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
@@ -45,8 +45,8 @@ impl Chrome {
         let f=self.view.browser()?.main_frame()?;
         chrome_bridge::trusted(&f).then_some(f)
     }
-    pub(super) fn owns(&self,b:&Browser,f:&Frame)->bool{
-        self.view.browser().is_some_and(|own|own.identifier()==b.identifier())&&chrome_bridge::trusted(f)
+    fn owns_id(&self,id:i32)->bool{
+        self.view.browser().is_some_and(|b|b.identifier()==id)&&self.frame().is_some()
     }
     fn js(&self,source:&str){
         if let Some(f)=self.frame(){f.execute_java_script(Some(&CefString::from(source)),None,0);}
@@ -189,15 +189,15 @@ impl Chrome {
         let active=state.active_tab().unwrap_or(0);
         let target=if id==0{active}else{id};
         match action{
-            "ready"=>{self.ready.set(true);self.last.borrow_mut().clear();self.js("window.__hwigoatReadyAck=true;");},
+            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();self.js("window.__hwigoatReadyAck=true;");},
             "ui_rendered" if self.ready.get()=>{
                 if !self.rendered.replace(true){
-                    eprintln!("HWIGOAT_CHROME_READY");
+                    chrome_bridge::trace("command: ui_rendered");
                     if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Beta 3 | CEF UI ready")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
-            "navigate"=>if let Some(url)=typed_address(value){self.notice.borrow_mut().clear();self.begin_navigation(state,url);},
+            "navigate"=>if let Some(url)=typed_address(value){chrome_bridge::trace("command: navigate");self.notice.borrow_mut().clear();self.begin_navigation(state,url);},
             "open_url_tab"=>if let Some(url)=web_address(value){state.create_tab(url,state.policy_private(active));},
             "new"=>state.act(Action::Add),"private"=>state.act(Action::AddPrivate),
             "select"=>state.act(Action::Select(target)),"close"=>state.close_tab(target),
@@ -266,11 +266,72 @@ wrap_panel_delegate! {
     impl ViewDelegate {fn preferred_size(&self,_view:Option<&mut View>)->Size{Size{width:1,height:self.height.get()}}}
     impl PanelDelegate {}
 }
+// This weak reference is accessed only on CEF's browser UI thread.
+// The I/O handler passes immutable integers and strings to a UI task.
+thread_local! {
+    static ACTIVE_SHELL:RefCell<Weak<State>>=RefCell::new(Weak::new());
+}
 wrap_request_handler! {
     struct ChromeRequests {}
     impl RequestHandler {
         fn on_before_browse(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,r:Option<&mut Request>,_g:i32,_redirect:i32)->i32{
-            i32::from(!f.is_some_and(|f|f.is_main()!=0)||!r.is_some_and(|r|CefString::from(&r.url()).to_string()==chrome_bridge::DOCUMENT))
+            let allowed=f.is_some_and(|f|f.is_main()!=0)&&r.is_some_and(|r|CefString::from(&r.url()).to_string()==chrome_bridge::DOCUMENT);
+            chrome_bridge::trace(if allowed{"browse: allowed document"}else{"browse: denied"});
+            i32::from(!allowed)
+        }
+        fn resource_request_handler(&self,b:Option<&mut Browser>,f:Option<&mut Frame>,r:Option<&mut Request>,navigation:i32,download:i32,initiator:Option<&CefString>,disable_default:Option<&mut i32>)->Option<ResourceRequestHandler>{
+            // All chrome requests fail closed; no network fallback.
+            if let Some(disable)=disable_default{*disable=1;}
+            let browser_id=b.map(|b|b.identifier()).unwrap_or(-1);
+            let main=f.is_some_and(|f|f.is_main()!=0);
+            let address=r.as_ref().map(|r|CefString::from(&r.url()).to_string()).unwrap_or_default();
+            let method=r.as_ref().map(|r|CefString::from(&r.method()).to_string()).unwrap_or_default();
+            let from=initiator.map(ToString::to_string).unwrap_or_default();
+            let document=navigation!=0&&download==0&&address==chrome_bridge::DOCUMENT&&method=="GET";
+            let command=main&&browser_id>=0&&navigation==0&&download==0&&method=="GET"&&(from==chrome_bridge::ORIGIN||from==format!("{}/",chrome_bridge::ORIGIN));
+            let raw=if command{chrome_bridge::decode_command(&address)}else{None};
+            // The dedicated client is the only authority to serve the document.
+            // The initial navigation may not yet have an associated frame.
+            if document{chrome_bridge::trace("request: embedded document");}
+            else if raw.is_none(){chrome_bridge::trace("request: denied");}
+            Some(ChromeResources::new(browser_id,document,raw))
+        }
+    }
+}
+wrap_resource_request_handler! {
+    struct ChromeResources { browser_id:i32,document:bool,raw:Option<String> }
+    impl ResourceRequestHandler {
+        fn resource_handler(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>)->Option<ResourceHandler>{
+            if self.document{return chrome_bridge::document_response();}
+            if let Some(raw)=self.raw.as_ref(){
+                let mut task=ChromeAction::new(self.browser_id,raw.clone());
+                if post_task(ThreadId::UI,Some(&mut task))!=0{return chrome_bridge::status(204);}
+            }
+            chrome_bridge::status(403)
+        }
+    }
+}
+wrap_load_handler! {
+    struct ChromeLoads {}
+    impl LoadHandler{
+        fn on_load_end(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,status:i32){
+            if f.is_some_and(|f|f.is_main()!=0){chrome_bridge::trace(&format!("load: document status {status}"));}
+        }
+        fn on_load_error(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,_code:Errorcode,_text:Option<&CefString>,_url:Option<&CefString>){
+            if f.is_some_and(|f|f.is_main()!=0){chrome_bridge::trace("load: main-frame error");}
+        }
+    }
+}
+wrap_display_handler! {
+    struct ChromeConsole {}
+    impl DisplayHandler{
+        fn on_console_message(&self,_b:Option<&mut Browser>,_level:LogSeverity,message:Option<&CefString>,_source:Option<&CefString>,line:i32)->i32{
+            // Only the test's bundled UI, using synthetic profile/site data.
+            if let Some(message)=message{
+                let detail:String=message.to_string().chars().filter(|c|!c.is_control()).take(240).collect();
+                chrome_bridge::trace(&format!("console:{line}: {detail}"));
+            }
+            0
         }
     }
 }
@@ -287,9 +348,19 @@ wrap_task! {
     }
 }
 wrap_task! {
-    struct ChromeAction { state:Weak<State>, raw:String }
+    struct ChromeAction { browser_id:i32,raw:String }
     impl Task {
-        fn execute(&self){if let Some(s)=self.state.upgrade(){let chrome=s.chrome.borrow().clone();if let Some(c)=chrome{c.message(&s,&self.raw);}}}
+        fn execute(&self){
+            let s=ACTIVE_SHELL.with(|slot|slot.borrow().upgrade());
+            if let Some(s)=s{
+                let chrome=s.chrome.borrow().clone();
+                if let Some(c)=chrome.filter(|c|c.owns_id(self.browser_id)){
+                    c.message(&s,&self.raw);
+                }else{
+                    chrome_bridge::trace("command: rejected browser or frame identity");
+                }
+            }
+        }
     }
 }
 wrap_client! {
@@ -297,14 +368,7 @@ wrap_client! {
     impl Client {
         fn request_handler(&self)->Option<RequestHandler>{Some(ChromeRequests::new())}
         fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(ChromeNoPopups::new())}
-        fn on_process_message_received(&self,b:Option<&mut Browser>,f:Option<&mut Frame>,source:ProcessId,m:Option<&mut ProcessMessage>)->i32{
-            let (Some(s),Some(b),Some(f),Some(m))=(self.state.upgrade(),b,f,m) else{return 0;};
-            if source!=ProcessId::RENDERER||CefString::from(&m.name()).to_string()!=chrome_bridge::MESSAGE||!s.chrome.borrow().as_ref().is_some_and(|c|c.owns(b,f)){return 0;}
-            let Some(args)=m.argument_list().filter(|a|a.size()==1) else{return 0;};
-            let raw=CefString::from(&args.string(0)).to_string();
-            if raw.len()>32768{return 0;}
-            let mut task=ChromeAction::new(self.state.clone(),raw);
-            post_task(ThreadId::UI,Some(&mut task))
-        }
+        fn load_handler(&self)->Option<LoadHandler>{Some(ChromeLoads::new())}
+        fn display_handler(&self)->Option<DisplayHandler>{Some(ChromeConsole::new())}
     }
 }

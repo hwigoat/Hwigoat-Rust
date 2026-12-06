@@ -1109,6 +1109,7 @@ wrap_request_handler! {
     struct WebOnly { fixture_origin: Option<url::Origin> }
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: i32, _redirect: i32) -> i32 {
+            if request.as_ref().is_some_and(|r|url::Url::parse(&CefString::from(&r.url()).to_string()).ok().is_some_and(|u|u.host_str()==Some("hwigoat.localhost"))){return 1;}
             if frame.is_some_and(|f| f.is_main() != 0) {
                 let target = request.and_then(|r| content_address(&CefString::from(&r.url()).to_string()));
                 return i32::from(target.is_none_or(|url| self.fixture_origin.as_ref().is_some_and(|o| {
@@ -1452,8 +1453,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         eprintln!("Run inside the official CEF sandbox bootstrap.");
         return 1;
     }
-    let mut renderer=chrome_bridge::renderer_app();
-    let result = execute_process(Some(main), Some(&mut renderer), sandbox_info);
+    let result = execute_process(Some(main), None, sandbox_info);
     if result >= 0 {
         return result;
     }

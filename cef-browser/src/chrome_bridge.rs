@@ -1,17 +1,30 @@
-//! Renderer capability is issued only to a browser-process designated chrome view.
+//! Browser-process owned transport for the immutable embedded chrome.
+//! No V8 function, global renderer extension, localhost server or public
+//! scheme factory. The dedicated ChromeClient intercepts all its own requests.
 use cef::*;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc as Shared, sync::OnceLock};
-const ROLE: &str = "hwigoat.chrome.v1";
-pub(super) const MESSAGE: &str = "hwigoat.chrome.action";
-// Serve immutable bundled HTML in the dedicated RequestContext, never in the
-// ordinary site context. A short URL also avoids comparing serialized data URLs
-// during renderer initialization. No file, DNS, or loopback HTTP server needed.
+use cef::wrapper::stream_resource_handler::StreamResourceHandler;
+use std::{io::Write,sync::OnceLock};
+pub(super) const ORIGIN:&str="https://hwigoat.localhost";
 pub(super) const DOCUMENT:&str="https://hwigoat.localhost/chrome";
-fn html()->&'static str {
+pub(super) const COMMAND:&str="https://hwigoat.localhost/command";
+pub(super) fn trace(line:&str){
+    // Opt-in diagnostics only (test-owned temporary profile). Never log
+    // command values, browsed addresses, authentication or downloaded paths.
+    if let Some(path)=std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS"){
+        if let Ok(mut log)=std::fs::OpenOptions::new().create(true).append(true).open(path){
+            let _=writeln!(log,"{line}");
+        }
+    }
+}
+pub(super) fn html()->&'static str {
     static HTML:OnceLock<String>=OnceLock::new();
     HTML.get_or_init(|| {
-        include_str!("../../browser/src/ui.html")
-            .replace("<script>\n'use strict';", "<script>\nwindow.ipc=Object.freeze({postMessage:s=>window.hwigoatChromeSend(s)});\n'use strict';")
+        let original=include_str!("../../browser/src/ui.html");
+        assert_eq!(original.matches("<script>\n'use strict';").count(),1);
+        assert_eq!(original.matches("</script></body></html>").count(),1);
+        original
+            .replace("default-src 'none'; script-src","default-src 'none'; connect-src 'self'; script-src")
+            .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
             .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
             .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Beta 3 개발판")
     })
@@ -19,87 +32,48 @@ fn html()->&'static str {
 pub(super) fn trusted(frame:&Frame)->bool {
     frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
 }
-pub(super) fn register(context:&RequestContext)->bool {
-    let mut factory=ChromeDocument::new();
-    context.register_scheme_handler_factory(Some(&CefString::from("https")),Some(&CefString::from("hwigoat.localhost")),Some(&mut factory))!=0
+pub(super) fn document_response()->Option<ResourceHandler>{
+    let mut bytes=html().as_bytes().to_vec();
+    let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
+    Some(StreamResourceHandler::new_with_stream("text/html".into(),stream))
 }
-wrap_scheme_handler_factory! {
-    struct ChromeDocument {}
-    impl SchemeHandlerFactory {
-        fn create(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_scheme:Option<&CefString>,request:Option<&mut Request>)->Option<ResourceHandler>{
-            use cef::wrapper::stream_resource_handler::StreamResourceHandler;
-            let allowed=frame.is_some_and(|f|f.is_main()!=0)&&request.is_some_and(|r|CefString::from(&r.url()).to_string()==DOCUMENT&&CefString::from(&r.method()).to_string()=="GET");
-            if !allowed {
-                // Never fall back to the network for other paths on this origin.
-                return Some(StreamResourceHandler::new(404,"Not Found".into(),"text/plain".into(),None,None));
-            }
-            let mut bytes=html().as_bytes().to_vec();
-            // CEF copies the buffer in CefStreamReader::CreateForData.
-            let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
-            Some(StreamResourceHandler::new_with_stream("text/html".into(),stream))
-        }
+pub(super) fn status(code:i32)->Option<ResourceHandler>{
+    Some(StreamResourceHandler::new(code,if code==204{"No Content"}else{"Forbidden"}.into(),"text/plain".into(),None,None))
+}
+pub(super) fn decode_command(address:&str)->Option<String>{
+    if address.len()>131072{return None;}
+    let u=url::Url::parse(address).ok()?;
+    if u.scheme()!="https"||u.host_str()!=Some("hwigoat.localhost")||u.port().is_some()||
+       !u.username().is_empty()||u.password().is_some()||u.path()!="/command"||u.fragment().is_some(){return None;}
+    let mut pairs=u.query_pairs();
+    let (key,value)=pairs.next()?;
+    if key!="message"||value.len()>32768||pairs.next().is_some(){return None;}
+    let data=serde_json::from_str::<serde_json::Value>(&value).ok()?;
+    let action=data.get("action")?.as_str()?;
+    if action.is_empty()||action.len()>40||!action.bytes().all(|b|b.is_ascii_lowercase()||b==b'_')||
+       data.get("value")?.as_str()?.len()>16384||data.get("id")?.as_u64().is_none(){return None;}
+    Some(value.into_owned())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn only_exact_local_command_shape(){
+        let raw=r#"{"action":"navigate","value":"https://example.org/","id":1}"#;
+        let url=url::Url::parse_with_params(COMMAND,[("message",raw)]).unwrap();
+        assert_eq!(decode_command(url.as_str()).as_deref(),Some(raw));
+        for invalid in [
+            url.as_str().replace("hwigoat.localhost","example.org"),
+            url.as_str().replace("https:","http:"),
+            url.as_str().replace("/command","/chrome"),
+            url.as_str().replace("hwigoat.localhost","hwigoat.localhost:444"),
+            format!("{}&message=duplicate",url.as_str()),
+            format!("{}#fragment",url.as_str()),
+            format!("{COMMAND}?message=%7B%7D")
+        ]{assert!(decode_command(&invalid).is_none());}
     }
-}
-pub(super) fn designation()->Option<DictionaryValue>{
-    let d=dictionary_value_create()?;
-    if d.set_bool(Some(&CefString::from(ROLE)),1)==0 {return None;}
-    Some(d)
-}
-wrap_v8_handler! {
-    struct SendChrome { frame: Frame }
-    impl V8Handler {
-        fn execute(&self, _name:Option<&CefString>, _object:Option<&mut V8Value>, arguments:Option<&[Option<V8Value>]>, _retval:Option<&mut Option<V8Value>>, _exception:Option<&mut CefString>)->i32{
-            if !trusted(&self.frame) {return 0;}
-            let Some(arg)=arguments.filter(|a|a.len()==1).and_then(|a|a[0].as_ref()).filter(|v|v.is_string()!=0) else {return 0;};
-            let value=CefString::from(&arg.string_value()).to_string();
-            if value.len()>32768 {return 0;}
-            let Some(mut msg)=process_message_create(Some(&CefString::from(MESSAGE))) else{return 0;};
-            let Some(list)=msg.argument_list() else{return 0;};
-            list.set_size(1);
-            if list.set_string(0,Some(&CefString::from(value.as_str())))==0{return 0;}
-            self.frame.send_process_message(ProcessId::BROWSER,Some(&mut msg));
-            1
-        }
+    #[test]fn bundled_document_has_transport_and_security_policy(){
+        let h=html();assert!(h.contains("connect-src 'self'"));assert!(h.contains("window.ipc=Object.freeze"));
+        assert!(h.contains("default-src 'none'"));assert!(h.contains("frame-src 'none'"));
+        assert!(h.contains("ui_rendered"));assert!(!h.contains("window.hwigoatChromeSend"));
     }
-}
-wrap_render_process_handler! {
-    struct ChromeRenderer { marked: Shared<RefCell<BTreeSet<i32>>> }
-    impl RenderProcessHandler {
-        fn on_browser_created(&self,browser:Option<&mut Browser>,extra:Option<&mut DictionaryValue>){
-            if let (Some(browser),Some(extra))=(browser,extra)
-                && extra.bool(Some(&CefString::from(ROLE)))!=0 {
-                self.marked.borrow_mut().insert(browser.identifier());
-            }
-        }
-        fn on_browser_destroyed(&self,browser:Option<&mut Browser>){
-            if let Some(browser)=browser {self.marked.borrow_mut().remove(&browser.identifier());}
-        }
-        fn on_context_created(&self,browser:Option<&mut Browser>,frame:Option<&mut Frame>,context:Option<&mut V8Context>){
-            let (Some(browser),Some(frame),Some(context))=(browser,frame,context) else{return;};
-            if !self.marked.borrow().contains(&browser.identifier()) || frame.is_main()==0 {return;}
-            // V8 can be initialized before the committed URL is observable.
-            // Never grant the capability in an unrelated document. The handler
-            // and browser-process receiver independently require the exact URL.
-            let url=CefString::from(&frame.url()).to_string();
-            if !url.is_empty() && url!="about:blank" && url!=DOCUMENT {return;}
-            let Some(global)=context.global() else{return;};
-            let mut handler=SendChrome::new(frame.clone());
-            let name=CefString::from("hwigoatChromeSend");
-            if let Some(mut function)=v8_value_create_function(Some(&name),Some(&mut handler)){
-                global.set_value_bykey(Some(&name),Some(&mut function),V8Propertyattribute::default());
-            }
-        }
-    }
-}
-wrap_app! {
-    pub(super) struct RenderApp { renderer: RenderProcessHandler }
-    impl App {
-        fn render_process_handler(&self)->Option<RenderProcessHandler>{
-            Some(self.renderer.clone())
-        }
-    }
-}
-pub(super) fn renderer_app()->App {
-    RenderApp::new(ChromeRenderer::new(Shared::default()))
-
 }
