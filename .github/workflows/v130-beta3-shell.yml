@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
-    branches: [develop/1.3.0-beta3-shell]
+    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade]
 permissions:
   contents: read
 concurrency:
@@ -218,3 +218,50 @@ jobs:
           name: Hwigoat-Rust-WebView2-vs-CEF-Beta3-benchmark
           path: bench-results/
           if-no-files-found: warn
+
+
+      - uses: actions/setup-go@v5
+        if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Test the exact 1.2.4 to Public Beta in-place bridge
+        if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GO111MODULE = 'off'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          if ((Get-Content -Raw (Join-Path $root 'HwigoatRustSetup/installed-version.txt')).Trim() -ne '1.2.4') { throw 'Exact RC install is unavailable' }
+          $bundle = (Resolve-Path 'bench-cef').Path
+          foreach($name in @('README.md','PIP-TEST.txt','SHA256SUMS.txt','UNSIGNED.txt')) {
+            Remove-Item -LiteralPath (Join-Path $bundle $name) -Force
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'public-beta-runtime-test.zip'
+          Compress-Archive -Path "$bundle/*" -DestinationPath $zip -CompressionLevel Optimal
+          if ((Get-Item $zip).Length -gt 384MB) { throw 'CEF runtime exceeds the verified streaming limit' }
+          $launcher = Join-Path $env:RUNNER_TEMP 'Hwigoat Rust.exe'
+          go version
+          if ($LASTEXITCODE -ne 0) { throw 'Go toolchain unavailable' }
+          go build -trimpath -ldflags '-s -w -H=windowsgui' -o $launcher ./public-beta/launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Public Beta launcher compile failed' }
+          ./auto-patch/prepare-ci.ps1
+          python public-beta/prepare.py patch-work $launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Public Beta bridge scaffold failed' }
+          $env:HWIGOAT_BETA_TEST_LOCAL = $root
+          $env:HWIGOAT_BETA_TEST_ZIP = $zip
+          $env:HWIGOAT_BETA_TEST_LAUNCHER = $launcher
+          Push-Location patch-work
+          try {
+            go test -tags cefota -run '^TestPublicBetaRealUpgrade$' -v -count=1 .
+            if ($LASTEXITCODE -ne 0) { throw 'Exact legacy upgrade or rollback verification failed' }
+            go build -tags cefota -trimpath -ldflags '-s -w' -o (Join-Path $env:GITHUB_WORKSPACE 'beta-bridge-unsigned.exe') .
+            if ($LASTEXITCODE -ne 0) { throw 'Public Beta bridge compile failed' }
+          } finally { Pop-Location }
+          if ((Get-Item beta-bridge-unsigned.exe).Length -gt 128MB) { throw 'The 1.2.4 updater cannot accept the bridge' }
+          "PASS: 1.2.4 executable path, rollback, version ledger and legacy metadata migration; unsigned test only." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+        with:
+          name: Public-Beta-bridge-UNSIGNED-verification-only
+          path: beta-bridge-unsigned.exe
+          if-no-files-found: error
