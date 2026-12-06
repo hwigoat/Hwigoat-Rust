@@ -62,9 +62,16 @@ window.addEventListener("keydown", (event) => {
     document.exitFullscreen();
   }
 }, {capture: true});
+fullscreenVideo.addEventListener("click", (event) => {
+  if (document.fullscreenElement === fullscreenVideo) {
+    event.preventDefault();
+    document.exitFullscreen().catch(() => { document.title = "HWIGOAT_FIXTURE_FS_ERROR"; });
+  }
+});
 document.addEventListener("fullscreenchange", () => {
-  document.title = document.fullscreenElement === fullscreenVideo
-    ? "HWIGOAT_FIXTURE_FS_VIDEO" : "HWIGOAT_FIXTURE_FS_OFF";
+  const active = document.fullscreenElement === fullscreenVideo;
+  fullscreenVideo.controls = !active;
+  document.title = active ? "HWIGOAT_FIXTURE_FS_VIDEO" : "HWIGOAT_FIXTURE_FS_OFF";
 });
 """
 

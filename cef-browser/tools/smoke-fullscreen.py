@@ -74,8 +74,10 @@ def click_video_button(hwnd):
     button_bgr = 0xd313e9  # HTML fixture color #e913d3.
     target = None
     try:
-        for y in range(top + height // 4, top + height * 2 // 3, 9):
-            for x in range(left + width * 2 // 5, left + width * 4 // 5, 9):
+        middle = [left + width * ratio // 100 for ratio in (50, 51, 54, 56, 59)]
+        fallback = list(range(left + width * 2 // 5, left + width * 4 // 5, 12))
+        for x in [*middle, *fallback]:
+            for y in range(top + height // 3, top + height * 2 // 3, 9):
                 if all(wid.pixel(dc, x + dx, y + dy) == button_bgr
                        for dx, dy in ((0, 0), (-5, 0), (5, 0), (0, 5), (0, -5))):
                     target = x, y
@@ -114,7 +116,8 @@ def close_process(proc, gracefully=None):
             return
         except sp.TimeoutExpired:
             pass
-    sp.run(["taskkill.exe", "/T", "/F", "/PID", str(proc.pid)], timeout=10, check=False)
+    if proc.poll() is None:
+        sp.run(["taskkill.exe", "/T", "/F", "/PID", str(proc.pid)], timeout=10, check=False)
     proc.wait(timeout=5)
 
 
@@ -149,7 +152,11 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-fullscreen-") as scratch
         press(hwnd, 0x7A)  # F11.
         expect(app, hwnd, "F11 filled the monitor on its own", lambda: covers(hwnd))
         video()
-        press(hwnd, 0x58)  # The local player's DOM exit shortcut.
+        left, top, right, bottom = monitor_bounds(hwnd)
+        if not set_cursor((left + right) // 2, (top + bottom) // 2):
+            raise RuntimeError("Cannot click the local fullscreen player")
+        mouse_event(2, 0, 0, 0, 0)
+        mouse_event(4, 0, 0, 0, 0)
         expect(app, hwnd, "player left DOM fullscreen while manual F11 remained active",
                lambda: covers(hwnd) and title(hwnd).endswith("HWIGOAT_FIXTURE_FS_OFF:chrome=0:exit=0"))
         press(hwnd, 0x7A)
