@@ -1,0 +1,68 @@
+name: Verify the existing 1.2.4 updater signer (no publication)
+
+on:
+  push:
+    branches: [verify/v1.3.0-existing-update-signer]
+    paths: [.github/workflows/v130-update-signer-check.yml]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and pin the already-public 1.2.4 manifest
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          base=https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4
+          curl --fail --silent --show-error --location --max-time 30 "$base/update.json" -o update124.json
+          curl --fail --silent --show-error --location --max-time 30 "$base/update.sig" -o update124.sig
+          sha256sum --check <<'HASHES'
+          15e143f149a427fb50ea00704b2ab7ca4a044ac677ce7c006fbb67114de1a5ed  update124.json
+          7d7d98a96625d56c8b28fc8d694891e60e866fb358ec6797ef37f488d6da5052  update124.sig
+          HASHES
+      - name: Confirm the protected signer reproduces the public 1.2.4 signature
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import hmac
+          import os
+          from pathlib import Path
+          import subprocess
+
+          seed = base64.b64decode(os.environ.pop("UPDATE_SIGNING_KEY"), validate=True)
+          public = base64.b64decode(os.environ.pop("UPDATE_PUBLIC_KEY"), validate=True)
+          if len(seed) != 32 or len(public) != 32:
+              raise SystemExit("Existing updater signing configuration is missing or invalid")
+          root = Path(os.environ["RUNNER_TEMP"])
+          manifest = root / "update124.json"
+          expected = base64.b64decode((root / "update124.sig").read_bytes(), validate=True)
+          fd = os.memfd_create("ed25519", os.MFD_CLOEXEC)
+          try:
+              os.write(fd, bytes.fromhex("302e020100300506032b657004220420") + seed)
+              os.lseek(fd, 0, os.SEEK_SET)
+              key = f"/proc/self/fd/{fd}"
+              derived = subprocess.check_output(
+                  ["openssl", "pkey", "-inform", "DER", "-in", key, "-pubout", "-outform", "DER"],
+                  pass_fds=(fd,),
+              )
+              if not hmac.compare_digest(derived, bytes.fromhex("302a300506032b6570032100") + public):
+                  raise SystemExit("Configured updater key pair does not match")
+              os.lseek(fd, 0, os.SEEK_SET)
+              actual = subprocess.check_output(
+                  ["openssl", "pkeyutl", "-sign", "-rawin", "-keyform", "DER", "-inkey", key, "-in", str(manifest)],
+                  pass_fds=(fd,),
+              )
+              if not hmac.compare_digest(actual, expected):
+                  raise SystemExit("Protected signer does not match the shipped 1.2.4 signature")
+          finally:
+              os.close(fd)
+          print("The protected updater signer matches the released 1.2.4 key. Nothing published.")
+          PY
