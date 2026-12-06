@@ -3,6 +3,8 @@ package main
 import (
     "archive/zip"
     "bytes"
+    "crypto/ed25519"
+    "encoding/base64"
     "errors"
     "encoding/json"
     "os"
@@ -12,8 +14,8 @@ import (
 )
 
 // Uses the exact pinned 1.2.4 installation created by the Windows benchmark
-// job and the actual tested CEF distribution. Publisher signature tests are
-// separate: only this test harness admits unsigned disposable CI artifacts.
+// job and actual CEF distribution. The real bridge verifies Ed25519 metadata
+// signed with a disposable test key and bound to the exact runtime bytes.
 func TestPublicBetaRealUpgrade(t *testing.T){
     local:=os.Getenv("HWIGOAT_BETA_TEST_LOCAL")
     archive:=os.Getenv("HWIGOAT_BETA_TEST_ZIP")
@@ -38,16 +40,46 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     if e=os.WriteFile(previewFile,preview,0600);e!=nil{t.Fatal(e)}
     installedFile:=filepath.Join(local,"HwigoatRust-Cef","browser.json")
     z,e:=zip.OpenReader(archive);if e!=nil{t.Fatal(e)};defer z.Close()
+    launcherHash,e:=fileHash(launcher);if e!=nil{t.Fatal(e)}
     checks:=betaChecks{
-        publisher:func(string)error{return nil}, // unsigned test fixture only
         shell:func(exe string)error{if e:=smokeCEF(exe);e!=nil{return e};return checkIsolatedShell(exe)},
         installed:func(string)error{return errors.New("intentional installed-launcher failure")},
     }
-    if e=installVerifiedBeta(local,root,&z.Reader,launcher,checks);e==nil{t.Fatal("failure was not rejected")}
+    if e=installVerifiedBeta(local,root,&z.Reader,launcher,launcherHash,checks);e==nil{t.Fatal("failure was not rejected")}
     if recordedVersion(root)!="1.2.4"||verifyHash(old,oldHash)!=nil{t.Fatal("Failed upgrade did not restore the original executable/ledger")}
     if _,e=os.Stat(installedFile);!os.IsNotExist(e){t.Fatal("Rollback unexpectedly created installed browser preferences",e)}
-    checks.installed=func(exe string)error{return exec.Command(exe,"--verify-launch").Run()}
-    if e=installVerifiedBeta(local,root,&z.Reader,launcher,checks);e!=nil{t.Fatal(e)}
+    packageDir,e:=os.MkdirTemp(filepath.Dir(archive),"signed-beta-fixture-");if e!=nil{t.Fatal(e)}
+    t.Cleanup(func(){_ = os.RemoveAll(packageDir)})
+    archiveName:=assetName(betaVersion,true)
+    if e=os.Link(archive,filepath.Join(packageDir,archiveName));e!=nil{t.Fatal("Stage runtime in fixture package:",e)}
+    digest,e:=fileHash(archive);if e!=nil{t.Fatal(e)}
+    info,e:=os.Stat(archive);if e!=nil{t.Fatal(e)}
+    public,private,e:=ed25519.GenerateKey(nil);if e!=nil{t.Fatal(e)}
+    bridge:=filepath.Join(t.TempDir(),"bridge.exe")
+    flags:="-X main.updatePublicKey="+base64.StdEncoding.EncodeToString(public)+" -X main.expectedBetaArchiveSHA256="+digest
+    build:=exec.Command("go","build","-tags","cefota","-ldflags",flags,"-o",bridge,".")
+    if log,e:=build.CombinedOutput();e!=nil{t.Fatalf("fixture bridge build: %v: %s",e,log)}
+    m:=manifest{Version:betaVersion,File:archiveName,Size:info.Size(),SHA256:digest,Kind:"cef-preview-win64"}
+    metadata,e:=json.Marshal(m);if e!=nil{t.Fatal(e)}
+    if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),metadata,0600);e!=nil{t.Fatal(e)}
+    signature:=base64.StdEncoding.EncodeToString(ed25519.Sign(private,metadata))
+    launch:=func()([]byte,error){return exec.Command(bridge,"--automatic","--bundle-dir",packageDir).CombinedOutput()}
+    sigPath:=filepath.Join(packageDir,"cef-preview.sig")
+    // One wrong-key manifest and one correctly signed wrong digest must not
+    // touch the launcher or ledger. Neither uses production signing secrets.
+    _,wrongKey,e:=ed25519.GenerateKey(nil);if e!=nil{t.Fatal(e)}
+    wrongSig:=base64.StdEncoding.EncodeToString(ed25519.Sign(wrongKey,metadata))
+    if e=os.WriteFile(sigPath,[]byte(wrongSig),0600);e!=nil{t.Fatal(e)}
+    if log,e:=launch();e==nil||!bytes.Contains(log,[]byte("signature")){t.Fatalf("wrong-key rejection: %v: %s",e,log)}
+    m.SHA256=string(bytes.Repeat([]byte{'0'},64))
+    wrongDigest,e:=json.Marshal(m);if e!=nil{t.Fatal(e)}
+    if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),wrongDigest,0600);e!=nil{t.Fatal(e)}
+    if e=os.WriteFile(sigPath,[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(private,wrongDigest))),0600);e!=nil{t.Fatal(e)}
+    if log,e:=launch();e==nil||!bytes.Contains(log,[]byte("does not match")){t.Fatalf("archive pin rejection: %v: %s",e,log)}
+    if recordedVersion(root)!="1.2.4"||verifyHash(old,oldHash)!=nil{t.Fatal("Rejected package changed the original installation")}
+    if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),metadata,0600);e!=nil{t.Fatal(e)}
+    if e=os.WriteFile(sigPath,[]byte(signature),0600);e!=nil{t.Fatal(e)}
+    if log,e:=launch();e!=nil{t.Fatalf("Ed25519-signed bridge runtime install: %v: %s",e,log)}
     if recordedVersion(root)!="1.3.0"||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Missing successful ledger or legacy recovery binary")}
     newHash,e:=fileHash(launcher);if e!=nil||verifyHash(old,newHash)!=nil{t.Fatal("Existing shortcut path was not updated")}
     if e=checkShell(filepath.Join(base,"cef-engines",betaVersion,"HwigoatRustCef.exe"),local);e!=nil{t.Fatal(e)}

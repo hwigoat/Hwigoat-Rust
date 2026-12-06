@@ -1,4 +1,4 @@
-"""Produce the exact signed CEF archive metadata after publisher verification."""
+"""Produce the exact signed CEF archive metadata using the existing 1.2.4 update key."""
 import base64
 import hashlib
 import json

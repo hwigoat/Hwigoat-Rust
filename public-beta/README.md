@@ -5,9 +5,12 @@ The existing 1.2.4 signed updater accepts only a numeric tag and a <=128 MiB
 installer. The release is designed to use `v1.3.0` with the existing
 `update.json`, `update.sig` and `Hwigoat_Rust_Setup_v1.3.0_x64.exe`.
 The small bridge verifies an independent signed 384 MiB-bounded runtime ZIP
-from the same tag. It also embeds the exact runtime SHA-256, uses the existing
-Ed25519 trust key, and checks every staged PE's Authenticode signature and
-timestamp. Never publish a numeric tag before all release gates pass: the
+from the same tag. It uses the existing installed Ed25519 trust key, embeds
+the exact runtime SHA-256, and checks the staged runtime files and embedded
+compatibility launcher against the authenticated bytes before starting them.
+The stock updater authenticates the bridge itself through the existing signed
+manifest. This bridge does not require Windows Authenticode. Windows security
+settings and any separate CEF preview updater checks are unchanged. Never publish a numeric tag before all release gates pass: the
 1.2.4 updater also sees prereleases, not only stable tags.
 
 The installed CEF runtime lives under
@@ -28,29 +31,29 @@ No automatic CEF future-version feed is enabled by this candidate.
    audits of both release lockfiles. Do not publish if native
    window, navigation, data migration, fullscreen, security audit or supported
    functionality fails.
-2. On a controlled signing Windows machine, stage the exact verified CEF
-   bundle without README.md, PIP-TEST.txt, SHA256SUMS.txt or UNSIGNED.txt.
-   Sign the first-party DLL and validate all runtime PEs using
-   windows-security/sign-staged-binaries.ps1 and verify-authenticode.ps1.
-   Build the launcher and embed the existing per-user execution manifest;
-   sign it as "Hwigoat Rust.exe". Do not overwrite a valid vendor signature.
-3. Compress the signed runtime as
-   Hwigoat_Rust_CEF_Preview_v1.3.0_x64.zip. Run public-beta/sign_bundle.py
-   using the existing protected UPDATE_SIGNING_KEY and UPDATE_PUBLIC_KEY.
+2. Stage the exact verified CEF bundle without README.md, PIP-TEST.txt,
+   SHA256SUMS.txt or UNSIGNED.txt and compress it as
+   Hwigoat_Rust_CEF_Preview_v1.3.0_x64.zip. Sign its manifest with
+   public-beta/sign_bundle.py and the existing protected UPDATE_SIGNING_KEY
+   and UPDATE_PUBLIC_KEY; never stage a different key for real clients.
+3. Build the compatibility launcher with the per-user execution manifest.
    Prepare the generated bridge with public-beta/prepare.py after
-   auto-patch/prepare-ci.ps1 and build with the signed launcher embedded,
-   passing the same updatePublicKey, cefPublisherSubject and exact
-   expectedBetaArchiveSHA256 via Go linker variables. Sign the installer,
-   then generate its SHA-256 and use ci/sign_release.py for update.json/sig.
-   Do not publish unsigned candidates or invent a publisher credential.
-4. Test the actual signed installer with --automatic --bundle-dir <signed
-   package directory> in a disposable pinned 1.2.4 installation. This mode
-   still verifies the same signatures and embedded archive hash. Test
-   tampered/missing archive rejection, rollback and fresh/restart behavior.
+   auto-patch/prepare-ci.ps1. Build with the launcher embedded and pass the
+   existing updatePublicKey and exact expectedBetaArchiveSHA256 via Go linker
+   variables. Use ci/sign_release.py to sign the exact installer manifest.
+   Authenticode and Ed25519 are separate: the former is not required for this
+   transition; the latter must never be omitted. Windows security prompts may
+   still appear independently.
+4. Rehearse the exact Ed25519-signed installer on a disposable pinned 1.2.4
+   installation and verify release discovery, automatic install, relaunch,
+   rollback and rejection of missing or modified packages. The candidate CI
+   exercises the real bridge with a generated test key and a local package
+   directory; this does not replace verification with the deployed key and
+   the stock updater's release discovery. Never publish a test-key build.
 5. Upload to an immutable draft prerelease, verify every uploaded asset's
    size and SHA-256, target commit and tag. Only then publish the numeric
    v1.3.0 tag, as a prerelease. A release must not be published before the
-   signer and all checks are available.
+   deployed update key and all checks are available.
 
 Known limitations: only selected legacy session metadata is imported;
 WebView2 cookie/password/site storage is never copied. Multi-window and

@@ -70,19 +70,18 @@ func verifyBetaTree(bundle *zip.Reader,dest string) error{
 }
 
 type betaChecks struct{
-    publisher func(string)error
     shell func(string)error
     installed func(string)error
 }
-func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher string,checks betaChecks)error{
-    if checks.publisher==nil||checks.shell==nil||checks.installed==nil{return errors.New("All verification stages required")}
+func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher,launcherSHA256 string,checks betaChecks)error{
+    if checks.shell==nil||checks.installed==nil{return errors.New("All verification stages required")}
     prior:=recordedVersion(root)
     if prior!=""&&prior!="1.2.4"&&prior!="1.2.5"{return fmt.Errorf("Unsupported installed version: %s",prior)}
     base,e:=makeBetaDirs(local,"Programs","Hwigoat Rust");if e!=nil{return e}
     engines,e:=makeBetaDirs(local,"Programs","Hwigoat Rust","cef-engines");if e!=nil{return e}
     dest:=filepath.Join(engines,betaVersion)
     health:=func(exe string)error{
-        if e:=checks.publisher(filepath.Dir(exe));e!=nil{return e}
+        if e:=verifyBetaTree(bundle,filepath.Dir(exe));e!=nil{return e}
         return checks.shell(exe)
     }
     // Refuse to close a running user browser or replace a reopened process.
@@ -90,10 +89,10 @@ func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher string,ch
     if _,e=os.Lstat(dest);os.IsNotExist(e){
         if e=commitCefPreview(bundle,dest,health);e!=nil{return e}
     }else if e!=nil{return e}else{
-        if e=verifyBetaTree(bundle,dest);e!=nil{return e}
         if e=health(filepath.Join(dest,"HwigoatRustCef.exe"));e!=nil{return e}
     }
-    if e=checks.publisher(filepath.Dir(launcher));e!=nil{return e}
+    if e=normalBetaPath(launcher,false);e!=nil{return e}
+    if e=verifyHash(launcher,launcherSHA256);e!=nil{return e}
     if e=closeBrowser(root);e!=nil{return e}
     paths:=installTargets(base)
     // Never patch junctions/symlinks or non-regular existing executables.
@@ -110,7 +109,10 @@ func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher string,ch
     // failure patchTransaction restores changed binaries; ledger stays old.
     // Keep the staged engine on failed rollback so a launcher is never stranded.
     return patchTransaction(launcher,paths,func()error{
-        for _,p:=range paths{if e:=checks.installed(p);e!=nil{return e}}
+        for _,p:=range paths{
+            if e:=verifyHash(p,launcherSHA256);e!=nil{return e}
+            if e:=checks.installed(p);e!=nil{return e}
+        }
         return writeInstalledVersion(root,betaVersion)
     })
 }
@@ -145,7 +147,11 @@ func runBetaBridge()error{
         }
     }
     key,e:=trustedKey();if e!=nil{return e}
-    if strings.TrimSpace(cefPublisherSubject)==""||len(expectedBetaArchiveSHA256)!=64{return errors.New("Public Beta release signing is not configured")}
+    // The existing updater verifies the bridge itself with the installed
+    // Ed25519 key. This bridge independently authenticates the CEF archive.
+    // No requirement on Windows publisher signatures and no OS policy change.
+    pin,e:=hex.DecodeString(expectedBetaArchiveSHA256)
+    if e!=nil||len(pin)!=sha256.Size{return errors.New("Public Beta archive digest is not configured")}
     log,e:=os.OpenFile(filepath.Join(root,"public-beta-install.log"),os.O_CREATE|os.O_WRONLY|os.O_APPEND,0600);if e!=nil{return e};defer log.Close()
     out=log
     report:=func(s string){logf("%s",s);fmt.Println(s)}
@@ -160,7 +166,7 @@ func runBetaBridge()error{
     sig,e:=get("cef-preview.sig",1024);if e!=nil{return e}
     m,e:=verifyManifestType(data,sig,key,"1.2.5",true)
     if e!=nil{return e}
-    if m.Version!=betaVersion||m.SHA256!=expectedBetaArchiveSHA256{return errors.New("Public Beta archive does not match the exact signed installer")}
+    if m.Version!=betaVersion||m.SHA256!=hex.EncodeToString(pin){return errors.New("Public Beta archive does not match the exact signed installer")}
     zipPath:=filepath.Join(tmp,m.File)
     if localPackage!=""{
         in,e:=os.Open(filepath.Join(localPackage,m.File));if e!=nil{return e}
@@ -179,12 +185,12 @@ func runBetaBridge()error{
     launcher:=filepath.Join(launcherDir,"Hwigoat Rust.exe")
     if e=os.WriteFile(launcher,prebuiltBinary,0700);e!=nil{return e}
     checks:=betaChecks{
-        publisher:verifyCefPublisher,
         shell:func(exe string)error{if e:=smokeCEF(exe);e!=nil{return e};return checkIsolatedShell(exe)},
         installed:func(exe string)error{return exec.Command(exe,"--verify-launch").Run()},
     }
     report("Testing runtime, then replacing the existing launchers transactionally")
-    if e=installVerifiedBeta(local,root,archive,launcher,checks);e!=nil{logf("Public Beta install failed: %v",e);return e}
+    launcherDigest:=sha256.Sum256(prebuiltBinary)
+    if e=installVerifiedBeta(local,root,archive,launcher,hex.EncodeToString(launcherDigest[:]),checks);e!=nil{logf("Public Beta install failed: %v",e);return e}
     report("Hwigoat Rust 1.3.0 Public Beta installed; original WebView2 data retained")
     if !automatic{
         exe:=filepath.Join(installDir(filepath.Join(local,"Programs","Hwigoat Rust")),"Hwigoat Rust.exe")
