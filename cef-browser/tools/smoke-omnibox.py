@@ -54,56 +54,69 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
         hwnd = wid.get_window(app)
         wid.focus(hwnd, app)
         wait_shell(app,hwnd)
-        # Ask the trusted embedded UI for its actual button geometry and let
-        # CEF convert view/DIP coordinates into screen pixels. Never substitute
-        # a synthetic DOM click or a window-state API for a user's mouse click.
-        u=C.WinDLL("user32")
+        # Use real native Views bounds, real Win32 input and the native
+        # callback trace. No DOM click, synthetic command or maximize bypass.
+        u=C.WinDLL("user32",use_last_error=True)
         set_cursor=support.bind(u,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
-        mouse=support.bind(u,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
+        get_cursor=support.bind(u,"GetCursorPos",W.BOOL,C.POINTER(W.POINT))
         zoomed=support.bind(u,"IsZoomed",W.BOOL,W.HWND)
+        iconic=support.bind(u,"IsIconic",W.BOOL,W.HWND)
         from_point=support.bind(u,"WindowFromPoint",W.HWND,W.POINT)
         ancestor=support.bind(u,"GetAncestor",W.HWND,W.HWND,W.UINT)
+        send_input=support.bind(u,"SendInput",W.UINT,W.UINT,C.POINTER(support.Input),C.c_int)
         def trace_text():
             return chrome_log.read_text(encoding="utf-8",errors="replace") if chrome_log.exists() else ""
+        def owns_target(target):
+            if not target:return False
+            pid=W.DWORD()
+            wid.pid(target,C.byref(pid))
+            return pid.value==app.pid and (target==hwnd or ancestor(target,2)==hwnd or ancestor(target,3)==hwnd)
         def caption_position(mode):
             until=time.monotonic()+10
             while time.monotonic()<until and app.poll() is None:
-                rows=re.findall(r"caption: (maximize|unmaximize) x=(-?\d+) y=(-?\d+) hit=([01])",trace_text())
-                if rows and rows[-1][0]==mode:
-                    _,x,y,hit=rows[-1]
-                    if hit=="1":
-                        p=W.POINT(int(x),int(y))
-                        target=from_point(p)
-                        if target and ancestor(target,2)==hwnd:
-                            return p
+                rows=re.findall(r"caption-native: (minimize|maximize|restore|close) x=(-?\d+) y=(-?\d+)",trace_text())
+                relevant=[(k,int(x),int(y)) for k,x,y in rows if k==mode or (mode in ("maximize","restore") and k in ("maximize","restore"))]
+                if relevant and relevant[-1][0]==mode:
+                    _,x,y=relevant[-1]
+                    p=W.POINT(x,y)
+                    if owns_target(from_point(p)):return p
                 time.sleep(0.075)
-            raise RuntimeError("Rendered caption geometry missing, occluded or not clickable: "+mode)
-        def click_maximize(mode):
+            raise RuntimeError("Native caption geometry missing or not owned by browser: "+mode)
+        def mouse_event(flag):
+            ev=support.Input()
+            ev.kind=0
+            ev.payload.mouse.flags=flag
+            if send_input(1,C.byref(ev),C.sizeof(ev))!=1:
+                raise RuntimeError(f"SendInput rejected mouse event {flag}: Win32 {C.get_last_error()}")
+        def click_caption(mode):
             p=caption_position(mode)
-            if wid.foreground()!=hwnd:
-                raise RuntimeError("Browser lost foreground before caption click")
+            if not owns_target(wid.foreground()):
+                raise RuntimeError("Browser lost foreground before native caption click")
             if not set_cursor(p.x,p.y):
-                raise RuntimeError("Cannot target rendered maximize button")
-            print(f"Native caption click: {mode} x={p.x} y={p.y}",flush=True)
+                raise RuntimeError("Cannot move real cursor to native caption")
             time.sleep(0.12)
-            mouse(2,0,0,0,0)
-            time.sleep(0.09)
-            mouse(4,0,0,0,0)
-        def wait_zoom(expected):
+            actual=W.POINT()
+            if not get_cursor(C.byref(actual)) or (actual.x,actual.y)!=(p.x,p.y) or not owns_target(from_point(actual)):
+                raise RuntimeError("Cursor did not reach the actual native control")
+            print(f"Native caption click: {mode} x={p.x} y={p.y}",flush=True)
+            mouse_event(0x0002)
+            time.sleep(0.08)
+            mouse_event(0x0004)
+        def wait_native(mode,predicate):
             until=time.monotonic()+10
-            command="window: maximize requested" if expected else "window: restore requested"
+            command="caption-native: "+mode+" requested"
             while time.monotonic()<until and app.poll() is None:
-                if bool(zoomed(hwnd))==expected and command in trace_text():
-                    caption_position("unmaximize" if expected else "maximize")
-                    return
-                time.sleep(0.1)
-            raise RuntimeError(f"Integrated maximize/restore failed: expected={expected}, native={bool(zoomed(hwnd))}, command_received={command in trace_text()}")
-        time.sleep(0.5)
-        click_maximize("maximize");wait_zoom(True)
-        time.sleep(0.25)
-        click_maximize("unmaximize");wait_zoom(False)
-        time.sleep(0.25)
-        print("PASS: actual caption clicks maximize and restore; Win32 state and rendered control agree.",flush=True)
+                if predicate() and command in trace_text():return
+                time.sleep(0.075)
+            raise RuntimeError(f"Native caption {mode} failed: callback={command in trace_text()}, zoomed={bool(zoomed(hwnd))}, minimized={bool(iconic(hwnd))}")
+        click_caption("maximize");wait_native("maximize",lambda:bool(zoomed(hwnd)))
+        click_caption("restore");wait_native("restore",lambda:not zoomed(hwnd))
+        click_caption("minimize");wait_native("minimize",lambda:bool(iconic(hwnd)))
+        wid.focus(hwnd,app)
+        if iconic(hwnd) or zoomed(hwnd):
+            raise RuntimeError("Normal window placement was not restored after minimizing")
+        caption_position("maximize")
+        print("PASS: native caption callbacks and actual Windows maximize, restore and minimize states.",flush=True)
         rect=W.RECT()
         if wid.rect(hwnd,C.byref(rect)):
             ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(diagnostics/"startup.png")
@@ -123,9 +136,10 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
         time.sleep(0.6)
         if not fixture.loaded_once(trial, 1):
             raise RuntimeError("One native Enter issued more than one navigation")
-        if not wid.message(hwnd, 0x0010, 0, 0) or app.wait(timeout=12) != 0:
-            raise RuntimeError("The normal CEF browser did not close cleanly")
-        print("PASS: normal shell address committed once; ordinary page had no exposed chrome bridge.")
+        click_caption("close")
+        if app.wait(timeout=12) != 0 or "caption-native: close requested" not in trace_text():
+            raise RuntimeError("Native close button did not close the browser cleanly")
+        print("PASS: native close; address committed once; ordinary page had no exposed chrome bridge.")
     except Exception:
         if hwnd:
             rect=W.RECT()
