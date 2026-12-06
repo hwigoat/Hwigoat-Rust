@@ -15,7 +15,7 @@
           const res=await fetch('/command?message='+encodeURIComponent(raw),{
             method:'GET',cache:'no-store',credentials:'omit',mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer'
           });
-          if(res.status!==204)throw new Error('Rejected chrome command ('+res.status+')');
+          if(res.status!==200||await res.text()!=='OK')throw new Error('Rejected chrome command ('+res.status+')');
         }catch(error){
           // Do not retry non-idempotent commands. The original ready timer
           // retries initialization, and later input can be submitted again.

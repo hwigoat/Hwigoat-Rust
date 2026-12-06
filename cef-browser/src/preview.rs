@@ -165,6 +165,7 @@ impl State {
         }
         let window = self.window.borrow().clone();
         if let Some(window) = window {
+            if fullscreen { window.set_draggable_regions(Some(&[])); }
             if (window.is_fullscreen() != 0) != fullscreen {
                 // Let Views preserve the window's normal/maximized placement and monitor.
                 window.set_fullscreen(i32::from(fullscreen));
@@ -1275,6 +1276,12 @@ wrap_window_delegate! {
         fn can_minimize(&self,_window:Option<&mut Window>)->i32{1}
         fn on_window_bounds_changed(&self,_window:Option<&mut Window>,_bounds:Option<&Rect>){
             if self.state.fixture_origin.is_none(){
+                let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
+                let _=post_task(ThreadId::UI,Some(&mut task));
+            }
+        }
+        fn on_window_fullscreen_transition(&self,_window:Option<&mut Window>,completed:i32){
+            if completed!=0&&self.state.fixture_origin.is_none(){
                 let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
                 let _=post_task(ThreadId::UI,Some(&mut task));
             }

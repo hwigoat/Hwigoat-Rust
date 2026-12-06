@@ -3,6 +3,7 @@ import importlib
 import ctypes as C
 from ctypes import wintypes as W
 import os
+import re
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -42,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
     env["LOCALAPPDATA"] = str(profile)
     diagnostics=Path(os.environ.get("HWIGOAT_TEST_OUTPUT", "shell-diagnostics")).resolve()
     diagnostics.mkdir(parents=True,exist_ok=True)
-    env["HWIGOAT_CHROME_DIAGNOSTICS"]=str(diagnostics/"chrome.log")
+    chrome_log=diagnostics/"chrome.log"
+    chrome_log.unlink(missing_ok=True)
+    env["HWIGOAT_CHROME_DIAGNOSTICS"]=str(chrome_log)
     trial = "cef-0-1"
     url = fixture.address(trial, 1)
     app = sp.Popen([str(exe)], cwd=exe.parent, env=env)
@@ -51,33 +54,56 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
         hwnd = wid.get_window(app)
         wid.focus(hwnd, app)
         wait_shell(app,hwnd)
-        # Use actual native mouse input and Win32 state: no DOM-only mock.
+        # Ask the trusted embedded UI for its actual button geometry and let
+        # CEF convert view/DIP coordinates into screen pixels. Never substitute
+        # a synthetic DOM click or a window-state API for a user's mouse click.
         u=C.WinDLL("user32")
-        client_rect=support.bind(u,"GetClientRect",W.BOOL,W.HWND,C.POINTER(W.RECT))
-        client_to_screen=support.bind(u,"ClientToScreen",W.BOOL,W.HWND,C.POINTER(W.POINT))
         set_cursor=support.bind(u,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
         mouse=support.bind(u,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
         zoomed=support.bind(u,"IsZoomed",W.BOOL,W.HWND)
-        def click_maximize():
-            r=W.RECT()
-            if not client_rect(hwnd,C.byref(r)):
-                raise RuntimeError("Cannot read native client size")
-            p=W.POINT(r.right-69,20)
-            if not client_to_screen(hwnd,C.byref(p)) or not set_cursor(p.x,p.y):
-                raise RuntimeError("Cannot target the integrated maximize button")
-            mouse(2,0,0,0,0);mouse(4,0,0,0,0)
-        def wait_zoom(expected):
-            until=time.monotonic()+6
+        from_point=support.bind(u,"WindowFromPoint",W.HWND,W.POINT)
+        ancestor=support.bind(u,"GetAncestor",W.HWND,W.HWND,W.UINT)
+        def trace_text():
+            return chrome_log.read_text(encoding="utf-8",errors="replace") if chrome_log.exists() else ""
+        def caption_position(mode):
+            until=time.monotonic()+10
             while time.monotonic()<until and app.poll() is None:
-                if bool(zoomed(hwnd))==expected:return
+                rows=re.findall(r"caption: (maximize|unmaximize) x=(-?\d+) y=(-?\d+) hit=([01])",trace_text())
+                if rows and rows[-1][0]==mode:
+                    _,x,y,hit=rows[-1]
+                    if hit=="1":
+                        p=W.POINT(int(x),int(y))
+                        target=from_point(p)
+                        if target and ancestor(target,2)==hwnd:
+                            return p
+                time.sleep(0.075)
+            raise RuntimeError("Rendered caption geometry missing, occluded or not clickable: "+mode)
+        def click_maximize(mode):
+            p=caption_position(mode)
+            if wid.foreground()!=hwnd:
+                raise RuntimeError("Browser lost foreground before caption click")
+            if not set_cursor(p.x,p.y):
+                raise RuntimeError("Cannot target rendered maximize button")
+            print(f"Native caption click: {mode} x={p.x} y={p.y}",flush=True)
+            time.sleep(0.12)
+            mouse(2,0,0,0,0)
+            time.sleep(0.09)
+            mouse(4,0,0,0,0)
+        def wait_zoom(expected):
+            until=time.monotonic()+10
+            command="window: maximize requested" if expected else "window: restore requested"
+            while time.monotonic()<until and app.poll() is None:
+                if bool(zoomed(hwnd))==expected and command in trace_text():
+                    caption_position("unmaximize" if expected else "maximize")
+                    return
                 time.sleep(0.1)
-            raise RuntimeError("Integrated maximize/restore control failed")
+            raise RuntimeError(f"Integrated maximize/restore failed: expected={expected}, native={bool(zoomed(hwnd))}, command_received={command in trace_text()}")
         time.sleep(0.5)
-        click_maximize();wait_zoom(True)
-        time.sleep(0.5)
-        click_maximize();wait_zoom(False)
-        time.sleep(0.5)
-        print("PASS: integrated frame maximizes and restores via native input.",flush=True)
+        click_maximize("maximize");wait_zoom(True)
+        time.sleep(0.25)
+        click_maximize("unmaximize");wait_zoom(False)
+        time.sleep(0.25)
+        print("PASS: actual caption clicks maximize and restore; Win32 state and rendered control agree.",flush=True)
         rect=W.RECT()
         if wid.rect(hwnd,C.byref(rect)):
             ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(diagnostics/"startup.png")
