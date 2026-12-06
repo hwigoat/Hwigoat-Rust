@@ -29,9 +29,10 @@ fn build_html(source:&str)->String {
         assert_eq!(original.matches("</script></body></html>").count(),1);
         original
             .replace("default-src 'none'; script-src","default-src 'none'; connect-src 'self'; script-src")
+            .replacen("</style>",&format!("\n{}\n</style>",include_str!("chrome_public_beta.css")),1)
             .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
             .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
-            .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Beta 3 개발판")
+            .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Public Beta")
 }
 pub(super) fn trusted(frame:&Frame)->bool {
     frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
@@ -83,5 +84,6 @@ mod tests{
         let h=html();assert!(h.contains("connect-src 'self'"));assert!(h.contains("window.ipc=Object.freeze"));
         assert!(h.contains("default-src 'none'"));assert!(h.contains("frame-src 'none'"));
         assert!(h.contains("ui_rendered"));assert!(!h.contains("window.hwigoatChromeSend"));
+        assert!(h.contains("--frame:#0b0b0d"));assert!(h.contains("-webkit-app-region:drag"));
     }
 }

@@ -33,7 +33,7 @@ use std::{
 };
 
 const MAX_TABS: usize = 20;
-const TITLE: &str = "Hwigoat Rust 1.3.0 Beta 3 | CEF 개발판";
+const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -1251,6 +1251,12 @@ wrap_client! {
     }
 }
 
+wrap_task! {
+    struct ChromeWindowSync { state:std::rc::Weak<State> }
+    impl Task {
+        fn execute(&self){if let Some(state)=self.state.upgrade(){state.sync_chrome();}}
+    }
+}
 wrap_window_delegate! {
     struct LabWindow { state: Shared<State> }
     impl ViewDelegate {
@@ -1261,6 +1267,18 @@ wrap_window_delegate! {
     impl PanelDelegate {}
     impl WindowDelegate {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
+        // Normal browser: one integrated tab/title bar. Isolated fixtures
+        // keep their existing native frame and benchmark controls.
+        fn is_frameless(&self,_window:Option<&mut Window>)->i32{i32::from(self.state.fixture_origin.is_none())}
+        fn can_resize(&self,_window:Option<&mut Window>)->i32{1}
+        fn can_maximize(&self,_window:Option<&mut Window>)->i32{1}
+        fn can_minimize(&self,_window:Option<&mut Window>)->i32{1}
+        fn on_window_bounds_changed(&self,_window:Option<&mut Window>,_bounds:Option<&Rect>){
+            if self.state.fixture_origin.is_none(){
+                let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
+                let _=post_task(ThreadId::UI,Some(&mut task));
+            }
+        }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
             if self.state.fixture_origin.is_none(){self.state.install_chrome(window);return;}

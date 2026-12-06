@@ -1,7 +1,7 @@
-//! This profile is not compatible with, and never imports, WebView2.
+//! CEF keeps an independent site profile; only validated legacy session metadata is imported.
 use hwigoat_browser_core::{
     navigation::{allowed, auth_url, sensitive_url},
-    profile::{Entry, Saved, WindowSession, load_session, start_writer},
+    profile::{Entry, Saved, WindowSession, load_session, read_session_bytes, start_writer, write_session},
 };
 use std::{
     fs,
@@ -66,9 +66,71 @@ fn safe_directory(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+// Copy only known non-credential metadata. Never open WebView2 cookie, login,
+// local-storage or cache databases and never modify the original session.
+fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Error>>{
+    match fs::symlink_metadata(pref){
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.into()),
+    }
+    let legacy=data.join("HwigoatRust");
+    let meta=match fs::symlink_metadata(&legacy){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+        Err(e)=>return Err(e.into()),
+    };
+    if is_link(&meta)||!meta.is_dir(){return Err("Unsafe legacy profile directory".into());}
+    let source=legacy.join("session.json");
+    let meta=match fs::symlink_metadata(&source){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+        Err(e)=>return Err(e.into()),
+    };
+    if is_link(&meta)||!meta.is_file(){return Err("Unsafe legacy session file".into());}
+    let old:Saved=serde_json::from_slice(&read_session_bytes(&source)?)?;
+    let entries=|items:&[Entry],limit:usize|->Vec<Entry>{
+        items.iter().filter(|e|durable_site(&e.url)).take(limit).map(|e|Entry{url:e.url.clone(),title:display_title(&e.title)}).collect()
+    };
+    let mut imported=Saved{
+        bookmarks:entries(&old.bookmarks,MAX_BOOKMARKS),
+        history:entries(&old.history,MAX_HISTORY),
+        shortcuts:entries(&old.shortcuts,50),
+        light:old.light,
+        auto_update:false,
+        native_frame:false,
+        ..Default::default()
+    };
+    // Open at most the supported number of tabs from the first legacy window.
+    // The full original session remains available for recovery.
+    let (tabs,selected)=old.windows.first().map(|w|(&w.tabs,w.active)).unwrap_or((&old.tabs,old.active));
+    let mut window=WindowSession{tabs:vec![],active:0};
+    for (index,entry) in tabs.iter().enumerate(){
+        if !durable_site(&entry.url){continue;}
+        if index<=selected{window.active=window.tabs.len();}
+        window.tabs.push(Entry{url:entry.url.clone(),title:display_title(&entry.title)});
+        if window.tabs.len()>=20{break;}
+    }
+    if !window.tabs.is_empty(){
+        imported.windows.push(window);
+        imported.extras.insert("cef_restore_tabs".into(),true.into());
+    }
+    // Publish the fully written snapshot without replacing a profile another
+    // process may have created. The original is untouched even on failure.
+    let temp=pref.with_extension(format!("import-{}-{}.json",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    write_session(&temp,&imported)?;
+    let result=fs::hard_link(&temp,pref);
+    let _=fs::remove_file(&temp);
+    match result{
+        Ok(())=>Ok(()),
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>Ok(()),
+        Err(e)=>Err(e.into()),
+    }
+}
+
 impl Profile {
     pub(super) fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        // No command-line profile path. The stable browser location isn't consulted.
+        // No command-line profile path. Legacy metadata is read only on the first CEF start.
         let data = if cfg!(windows) {
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         } else {
@@ -92,6 +154,7 @@ impl Profile {
         {
             return Err("Invalid CEF profile preferences path".into());
         }
+        import_legacy_once(data,&pref)?;
         let mut saved = load_session(&pref)?;
         saved.auto_update=false; // isolated unsigned development build
         saved.history.retain(|entry| durable_site(&entry.url));
@@ -228,6 +291,33 @@ mod tests {
             assert!(!durable_site(denied), "{denied}");
         }
         assert!(durable_site("https://example.org/article"));
+    }
+    #[test]
+    fn imports_legacy_metadata_once_without_writing_original(){
+        let dir=std::env::temp_dir().join(format!("hwigoat-import-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(dir.join("HwigoatRust")).unwrap();
+        let source=dir.join("HwigoatRust/session.json");
+        let legacy=br#"{"tabs":[{"url":"https://example.org/a","title":"A"},{"url":"https://accounts.google.com/login","title":"Login"}],"active":1,"bookmarks":[{"url":"https://example.org/b","title":"B"}],"history":[{"url":"https://example.org/c","title":"C"}],"shortcuts":[{"url":"https://example.org/d","title":"D"}],"light":true,"auto_update":true,"unknown_secret":"not imported"}"#;
+        fs::write(&source,legacy).unwrap();
+        {
+            let mut p=Profile::open_in(&dir).unwrap();
+            assert!(p.saved.light);
+            assert!(!p.saved.auto_update);
+            assert_eq!(p.saved.bookmarks.len(),1);
+            assert_eq!(p.saved.history.len(),1);
+            assert_eq!(p.saved.shortcuts.len(),1);
+            assert_eq!(p.restore().unwrap().tabs.len(),1);
+            assert_eq!(p.restore().unwrap().active,0);
+            assert!(!p.saved.extras.contains_key("unknown_secret"));
+            p.saved.light=false;
+            p.save();
+        }
+        assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
+        let p=Profile::open_in(&dir).unwrap();
+        assert!(!p.saved.light);
+        drop(p);
+        assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn saves_isolated_bookmarks_settings_and_tabs_but_not_sensitive_visits() {

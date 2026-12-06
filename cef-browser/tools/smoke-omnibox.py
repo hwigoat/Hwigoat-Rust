@@ -51,6 +51,33 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
         hwnd = wid.get_window(app)
         wid.focus(hwnd, app)
         wait_shell(app,hwnd)
+        # Use actual native mouse input and Win32 state: no DOM-only mock.
+        u=C.WinDLL("user32")
+        client_rect=support.bind(u,"GetClientRect",W.BOOL,W.HWND,C.POINTER(W.RECT))
+        client_to_screen=support.bind(u,"ClientToScreen",W.BOOL,W.HWND,C.POINTER(W.POINT))
+        set_cursor=support.bind(u,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
+        mouse=support.bind(u,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
+        zoomed=support.bind(u,"IsZoomed",W.BOOL,W.HWND)
+        def click_maximize():
+            r=W.RECT()
+            if not client_rect(hwnd,C.byref(r)):
+                raise RuntimeError("Cannot read native client size")
+            p=W.POINT(r.right-69,20)
+            if not client_to_screen(hwnd,C.byref(p)) or not set_cursor(p.x,p.y):
+                raise RuntimeError("Cannot target the integrated maximize button")
+            mouse(2,0,0,0,0);mouse(4,0,0,0,0)
+        def wait_zoom(expected):
+            until=time.monotonic()+6
+            while time.monotonic()<until and app.poll() is None:
+                if bool(zoomed(hwnd))==expected:return
+                time.sleep(0.1)
+            raise RuntimeError("Integrated maximize/restore control failed")
+        time.sleep(0.5)
+        click_maximize();wait_zoom(True)
+        time.sleep(0.5)
+        click_maximize();wait_zoom(False)
+        time.sleep(0.5)
+        print("PASS: integrated frame maximizes and restores via native input.",flush=True)
         rect=W.RECT()
         if wid.rect(hwnd,C.byref(rect)):
             ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(diagnostics/"startup.png")

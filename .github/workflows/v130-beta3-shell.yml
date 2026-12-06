@@ -1,4 +1,4 @@
-name: Hwigoat Rust 1.3.0 Beta 3 shell (isolated verification only)
+name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
     branches: [develop/1.3.0-beta3-shell]
@@ -94,7 +94,7 @@ jobs:
           ref: c1d3595caff613612ddbbacf43768498609fb0e0
           path: native-test-support
           persist-credentials: false
-      - name: Windows native omnibox commit on an isolated normal profile
+      - name: Windows integrated frame and native omnibox on an isolated profile
         env:
           HWIGOAT_TEST_OUTPUT: shell-diagnostics
         run: |
@@ -125,7 +125,7 @@ jobs:
       - name: Label the unsigned development artifact
         run: |
           Remove-Item -LiteralPath beta2-preview/HwigoatRustCefUpdatePreview.exe -Force
-          Copy-Item release-notes/1.3.0-beta3-shell-ko.md beta2-preview/README.md
+          Copy-Item release-notes/1.3.0-public-beta-ko.md beta2-preview/README.md
           'UNSIGNED DEVELOPMENT BUILD; no installed version is changed.' | Set-Content -Encoding ascii beta2-preview/UNSIGNED.txt
           Get-ChildItem beta2-preview -Recurse -File | ForEach-Object {
              $rel = [IO.Path]::GetRelativePath((Resolve-Path beta2-preview).Path,$_.FullName)

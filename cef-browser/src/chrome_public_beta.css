@@ -1,0 +1,17 @@
+/* CEF-only chrome: keep the WebView2 source and its theme unchanged. */
+body:not(.light){
+  --frame:#0b0b0d;--toolbar:#171719;--field:#0e0e10;
+  --panel:#151517;--line:#29292d;--hover:#29292d;
+  --text:#f0f0f2;--muted:#aaaab3;--accent:#9bbcff;
+}
+body.cef-integrated .strip{border-top:0;padding-top:4px}
+body.cef-integrated #dragArea{-webkit-app-region:drag}
+body.cef-integrated #windowControls,
+body.cef-integrated #windowControls button,
+body.cef-integrated #tabs,
+body.cef-integrated .strip button{-webkit-app-region:no-drag}
+body.cef-integrated #windowControls button{width:46px}
+body.cef-integrated #windowControls button:focus-visible{outline-offset:-3px}
+body.cef-integrated.cef-fullscreen #dragArea{-webkit-app-region:no-drag}
+body.cef-integrated #cefPreviewHome input{border:1px solid var(--line);border-radius:24px;padding:12px 16px;color:var(--text);background:var(--field);min-width:0}
+body.cef-integrated #cefPreviewHome button{padding:0 18px;border-radius:20px;background:var(--toolbar)}

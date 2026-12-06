@@ -28,7 +28,7 @@
     if(typeof raw!=='string'||raw.length>32768)return;
     const m=JSON.parse(raw);
     if(ignored.has(m.action))return;
-    if(m.action==='ready'&&queue.some(x=>JSON.parse(x).action==='ready'))return;
+    if((m.action==='ready'||m.action==='ui_rendered')&&queue.some(x=>JSON.parse(x).action===m.action))return;
     if(queue.length>=128){console.error('Hwigoat chrome command queue full');return;}
     queue.push(raw);void flush();
   }});

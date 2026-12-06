@@ -28,13 +28,17 @@ impl Chrome {
         let mut delegate=ChromePanel::new(height.clone());
         let panel=panel_create(Some(&mut delegate))?;
         panel.set_to_fill_layout();
+        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
+        let color=if light{0xFFDEE5F0}else{0xFF0B0B0D};
+        panel.set_background_color(color);
+        window.set_background_color(color);
         // A distinct in-memory request context, not a site or private-tab context.
         let mut context=request_context_create_context(Some(&RequestContextSettings::default()),None)?;
         ACTIVE_SHELL.with(|slot|slot.replace(Shared::downgrade(state)));
         chrome_bridge::trace("install: dedicated context created");
         let mut client=ChromeClient::new(Shared::downgrade(state));
         let mut view_delegate=ContentDelegate::new();
-        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::DOCUMENT)),Some(&BrowserSettings::default()),None,Some(&mut context),Some(&mut view_delegate))?;
+        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::DOCUMENT)),Some(&BrowserSettings{background_color:color,..Default::default()}),None,Some(&mut context),Some(&mut view_delegate))?;
         panel.add_child_view(Some(&mut View::from(&view)));
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
@@ -146,13 +150,16 @@ impl Chrome {
         let count=if private{0}else{downloads.entries.values().filter(|d|d.active).count()};
         let h=88+if shortcuts.is_empty(){0}else{30}+if self.recent.get(){340}else{self.drawer.get()};
         let snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
-            "native_frame":true,"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
+            "native_frame":false,"maximized":state.window.borrow().as_ref().is_some_and(|w|w.is_maximized()!=0),"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":self.recent.get(),"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(profile);drop(views);drop(captions);drop(tabs);
         if let (Some(window),Some(content))=(state.window.borrow().clone(),state.content.borrow().clone()){
+            let color=if snap["light"].as_bool()==Some(true){0xFFDEE5F0}else{0xFF0B0B0D};
+            if self.panel.background_color()!=color{self.panel.set_background_color(color);}
+            if window.background_color()!=color{window.set_background_color(color);}
             let chrome_full=(blank||panel)&&!full;
             let change=self.height.get()!=h||(content.is_visible()!=0)==chrome_full||(self.panel.is_visible()!=0)==full;
             self.height.set(h);
@@ -189,11 +196,12 @@ impl Chrome {
         let active=state.active_tab().unwrap_or(0);
         let target=if id==0{active}else{id};
         match action{
-            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();self.js("window.__hwigoatReadyAck=true;");},
+            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
             "ui_rendered" if self.ready.get()=>{
+                self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
                     chrome_bridge::trace("command: ui_rendered");
-                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Beta 3 | CEF UI ready")));}
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Public Beta | CEF UI ready")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
@@ -371,6 +379,31 @@ wrap_display_handler! {
         }
     }
 }
+// Native CEF drag regions are only accepted from the dedicated chrome view.
+// Site content never receives this handler and cannot move the outer window.
+wrap_drag_handler! {
+    struct ChromeDrag { state:Weak<State> }
+    impl DragHandler {
+        fn on_draggable_regions_changed(&self,b:Option<&mut Browser>,f:Option<&mut Frame>,regions:Option<&[DraggableRegion]>){
+            let (Some(s),Some(b),Some(f))=(self.state.upgrade(),b,f) else{return;};
+            if !chrome_bridge::trusted(f){return;}
+            let chrome=s.chrome.borrow().clone();
+            if !chrome.is_some_and(|c|c.owns_id(b.identifier())){return;}
+            let Some(window)=s.window.borrow().clone() else{return;};
+            if s.manual_fullscreen.get()||s.page_fullscreen.get().is_some(){
+                window.set_draggable_regions(Some(&[]));
+                return;
+            }
+            let width=window.size().width;
+            let safe:Vec<_>=regions.unwrap_or_default().iter().filter(|r|{
+                let q=&r.bounds;
+                r.draggable!=0&&q.x>=0&&q.y>=0&&q.width>0&&q.height>0&&q.y.saturating_add(q.height)<=40&&q.x.saturating_add(q.width)<=width.saturating_sub(128)
+            }).cloned().collect();
+            window.set_draggable_regions(Some(&safe));
+            if !safe.is_empty(){chrome_bridge::trace("window: native drag region ready");}
+        }
+    }
+}
 wrap_life_span_handler! {
     struct ChromeNoPopups {}
     impl LifeSpanHandler {
@@ -406,5 +439,6 @@ wrap_client! {
         fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(ChromeNoPopups::new())}
         fn load_handler(&self)->Option<LoadHandler>{Some(ChromeLoads::new())}
         fn display_handler(&self)->Option<DisplayHandler>{Some(ChromeConsole::new())}
+        fn drag_handler(&self)->Option<DragHandler>{Some(ChromeDrag::new(self.state.clone()))}
     }
 }
