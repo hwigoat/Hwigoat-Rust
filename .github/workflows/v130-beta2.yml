@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.3.0 Beta 2 unified development build
 on:
   push:
-    branches: [develop/1.3.0-beta2]
+    branches: [develop/1.3.0-beta2, verify/1.3.0-beta2-fullscreen]
   workflow_dispatch:
 permissions:
   contents: read
@@ -98,6 +98,9 @@ jobs:
         run: |
           python cef-browser/tools/smoke-omnibox.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'Native omnibox check failed' }
+      - name: Windows fullscreen fixture and native window restoration
+        run: |
+          & ./cef-browser/tools/smoke-windows.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path -VerifyFullscreen
       - name: Windows native PiP window diagnostic
         id: native-pip
         continue-on-error: true

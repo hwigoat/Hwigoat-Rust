@@ -21,6 +21,7 @@ if (ctx && getComputedStyle(grid).display==="grid") {
   requestAnimationFrame(()=>requestAnimationFrame(()=>{document.title="HWIGOAT_FIXTURE_READY";}));
 }
 __VIDEO_SMOKE__
+__FULLSCREEN_SMOKE__
 </script>""".replace(
     b"__FIXTURE_PROBE__", Path(__file__).with_name("fixture-probe.js").read_bytes()
 )
@@ -41,8 +42,34 @@ if ("requestVideoFrameCallback" in proofVideo) {
 """
 
 
+FULLSCREEN_SMOKE = b"""
+const fullscreenVideo = document.querySelector("video");
+const fullButton = document.createElement("button");
+fullButton.textContent = "Enter video fullscreen (V)";
+fullscreenVideo.before(fullButton);
+const enterVideo = () => fullscreenVideo.requestFullscreen().catch(() => {
+  document.title = "HWIGOAT_FIXTURE_FS_ERROR";
+});
+fullButton.addEventListener("click", enterVideo);
+window.addEventListener("keydown", (event) => {
+  if (event.repeat) return;
+  if (event.code === "KeyV" && !document.fullscreenElement) {
+    event.preventDefault();
+    enterVideo();
+  } else if (event.code === "KeyX" && document.fullscreenElement) {
+    event.preventDefault();
+    document.exitFullscreen();
+  }
+}, {capture: true});
+document.addEventListener("fullscreenchange", () => {
+  document.title = document.fullscreenElement === fullscreenVideo
+    ? "HWIGOAT_FIXTURE_FS_VIDEO" : "HWIGOAT_FIXTURE_FS_OFF";
+});
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
-    page = PAGE.replace(b"__VIDEO_SMOKE__", b"")
+    page = PAGE.replace(b"__VIDEO_SMOKE__", b"").replace(b"__FULLSCREEN_SMOKE__", b"")
 
     def do_HEAD(self):
         self.serve(False)
@@ -109,8 +136,10 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("port", nargs="?", default=18751, type=int)
     parser.add_argument("--render-smoke", action="store_true")
+    parser.add_argument("--fullscreen-smoke", action="store_true")
     args = parser.parse_args()
-    Handler.page = PAGE.replace(b"__VIDEO_SMOKE__", VIDEO_SMOKE if args.render_smoke else b"")
+    Handler.page = (PAGE.replace(b"__VIDEO_SMOKE__", VIDEO_SMOKE if args.render_smoke else b"")
+                    .replace(b"__FULLSCREEN_SMOKE__", FULLSCREEN_SMOKE if args.fullscreen_smoke else b""))
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         print(f"http://127.0.0.1:{server.server_port}/fixture", flush=True)
         server.serve_forever()

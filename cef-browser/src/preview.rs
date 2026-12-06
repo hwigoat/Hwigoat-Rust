@@ -42,6 +42,8 @@ enum Action {
     Reload,
     Navigate,
     FocusAddress,
+    BrowserFullscreen,
+    ExitPageFullscreen,
     NextTab,
     AddPrivate,
     Home,
@@ -78,6 +80,11 @@ pub(super) struct State {
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
     address: RefCell<Option<Textfield>>,
+    fullscreen_chrome: RefCell<Vec<Panel>>,
+    fullscreen_notice: RefCell<Option<Panel>>,
+    manual_fullscreen: Cell<bool>,
+    page_fullscreen: Cell<Option<TabId>>,
+    fixture_fullscreen_dom: Cell<Option<(TabId, &'static str)>>,
     omnibox: omnibox_view::OmniboxView,
     window: RefCell<Option<Window>>,
     pip_controllers: RefCell<BTreeMap<TabId, pip::Controller>>,
@@ -136,6 +143,93 @@ impl State {
     fn active_browser(&self) -> Option<Browser> {
         let id = self.tabs.borrow().active()?;
         self.views.borrow().get(&id)?.browser()
+    }
+
+    fn sync_fullscreen(&self) {
+        let page = self.page_fullscreen.get().is_some();
+        let fullscreen = self.manual_fullscreen.get() || page;
+        self.omnibox.dismiss();
+        let chrome = self.fullscreen_chrome.borrow().clone();
+        for row in chrome {
+            row.set_visible(i32::from(!fullscreen));
+        }
+        let notice = self.fullscreen_notice.borrow().clone();
+        if let Some(notice) = notice {
+            notice.set_visible(i32::from(page));
+        }
+        let window = self.window.borrow().clone();
+        if let Some(window) = window {
+            if (window.is_fullscreen() != 0) != fullscreen {
+                // Let Views preserve the window's normal/maximized placement and monitor.
+                window.set_fullscreen(i32::from(fullscreen));
+            }
+            window.layout();
+        }
+        self.report_fixture_fullscreen();
+    }
+
+    fn report_fixture_fullscreen(&self) {
+        if let Some((id, event)) = self.fixture_fullscreen_dom.get()
+            && self.active_tab() == Some(id)
+        {
+            let visible = self
+                .fullscreen_chrome
+                .borrow()
+                .iter()
+                .filter(|row| row.is_visible() != 0)
+                .count();
+            let exit_visible = self
+                .fullscreen_notice
+                .borrow()
+                .as_ref()
+                .is_some_and(|row| row.is_visible() != 0);
+            if let Some(window) = self.window.borrow().clone() {
+                window.set_title(Some(&CefString::from(
+                    format!(
+                        "{TITLE} | {event}:chrome={visible}:exit={}",
+                        u8::from(exit_visible)
+                    )
+                    .as_str(),
+                )));
+            }
+        }
+    }
+
+    fn exit_page_fullscreen(&self) {
+        let Some(id) = self.page_fullscreen.take() else {
+            return;
+        };
+        let host = self
+            .views
+            .borrow()
+            .get(&id)
+            .and_then(|v| v.browser())
+            .and_then(|b| b.host());
+        if let Some(host) = host {
+            host.exit_fullscreen(i32::from(!self.manual_fullscreen.get()));
+        }
+        self.sync_fullscreen();
+    }
+
+    fn page_fullscreen_changed(&self, id: TabId, browser: Option<&mut Browser>, entering: bool) {
+        if !entering {
+            if self.page_fullscreen.get() == Some(id) {
+                self.page_fullscreen.set(None);
+                self.sync_fullscreen();
+            }
+            return;
+        }
+        if self.active_tab() != Some(id)
+            || self.panel.section.get().is_some()
+            || self.window.borrow().is_none()
+        {
+            if let Some(host) = browser.and_then(|b| b.host()) {
+                host.exit_fullscreen(0);
+            }
+            return;
+        }
+        self.page_fullscreen.set(Some(id));
+        self.sync_fullscreen();
     }
 
     fn url_input(&self) -> Option<Textfield> {
@@ -327,6 +421,9 @@ impl State {
 
     fn page_panel(self: &Shared<Self>, section: Option<Section>) {
         self.omnibox.dismiss();
+        if section.is_some() {
+            self.exit_page_fullscreen();
+        }
         self.panel.section.set(section);
         self.panel.arm_clear(false);
         if let Some(content) = self.content.borrow().as_ref() {
@@ -474,6 +571,9 @@ impl State {
             self.page_panel(None);
         }
         let already_active = self.active_tab() == Some(id);
+        if !already_active {
+            self.exit_page_fullscreen();
+        }
         let Some(need_view) = self
             .tabs
             .borrow_mut()
@@ -577,6 +677,7 @@ impl State {
         let Some(id) = self.tabs.borrow().active() else {
             return;
         };
+        self.exit_page_fullscreen();
         let next = self.tabs.borrow().adjacent_to(id);
         self.tabs.borrow_mut().close(id);
         self.captions.borrow_mut().remove(&id);
@@ -681,12 +782,25 @@ impl State {
         self.address.borrow_mut().take();
         self.content.borrow_mut().take();
         self.strip.borrow_mut().take();
+        self.fullscreen_chrome.borrow_mut().clear();
+        self.fullscreen_notice.borrow_mut().take();
         self.views.borrow_mut().clear();
     }
 
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::BrowserFullscreen => {
+                self.manual_fullscreen.set(!self.manual_fullscreen.get());
+                self.sync_fullscreen();
+                if let Some(view) = self
+                    .active_tab()
+                    .and_then(|id| self.views.borrow().get(&id).cloned())
+                {
+                    view.request_focus();
+                }
+            }
+            Action::ExitPageFullscreen => self.exit_page_fullscreen(),
             Action::AddPrivate => {
                 if self.fixture_origin.is_none() {
                     self.create_tab(content_address(BLANK_TAB).expect("static blank URL"), true);
@@ -805,6 +919,10 @@ impl State {
             Action::Pip => self.toggle_pip(),
             Action::TrimFixtures => self.trim_fixtures(),
             Action::FocusAddress => {
+                self.exit_page_fullscreen();
+                if self.manual_fullscreen.replace(false) {
+                    self.sync_fullscreen();
+                }
                 if let Some(input) = self.url_input() {
                     self.omnibox.dismiss();
                     input.request_focus();
@@ -1010,6 +1128,9 @@ wrap_display_handler! {
                 self.state.tabs.borrow_mut().set_hold(self.id, pip::PENDING_HOLD, false);
             }
         }
+        fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: i32) {
+            self.state.page_fullscreen_changed(self.id, browser, fullscreen != 0);
+        }
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let Some(title) = title {
                 let text: String = title.to_string().chars().filter(|c| !c.is_control())
@@ -1024,6 +1145,16 @@ wrap_display_handler! {
             let Some(frame) = browser.and_then(|b| b.main_frame()) else { return; };
             let address = CefString::from(&frame.url()).to_string();
             if !self.state.is_fixture(&address) { return; }
+            let event = match text.as_str() {
+                "HWIGOAT_FIXTURE_FS_VIDEO" => Some("HWIGOAT_FIXTURE_FS_VIDEO"),
+                "HWIGOAT_FIXTURE_FS_OFF" => Some("HWIGOAT_FIXTURE_FS_OFF"),
+                "HWIGOAT_FIXTURE_FS_ERROR" => Some("HWIGOAT_FIXTURE_FS_ERROR"),
+                _ => None,
+            };
+            if let Some(event) = event && self.state.active_tab() == Some(self.id) {
+                self.state.fixture_fullscreen_dom.set(Some((self.id, event)));
+                self.state.report_fixture_fullscreen();
+            }
             if text == "HWIGOAT_FIXTURE_VIDEO_READY" && self.state.active_tab() == Some(self.id) {
                 self.state.report_smoke_rendered(self.id);
             }
@@ -1102,9 +1233,17 @@ wrap_window_delegate! {
             address_layout.set_flex_for_view(Some(&mut address_view),1);
             append_button(&self.state, &address_bar, "이동", Action::Navigate);
             window.add_child_view(Some(&mut View::from(&strip)));
-            self.state.strip.replace(Some(strip));
+            self.state.strip.replace(Some(strip.clone()));
+            self.state.fullscreen_chrome.replace(vec![strip, toolbar.clone(), address_bar.clone()]);
             window.add_child_view(Some(&mut View::from(&toolbar)));
             window.add_child_view(Some(&mut View::from(&address_bar)));
+            // Keep a trusted exit control outside the renderer in page-owned fullscreen.
+            let Some(notice) = panel_create(None) else { return };
+            notice.set_to_box_layout(Some(&row));
+            append_button(&self.state, &notice, "페이지 전체 화면 종료 (Esc)", Action::ExitPageFullscreen);
+            notice.set_visible(0);
+            window.add_child_view(Some(&mut View::from(&notice)));
+            self.state.fullscreen_notice.replace(Some(notice));
             let mut content_view = View::from(&content);
             window.add_child_view(Some(&mut content_view));
             layout.set_flex_for_view(Some(&mut content_view),1);
@@ -1128,6 +1267,8 @@ wrap_window_delegate! {
             window.set_accelerator(107, b'H' as i32, 0, 1, 0, 1);
             window.set_accelerator(108, b'D' as i32, 0, 1, 0, 1);
             window.set_accelerator(109, b'N' as i32, 1, 1, 0, 1);
+            window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
+            window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();
@@ -1146,6 +1287,8 @@ wrap_window_delegate! {
                 107 => Action::Panel(Section::History),
                 108 => Action::BookmarkActive,
                 109 => Action::AddPrivate,
+                110 => Action::BrowserFullscreen,
+                111 if self.state.page_fullscreen.get().is_some() => Action::ExitPageFullscreen,
                 _ => return 0,
             };
             self.state.act(action);
@@ -1320,6 +1463,11 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         content: RefCell::default(),
         strip: RefCell::default(),
         address: RefCell::default(),
+        fullscreen_chrome: RefCell::default(),
+        fullscreen_notice: RefCell::default(),
+        manual_fullscreen: Cell::new(false),
+        page_fullscreen: Cell::new(None),
+        fixture_fullscreen_dom: Cell::new(None),
         omnibox: omnibox_view::OmniboxView::default(),
         window: RefCell::default(),
         pip_controllers: RefCell::default(),
