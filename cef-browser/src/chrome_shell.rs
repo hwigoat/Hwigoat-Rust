@@ -301,14 +301,50 @@ wrap_request_handler! {
 wrap_resource_request_handler! {
     struct ChromeResources { browser_id:i32,document:bool,raw:Option<String> }
     impl ResourceRequestHandler {
+        // cef-rs defaults this callback to RV_CANCEL, unlike the CEF C++
+        // default. Explicitly continue ONLY requests admitted by ChromeRequests.
+        // The default network loader remains disabled in all cases.
+        fn on_before_resource_load(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>,_callback:Option<&mut Callback>)->ReturnValue{
+            if self.document||self.raw.is_some(){
+                if self.document{chrome_bridge::trace("resource: admitted document");}
+                ReturnValue::CONTINUE
+            }else{
+                chrome_bridge::trace("resource: canceled untrusted request");
+                ReturnValue::CANCEL
+            }
+        }
         fn resource_handler(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>)->Option<ResourceHandler>{
-            if self.document{return chrome_bridge::document_response();}
+            if self.document{
+                let handler=chrome_bridge::document_response();
+                chrome_bridge::trace(if handler.is_some(){"resource: document response created"}else{"resource: document response creation failed"});
+                return handler;
+            }
             if let Some(raw)=self.raw.as_ref(){
                 let mut task=ChromeAction::new(self.browser_id,raw.clone());
                 if post_task(ThreadId::UI,Some(&mut task))!=0{return chrome_bridge::status(204);}
             }
             chrome_bridge::status(403)
         }
+        fn on_resource_load_complete(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>,response:Option<&mut Response>,status:UrlrequestStatus,received:i64){
+            if self.document||status!=UrlrequestStatus::SUCCESS{
+                let code=response.map(|r|r.status()).unwrap_or(0);
+                chrome_bridge::trace(&format!("resource: completed status={status:?} http={code} bytes={received}"));
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod resource_tests{
+    use super::*;
+    #[test]
+    fn admitted_chrome_requests_continue_and_unknown_requests_fail_closed(){
+        // Exercise the actual generated CEF handler callback, not a mock policy.
+        let document=ChromeResources::new(-1,true,None);
+        assert_eq!(document.on_before_resource_load(None,None,None,None),ReturnValue::CONTINUE);
+        let command=ChromeResources::new(1,false,Some(r#"{"action":"ready","value":"","id":0}"#.into()));
+        assert_eq!(command.on_before_resource_load(None,None,None,None),ReturnValue::CONTINUE);
+        let denied=ChromeResources::new(1,false,None);
+        assert_eq!(denied.on_before_resource_load(None,None,None,None),ReturnValue::CANCEL);
     }
 }
 wrap_load_handler! {
@@ -317,8 +353,8 @@ wrap_load_handler! {
         fn on_load_end(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,status:i32){
             if f.is_some_and(|f|f.is_main()!=0){chrome_bridge::trace(&format!("load: document status {status}"));}
         }
-        fn on_load_error(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,_code:Errorcode,_text:Option<&CefString>,_url:Option<&CefString>){
-            if f.is_some_and(|f|f.is_main()!=0){chrome_bridge::trace("load: main-frame error");}
+        fn on_load_error(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,code:Errorcode,_text:Option<&CefString>,_url:Option<&CefString>){
+            if f.is_some_and(|f|f.is_main()!=0){chrome_bridge::trace(&format!("load: main-frame error {code:?}"));}
         }
     }
 }
