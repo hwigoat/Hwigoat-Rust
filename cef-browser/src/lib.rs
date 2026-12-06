@@ -104,6 +104,7 @@ pub struct Tab {
 pub struct Tabs {
     next: TabId,
     entries: BTreeMap<TabId, Tab>,
+    order: Vec<TabId>,
     active: Option<TabId>,
     last_clock: u64,
 }
@@ -121,6 +122,7 @@ impl Tabs {
                 last_active_ms: self.last_clock,
             },
         );
+        self.order.push(self.next);
         self.next
     }
 
@@ -130,16 +132,18 @@ impl Tabs {
     pub fn get(&self, id: TabId) -> Option<&Tab> {
         self.entries.get(&id)
     }
-    pub fn adjacent_to(&self, id: TabId) -> Option<TabId> {
-        use std::ops::Bound::{Excluded, Unbounded};
-        self.entries
-            .range((Excluded(id), Unbounded))
-            .next()
-            .or_else(|| self.entries.range(..id).next_back())
-            .map(|(&id, _)| id)
+    pub fn adjacent_to(&self,id:TabId)->Option<TabId>{
+        let i=self.order.iter().position(|&t|t==id)?;
+        self.order.get(i+1).or_else(||i.checked_sub(1).and_then(|j|self.order.get(j))).copied()
     }
-    pub fn iter(&self) -> impl Iterator<Item = (TabId, &Tab)> {
-        self.entries.iter().map(|(&id, t)| (id, t))
+    pub fn iter(&self)->impl Iterator<Item=(TabId,&Tab)>{
+        self.order.iter().filter_map(|id|self.entries.get(id).map(|t|(*id,t)))
+    }
+    pub fn move_before(&mut self,id:TabId,before:Option<TabId>)->bool{
+        if !self.entries.contains_key(&id)||before==Some(id)||before.is_some_and(|b|!self.entries.contains_key(&b)){return false;}
+        self.order.retain(|&i|i!=id);
+        let index=before.and_then(|b|self.order.iter().position(|&i|i==b)).unwrap_or(self.order.len());
+        self.order.insert(index,id);true
     }
 
     /// Returns whether an adapter must create a view. View creation is committed separately.
@@ -195,6 +199,7 @@ impl Tabs {
             self.active = None;
         }
         self.entries.remove(&id);
+        self.order.retain(|&i|i!=id);
     }
 
     /// An elapsed-time policy, not an eager timer: the host decides when to ask.
@@ -247,6 +252,17 @@ mod tests {
         t
     }
 
+    #[test]
+    fn reordering_retains_active_identity_and_rejects_unknown_targets(){
+        let mut t=live_tabs(3);
+        assert!(t.move_before(3,Some(1)));
+        assert_eq!(t.iter().map(|(id,_)|id).collect::<Vec<_>>(),vec![3,1,2]);
+        assert_eq!(t.active(),Some(3));
+        assert!(!t.move_before(3,Some(99)));
+        assert_eq!(t.adjacent_to(3),Some(1));
+        t.close(1);
+        assert_eq!(t.iter().map(|(id,_)|id).collect::<Vec<_>>(),vec![3,2]);
+    }
     #[test]
     fn integrated_address_policy_rejects_non_web_targets() {
         assert_eq!(

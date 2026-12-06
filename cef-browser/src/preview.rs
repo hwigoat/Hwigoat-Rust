@@ -1,3 +1,7 @@
+#[path = "chrome_bridge.rs"]
+mod chrome_bridge;
+#[path = "chrome_shell.rs"]
+mod chrome_shell;
 #[path = "beta_downloads.rs"]
 mod beta_downloads;
 #[path = "beta_panel.rs"]
@@ -29,7 +33,7 @@ use std::{
 };
 
 const MAX_TABS: usize = 20;
-const TITLE: &str = "Hwigoat Rust 1.3.0 Beta 2 | Integrated CEF";
+const TITLE: &str = "Hwigoat Rust 1.3.0 Beta 3 | CEF 개발판";
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -67,6 +71,7 @@ enum Action {
 }
 
 pub(super) struct State {
+    chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
     tabs: RefCell<Tabs>,
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     captions: RefCell<BTreeMap<TabId, String>>,
@@ -98,6 +103,7 @@ pub(super) struct State {
 }
 
 impl State {
+    fn sync_chrome(&self){let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}}
     pub(super) fn active_tab(&self) -> Option<TabId> {
         self.tabs.borrow().active()
     }
@@ -166,6 +172,7 @@ impl State {
             window.layout();
         }
         self.report_fixture_fullscreen();
+        self.sync_chrome();
     }
 
     fn report_fixture_fullscreen(&self) {
@@ -392,7 +399,7 @@ impl State {
             if private.contains(&id) || !beta_profile::durable_site(tab.url.as_str()) {
                 continue;
             }
-            if tabs.active().is_some_and(|active| id <= active) {
+            if tabs.active() == Some(id) {
                 session.active = session.tabs.len();
             }
             session.tabs.push(Entry {
@@ -405,6 +412,7 @@ impl State {
 
     fn refresh_download_label(&self) {
         self.panel.refresh_downloads(self);
+        self.sync_chrome();
     }
 
     fn schedule_update(self: &Shared<Self>) {
@@ -424,6 +432,8 @@ impl State {
         if section.is_some() {
             self.exit_page_fullscreen();
         }
+        let chrome=self.chrome.borrow().clone();
+        if let Some(c)=chrome{c.set_panel(self,section);return;}
         self.panel.section.set(section);
         self.panel.arm_clear(false);
         if let Some(content) = self.content.borrow().as_ref() {
@@ -441,6 +451,7 @@ impl State {
     }
 
     fn repaint_panel(self: &Shared<Self>) {
+        if self.chrome.borrow().is_some(){self.sync_chrome();return;}
         if let Some(section) = self.panel.section.get() {
             self.panel.paint(self, section);
         }
@@ -674,20 +685,23 @@ impl State {
     }
 
     fn close_active(self: &Shared<Self>) {
-        let Some(id) = self.tabs.borrow().active() else {
-            return;
-        };
-        self.exit_page_fullscreen();
-        let next = self.tabs.borrow().adjacent_to(id);
+        if let Some(id)=self.active_tab(){self.close_tab(id);}
+    }
+    fn close_tab(self: &Shared<Self>, id:TabId){
+        if self.downloads.borrow().active_for(id){return;}
+        let active=self.active_tab();
+        let next=if active==Some(id){self.tabs.borrow().adjacent_to(id)}else{active};
+        let entry=self.tabs.borrow().get(id).map(|t|Entry{url:t.url.to_string(),title:self.captions.borrow().get(&id).cloned().unwrap_or_default()});
+        let Some(entry)=entry else{return;};
+        if !self.policy_private(id)&&beta_profile::durable_site(&entry.url){
+            if let Some(c)=self.chrome.borrow().as_ref(){c.remember(entry);}
+        }
+        if active==Some(id){self.exit_page_fullscreen();}
         self.tabs.borrow_mut().close(id);
         self.captions.borrow_mut().remove(&id);
         self.private.borrow_mut().remove(&id);
         self.release_view(id);
-        if let Some(next) = next {
-            self.select(next);
-        } else {
-            self.add();
-        }
+        if let Some(next)=next{self.select(next);}else{self.add();}
     }
 
     fn release_view(&self, id: TabId) {
@@ -722,6 +736,7 @@ impl State {
     }
 
     fn redraw_strip(self: &Shared<Self>) {
+        if self.chrome.borrow().is_some(){self.sync_chrome();return;}
         let Some(strip) = self.strip.borrow().clone() else {
             return;
         };
@@ -768,6 +783,38 @@ impl State {
         }
     }
 
+    fn install_chrome(self:&Shared<Self>,window:&Window){
+        let Some(layout)=window.set_to_box_layout(Some(&BoxLayoutSettings{cross_axis_alignment:AxisAlignment::STRETCH,..Default::default()}))else{self.failed.set(true);quit_message_loop();return;};
+        let Some(content)=panel_create(None)else{self.failed.set(true);quit_message_loop();return;};
+        if content.set_to_box_layout(Some(&BoxLayoutSettings{cross_axis_alignment:AxisAlignment::STRETCH,..Default::default()})).is_none(){self.failed.set(true);quit_message_loop();return;}
+        let Some(chrome)=chrome_shell::Chrome::install(self,window,&layout)else{self.failed.set(true);quit_message_loop();return;};
+        self.fullscreen_chrome.replace(vec![chrome.row()]);
+        self.chrome.replace(Some(Shared::new(chrome)));
+        let Some(notice)=panel_create(None)else{self.failed.set(true);quit_message_loop();return;};
+        notice.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,..Default::default()}));
+        append_button(self,&notice,"페이지 전체 화면 종료 (Esc)",Action::ExitPageFullscreen);
+        notice.set_visible(0);
+        window.add_child_view(Some(&mut View::from(&notice)));
+        self.fullscreen_notice.replace(Some(notice));
+        let mut view=View::from(&content);
+        window.add_child_view(Some(&mut view));layout.set_flex_for_view(Some(&mut view),1);
+        self.window.replace(Some(window.clone()));self.content.replace(Some(content));
+        window.set_title(Some(&CefString::from(TITLE)));
+        window.set_accelerator(101,b'L' as i32,0,1,0,1);
+        window.set_accelerator(102,b'T' as i32,0,1,0,1);
+        window.set_accelerator(103,b'W' as i32,0,1,0,1);
+        window.set_accelerator(104,9,0,1,0,1);
+        window.set_accelerator(105,b'P' as i32,1,1,0,1);
+        window.set_accelerator(106,b'J' as i32,0,1,0,1);
+        window.set_accelerator(107,b'H' as i32,0,1,0,1);
+        window.set_accelerator(108,b'D' as i32,0,1,0,1);
+        window.set_accelerator(109,b'N' as i32,1,1,0,1);
+        window.set_accelerator(110,0x7a,0,0,0,1);
+        window.set_accelerator(111,0x1b,0,0,0,1);
+        self.initial_tabs();
+        window.show();self.sync_chrome();
+    }
+
     fn clear(&self) {
         self.persist_session();
         self.panel.clear();
@@ -778,6 +825,7 @@ impl State {
         });
         self.pip_controllers.borrow_mut().clear();
         self.omnibox.destroy();
+        self.chrome.borrow_mut().take();
         self.window.borrow_mut().take();
         self.address.borrow_mut().take();
         self.content.borrow_mut().take();
@@ -898,14 +946,14 @@ impl State {
                 }
             }
             Action::CheckUpdate => {
-                if self.fixture_origin.is_none() {
+                if self.fixture_origin.is_none() && self.chrome.borrow().is_none() {
                     self.update.borrow_mut().start();
                     self.panel.refresh_update(self);
                     self.schedule_update();
                 }
             }
             Action::RestartUpdate => {
-                if self.fixture_origin.is_none() {
+                if self.fixture_origin.is_none() && self.chrome.borrow().is_none() {
                     let restart = self.update.borrow_mut().request_restart();
                     self.panel.refresh_update(self);
                     self.schedule_update();
@@ -923,6 +971,8 @@ impl State {
                 if self.manual_fullscreen.replace(false) {
                     self.sync_fullscreen();
                 }
+                let chrome=self.chrome.borrow().clone();
+                if let Some(c)=chrome{self.page_panel(None);c.focus();return;}
                 if let Some(input) = self.url_input() {
                     self.omnibox.dismiss();
                     input.request_focus();
@@ -930,13 +980,9 @@ impl State {
                 }
             }
             Action::NextTab => {
-                let next = self.tabs.borrow().active().and_then(|id| {
-                    let tabs = self.tabs.borrow();
-                    tabs.iter()
-                        .find(|(key, _)| *key > id)
-                        .or_else(|| tabs.iter().next())
-                        .map(|(key, _)| key)
-                });
+                let next = {let tabs=self.tabs.borrow();let ids:Vec<_>=tabs.iter().map(|(id,_)|id).collect();
+                    tabs.active().and_then(|id|ids.iter().position(|&i|i==id)).and_then(|i|ids.get((i+1)%ids.len()).copied())
+                };
                 if let Some(id) = next {
                     self.select(id);
                 }
@@ -1107,6 +1153,7 @@ wrap_load_handler! {
                 profile.visit(&address, &title);
             }
             state.persist_session();
+            state.sync_chrome();
         }
     }
 }
@@ -1121,6 +1168,7 @@ wrap_display_handler! {
             if active && !self.state.omnibox.editing.get() { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
             let changed = self.state.tabs.borrow().get(self.id).is_some_and(|tab| tab.url != url);
             self.state.tabs.borrow_mut().update_url(self.id, url);
+            self.state.sync_chrome();
             if changed && let Ok(sessions) = self.state.pip_controllers.try_borrow()
                 && let Some(controller) = sessions.get(&self.id)
             {
@@ -1204,6 +1252,7 @@ wrap_window_delegate! {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
+            if self.state.fixture_origin.is_none(){self.state.install_chrome(window);return;}
             let (Some(strip),Some(toolbar),Some(content),Some(management)) = (panel_create(None),panel_create(None),panel_create(None),panel_create(None)) else { return };
             let Some(layout) = window.set_to_box_layout(Some(&BoxLayoutSettings { cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default() })) else { return };
             let row = BoxLayoutSettings { horizontal: 1, between_child_spacing: 4, inside_border_horizontal_spacing: 8, inside_border_vertical_spacing: 4, ..Default::default() };
@@ -1289,12 +1338,15 @@ wrap_window_delegate! {
                 109 => Action::AddPrivate,
                 110 => Action::BrowserFullscreen,
                 111 if self.state.page_fullscreen.get().is_some() => Action::ExitPageFullscreen,
+                111 if self.state.panel.section.get().is_some()=>Action::ClosePanel,
+                111 if self.state.manual_fullscreen.get()=>Action::BrowserFullscreen,
                 _ => return 0,
             };
             self.state.act(action);
             1
         }
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
+            if self.state.downloads.borrow().entries.values().any(|d|d.active){return 0;}
             let views: Vec<_> = self.state.views.borrow().values().cloned().collect();
             let mut ready = true;
             for view in views {
@@ -1302,6 +1354,7 @@ wrap_window_delegate! {
                     ready &= host.try_close_browser() != 0;
                 }
             }
+            if ready{if let Some(c)=self.state.chrome.borrow().as_ref(){if let Some(h)=c.view.browser().and_then(|b|b.host()){ready=h.try_close_browser()!=0;}}}
             i32::from(ready)
         }
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
@@ -1389,7 +1442,8 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         eprintln!("Run inside the official CEF sandbox bootstrap.");
         return 1;
     }
-    let result = execute_process(Some(main), None, sandbox_info);
+    let mut renderer=chrome_bridge::RenderApp::new();
+    let result = execute_process(Some(main), Some(&mut renderer), sandbox_info);
     if result >= 0 {
         return result;
     }
@@ -1431,7 +1485,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         match Profile::open() {
             Ok(profile) => Some(profile),
             Err(e) => {
-                eprintln!("Cannot load the isolated CEF Beta 2 profile: {e}");
+                eprintln!("Cannot load the isolated CEF Beta 3 profile: {e}");
                 return 1;
             }
         }
@@ -1450,6 +1504,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         CefString::from(p.site_cache().to_string_lossy().as_ref())
     });
     let state = Shared::new(State {
+        chrome: RefCell::default(),
         tabs: RefCell::default(),
         views: RefCell::default(),
         captions: RefCell::default(),

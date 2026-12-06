@@ -12,7 +12,7 @@ use std::{
 
 const MAX_HISTORY: usize = 500;
 const MAX_BOOKMARKS: usize = 500;
-const PROFILE_NAME: &str = "HwigoatRust-Cef-Beta2";
+const PROFILE_NAME: &str = "HwigoatRust-Cef-Beta3";
 
 pub(super) struct Profile {
     pub(super) root: PathBuf,
@@ -93,6 +93,7 @@ impl Profile {
             return Err("Invalid CEF profile preferences path".into());
         }
         let mut saved = load_session(&pref)?;
+        saved.auto_update=false; // isolated unsigned development build
         saved.history.retain(|entry| durable_site(&entry.url));
         saved.bookmarks.retain(|entry| durable_site(&entry.url));
         saved.history.truncate(MAX_HISTORY);

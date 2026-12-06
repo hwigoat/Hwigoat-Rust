@@ -266,7 +266,7 @@ document.addEventListener('pointerup',e=>{
     const tear=d.moved&&outsideTabStrip(e.clientX,e.clientY);
     if(d.moved){suppressTabClick=true;e.preventDefault();}
     cleanupTabDrag();
-    if(d.moved)send('detach_tab',tear?'outside':'inside',d.id);
+    if(d.moved){if(tear)send('detach_tab','outside',d.id);else{const others=Array.from(tabStrip.querySelectorAll('.tab')).filter(n=>Number(n.dataset.tabId)!==d.id);const before=others.find(n=>e.clientX<n.getBoundingClientRect().left+n.getBoundingClientRect().width/2);send('reorder_tab',String(before?Number(before.dataset.tabId):0),d.id);}}
     if(d.moved&&state.tabs)window.renderState(state);
 });
 window.finishNativeTabDrag=()=>{

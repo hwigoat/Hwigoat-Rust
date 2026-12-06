@@ -15,6 +15,8 @@ pub(super) struct Download {
     owner: TabId,
     pub(super) name: String,
     pub(super) percent: Option<u32>,
+    pub(super) received:i64,
+    pub(super) total:i64,
     pub(super) status: &'static str,
     pub(super) active: bool,
     pub(super) paused: bool,
@@ -41,6 +43,7 @@ impl Downloads {
                     name
                 },
                 percent: None,
+                received:0,total:-1,
                 status: "Choose destination",
                 active: true,
                 paused: false,
@@ -84,10 +87,16 @@ impl Downloads {
         } else {
             "Downloading"
         };
+        entry.received=item.received_bytes();
+        entry.total=item.total_bytes();
         entry.percent = u32::try_from(item.percent_complete())
             .ok()
             .filter(|p| *p <= 100);
         entry.callback = if entry.active { callback } else { None };
+    }
+    pub(super) fn clear_finished(&mut self){
+        self.entries.retain(|_,d|d.active);
+        self.admitted.retain(|id|self.entries.contains_key(id));
     }
     pub(super) fn active_for(&self, tab: TabId) -> bool {
         self.entries
