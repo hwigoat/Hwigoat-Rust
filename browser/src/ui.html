@@ -547,7 +547,7 @@ function renderDownloads(s){
         n.controls.pause.hidden=r.status!=='downloading';
         n.controls.resume.hidden=!r.can_resume;
         n.controls.cancel.hidden=!(r.status==='downloading'||r.status==='paused'||r.can_resume);
-        n.controls.reveal.hidden=r.status!=='complete';
+        n.controls.reveal.hidden=r.status!=='complete'||r.can_reveal===false;
     }
 }
 

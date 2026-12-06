@@ -152,7 +152,7 @@ impl Chrome {
         let downloads=state.downloads.borrow();
         let dl:Vec<_>=if private||!(self.recent.get()||panel&&self.section.get()=="downloads"){vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
             let status=match d.status{"Complete"=>"complete","Canceled"=>"cancelled","Interrupted"=>"interrupted","Paused"=>"paused",_=>"downloading"};
-            json!({"id":id,"name":d.name,"status":status,"received":d.received,"total":d.total,"can_resume":d.paused})
+            json!({"id":id,"name":d.name,"status":status,"received":d.received,"total":d.total,"can_resume":d.paused,"can_reveal":d.completed_path.is_some()})
         }).collect()};
         let count=if private{0}else{downloads.entries.values().filter(|d|d.active).count()};
         let h=88+if shortcuts.is_empty(){0}else{30}+if self.recent.get(){340}else{self.drawer.get()};
@@ -258,6 +258,16 @@ impl Chrome {
             },
             "download_pause"|"download_resume"|"download_cancel" if !state.policy_private(active)=>{
                 if let Ok(id)=u32::try_from(id){let op=match action{"download_pause"=>DownloadOperation::Pause,"download_resume"=>DownloadOperation::Resume,_=>DownloadOperation::Cancel};state.act(Action::Download(id,op));}
+            },
+            "download_reveal" if !state.policy_private(active) => {
+                let downloaded = u32::try_from(id).ok().and_then(|id| {
+                    state.downloads.borrow().entries.get(&id)?.completed_path.clone()
+                });
+                if let Some(path) = downloaded {
+                    if super::beta_downloads::reveal_completed_download(&path).is_err() {
+                        self.notice.replace("다운로드 폴더를 열 수 없습니다.".into());
+                    }
+                }
             },
             "download_clear" if !state.policy_private(active)=>state.downloads.borrow_mut().clear_finished(),
             "suggest_height" if id==active=>{self.drawer.set(if value=="180"{180}else{0});},

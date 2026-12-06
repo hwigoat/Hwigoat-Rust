@@ -58,3 +58,20 @@ future signed CEF OTA updates require further verification. A fresh install
 does not yet register new desktop/start-menu shortcuts; existing shortcuts
 are preserved by the in-place bridge. The automatic installation is not
 enabled by a GitHub Actions verification artifact.
+
+## Stock 1.2.4 rollout acceptance
+
+Run the published 1.2.4 install in a disposable Windows desktop profile,
+including another case with a previously staged but withdrawn 1.2.5 manifest.
+The normal 1.2.4 lifecycle fetches the current feed before comparing cached
+packages; also check the distinct explicit restart path for an already-visible
+offer. Do not change live release visibility just to test a feed. The mock
+feed may prove selection, but only the exact release artifacts can prove their
+signatures, installation and relaunch behavior.
+
+Record the same-build results for tab drag between windows and detachment,
+tab mute and audible YouTube playback across tab switch and minimization,
+download actions including local completed-folder reveal, Korean IME
+composition, and the existing Windows fullscreen/PiP checks. A disabled UI
+control or a muted video fixture does not satisfy these gates. The published
+Windows updater must remain on 1.2.4 until the functional and signing gates pass.

@@ -3,7 +3,6 @@ const unsupported = new Set(['new_window','window_drag','detach_tab','native_fra
 function previewDisable(){
   document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='CEF 개발판: 아직 검증되지 않은 기능';}});
   document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='CEF 개발판: 아직 이관하지 않은 기능';});
-  document.querySelectorAll('.download-actions button').forEach(b=>{if(b.textContent==='폴더에서 보기'){b.disabled=true;b.title='CEF 개발판: 경로 검증 전';}});
 }
 const originalRender=window.renderState;
 document.body.classList.add('cef-integrated');

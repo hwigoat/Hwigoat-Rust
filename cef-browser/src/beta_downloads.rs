@@ -1,5 +1,8 @@
 //! CEF owns network bytes and the Save As dialog. UI metadata is memory-only.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use crate::TabId;
 use cef::*;
@@ -21,6 +24,7 @@ pub(super) struct Download {
     pub(super) active: bool,
     pub(super) paused: bool,
     callback: Option<DownloadItemCallback>,
+    pub(super) completed_path: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -48,6 +52,7 @@ impl Downloads {
                 active: true,
                 paused: false,
                 callback: None,
+                completed_path: None,
             },
         );
         while self.entries.len() > 100 {
@@ -87,6 +92,9 @@ impl Downloads {
         } else {
             "Downloading"
         };
+        entry.completed_path = complete
+            .then(|| PathBuf::from(CefString::from(&item.full_path()).to_string()))
+            .filter(|path| local_drive_path(path));
         entry.received=item.received_bytes();
         entry.total=item.total_bytes();
         entry.percent = u32::try_from(item.percent_complete())
@@ -109,6 +117,104 @@ impl Downloads {
     pub(super) fn control(&self, id: u32) -> Option<DownloadItemCallback> {
         self.entries.get(&id)?.callback.clone()
     }
+}
+
+// Save As supplies the actual final target. Never use a URL, suggested file
+// name, renderer-supplied path, or open the downloaded executable itself.
+fn local_drive_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(p))
+                    if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            )
+            && path.file_name().is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn reveal_completed_download(path: &Path) -> std::io::Result<()> {
+    use std::{
+        ffi::c_void,
+        io::{Error, ErrorKind},
+        os::windows::ffi::OsStrExt,
+        ptr::null,
+    };
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void, verb: *const u16, target: *const u16,
+            params: *const u16, directory: *const u16, show: i32,
+        ) -> isize;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+        fn CoUninitialize();
+    }
+    struct ShellApartment;
+    impl Drop for ShellApartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    fn folder_wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        // Shell verbs expect a normal DOS path. A verbatim prefix is safe
+        // to remove only after the canonical path was verified as a drive.
+        let prefix = [92u16, 92, 63, 92];
+        let dos = wide.strip_prefix(&prefix).unwrap_or(&wide);
+        if dos.len() < 3 || dos.len() >= 260 || dos[1..3] != [58, 92] || dos.contains(&0) {
+            return Err(Error::new(ErrorKind::InvalidInput, "Not a local Windows folder"));
+        }
+        let root = [dos[0], 58, 92, 0];
+        if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
+            return Err(Error::new(ErrorKind::InvalidInput, "Not a local Windows drive"));
+        }
+        Ok(dos.iter().copied().chain(Some(0)).collect())
+    }
+    if !local_drive_path(path) {
+        return Err(Error::new(ErrorKind::InvalidInput, "Unsupported download path"));
+    }
+    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let _ = folder_wide(folder)?;
+    let folder = folder.canonicalize()?;
+    if !folder.is_dir() {
+        return Err(Error::new(ErrorKind::NotFound, "Download folder is unavailable"));
+    }
+    let target = folder_wide(&folder)?;
+    let verb: Vec<u16> = "explore".encode_utf16().chain(Some(0)).collect();
+    // Both S_OK and S_FALSE require a matching CoUninitialize.
+    let status = unsafe { CoInitializeEx(std::ptr::null_mut(), 2 | 4) };
+    if status < 0 {
+        return Err(Error::other("Windows Explorer apartment is unavailable"));
+    }
+    let _apartment = ShellApartment;
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), 1)
+    };
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(Error::other("Windows could not open the download folder"))
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn reveal_completed_download(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 fn target_is_allowed(state: &super::State, value: &str) -> bool {
@@ -161,6 +267,17 @@ wrap_download_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn local_download_reveal_rejects_relative_network_and_device_paths() {
+        assert!(local_drive_path(Path::new(r"C:\Users\Test\file.zip")));
+        assert!(local_drive_path(Path::new(r"\\?\C:\Users\Test\file.zip")));
+        for path in [r"file.zip", r"C:file.zip", r"\\server\share\file.zip",
+                     r"\\.\pipe\name", r"\\?\UNC\server\share\file.zip"] {
+            assert!(!local_drive_path(Path::new(path)), "{path}");
+        }
+    }
+
     #[test]
     fn only_explicitly_admitted_ids_appear_and_names_are_bounded() {
         let mut downloads = Downloads::default();
