@@ -32,3 +32,24 @@ an existing installation.
 
 The verified Beta 2 Windows artifact is not evidence that these existing-install
 rollout gates passed.
+
+
+## CEF security freshness before promotion
+
+CEF is bundled with the app; it does not have the independent Evergreen WebView2
+runtime servicing path. Compare the intended Windows x64 CEF/Chromium version
+to [CEF's current Windows builds](https://cef-builds.spotifycdn.com/index.html#windows64)
+and recent [Chrome desktop security releases](https://chromereleases.googleblog.com/).
+Record the compared version, date, CEF source revision and archive digest for
+each build. Do not promote a stale engine because the installer alone is signed.
+Track compatibility and upstream availability separately from individual CVE
+applicability.
+
+Pin the SDK and keep its bootstrap, runtime DLLs, locales and resources from one
+verified archive. For a verification-only compatible maintenance update before
+the Rust crate catches up, compare both official SDKs' C API declarations and
+negotiated Windows API hash. Keep the original Rust dependency lock and record
+the exact distinct link and runtime versions without falsifying SDK metadata. Run
+the Windows address, video/fullscreen, PiP and isolated updater acceptance on the
+actual packaged runtime. Before public promotion, move to an upstream-supported
+matching Rust SDK and complete the signed-update and rollback gates above.
