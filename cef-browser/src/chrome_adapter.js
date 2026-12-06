@@ -1,7 +1,9 @@
 // The original UI remains the source of truth. Disable unported controls.
-const unsupported = new Set(['new_window','window_drag','detach_tab','native_frame','memory_saver','auto_release','memory_mode','release_minutes','sleep','auto_update','upgrade_now','upgrade_later','check_update','open_update_center','open_claude','engine_tasks','diagnostics','copy_diagnostics']);
+const unsupported = new Set(['new_window','window_drag','detach_tab','native_frame','memory_saver','auto_release','memory_mode','release_minutes','sleep','auto_update','upgrade_now','upgrade_later','check_update','open_update_center','open_claude','engine_tasks','diagnostics','copy_diagnostics','feedback','update_status']);
 function previewDisable(){
   document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='CEF 개발판: 아직 검증되지 않은 기능';}});
+  document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='CEF 개발판: 아직 이관하지 않은 기능';});
+  document.querySelectorAll('.download-actions button').forEach(b=>{if(b.textContent==='폴더에서 보기'){b.disabled=true;b.title='CEF 개발판: 경로 검증 전';}});
 }
 const originalRender=window.renderState;
 const home=document.createElement('section');
@@ -18,6 +20,7 @@ window.renderState=function(s){
   originalRender(s);
   home.style.display=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview?'flex':'none';
   previewDisable();
+  const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='독립 개발판 · 업데이트 비활성화';
 };
 previewDisable();
 const pipButton=document.getElementById('videoEngineButton');

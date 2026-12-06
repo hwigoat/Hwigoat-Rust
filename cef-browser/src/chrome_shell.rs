@@ -3,7 +3,7 @@ use super::{Action, ContentDelegate, DownloadOperation, Entry, Section, Shared, 
 use cef::*;
 use serde_json::{Value,json};
 use std::{cell::{Cell,RefCell},rc::Weak};
-use crate::{BLANK_TAB,content_address,typed_address,web_address};
+use crate::{BLANK_TAB,typed_address,web_address};
 
 pub(super) struct Chrome {
     pub view: BrowserView,
@@ -86,7 +86,7 @@ impl Chrome {
         let data=profile.as_ref().filter(|_|!private);
         let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
         let downloads=state.downloads.borrow();
-        let dl:Vec<_>=if private{vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
+        let dl:Vec<_>=if private||!(self.recent.get()||panel&&self.section.get()=="downloads"){vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
             let status=match d.status{"Complete"=>"complete","Canceled"=>"cancelled","Interrupted"=>"interrupted","Paused"=>"paused",_=>"downloading"};
             json!({"id":id,"name":d.name,"status":status,"received":d.received,"total":d.total,"can_resume":d.paused})
         }).collect()};
@@ -95,7 +95,7 @@ impl Chrome {
         let snap=json!({"tabs":rows,"active":active,"url":if blank{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":true,"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":self.recent.get(),"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
-            "shortcuts":shortcuts,"bookmarks":data.map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.map(|p|p.saved.history.clone()).unwrap_or_default(),
+            "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(profile);drop(views);drop(captions);drop(tabs);
@@ -142,7 +142,7 @@ impl Chrome {
             "new"=>state.act(Action::Add),"private"=>state.act(Action::AddPrivate),
             "select"=>state.act(Action::Select(target)),"close"=>state.close_tab(target),
             "duplicate_tab"=>{let url=state.tabs.borrow().get(target).map(|t|t.url.clone());if let Some(url)=url{state.create_tab(url,state.policy_private(target));}},
-            "restore"=>{let item=self.closed.borrow_mut().pop();if let Some(e)=item.and_then(|e|web_address(&e.url)){state.create_tab(e,false);}},
+            "restore" if !state.policy_private(active)=>{let item=self.closed.borrow_mut().pop();if let Some(e)=item.and_then(|e|web_address(&e.url)){state.create_tab(e,false);}},
             "reorder_tab"=>if let Ok(before)=value.parse::<u64>(){state.tabs.borrow_mut().move_before(target,(before!=0).then_some(before));state.persist_session();},
             "next_tab"|"previous_tab"|"tab_number"=>{
                 let ids:Vec<_>=state.tabs.borrow().iter().map(|(id,_)|id).collect();
@@ -150,7 +150,7 @@ impl Chrome {
             },
             "back"=>state.act(Action::Back),"forward"=>state.act(Action::Forward),"reload"=>state.act(Action::Reload),"home"=>state.act(Action::Home),
             "focus_address"=>state.act(Action::FocusAddress),
-            "fullscreen"=>state.act(Action::BrowserFullscreen),
+            "fullscreen"=>if state.page_fullscreen.get().is_some(){state.act(Action::ExitPageFullscreen)}else{state.act(Action::BrowserFullscreen)},
             "open_video_engine"=>state.act(Action::Pip),
             "bookmark"=>state.act(Action::BookmarkActive),
             "theme"=>state.act(Action::ToggleTheme),
@@ -160,7 +160,7 @@ impl Chrome {
             "open_bookmarks"=>self.show_page(state,"library","bookmarkSection"),
             "open_history"=>self.show_page(state,"library","historySection"),
             "open_downloads"=>self.show_page(state,"downloads","downloadSection"),
-            "panel_section"=>{if let Some(s)=["appearance","performance","tabs","library","downloads","shortcuts","about"].into_iter().find(|s|*s==value){self.section.set(s);}},
+            "panel_section"=>{if let Some(s)=["appearance","performance","tabs","library","downloads","shortcuts","keyboard","about"].into_iter().find(|s|*s==value){self.section.set(s);}},
             "download_preview"=>{self.drawer.set(0);self.recent.set(!self.recent.get());},
             "download_preview_close"=>self.recent.set(false),
             "mute_tab"=>if let Some(host)=state.views.borrow().get(&target).and_then(|v|v.browser()).and_then(|b|b.host()){host.set_audio_muted(i32::from(host.is_audio_muted()==0));},
@@ -186,7 +186,7 @@ impl Chrome {
                 if let Ok(q)=serde_json::from_str::<Value>(value){
                     if let (Some(seq),Some(query))=(q.get("seq").and_then(Value::as_u64),q.get("query").and_then(Value::as_str)){
                         let p=state.profile.borrow();let rows=crate::omnibox::suggestions(query,p.as_ref().map(|p|(p.saved.bookmarks.as_slice(),p.saved.history.as_slice())));
-                        let rows:Vec<_>=rows.into_iter().map(|r|json!({"title":r.title,"url":r.url,"completion":""})).collect();
+                        let rows:Vec<_>=rows.into_iter().map(|r|{let completion=r.url.split_once("://").map_or(r.url.as_str(),|(_,x)|x);let completion=completion.strip_prefix("www.").unwrap_or(completion);let completion=if completion.to_lowercase().starts_with(&query.to_lowercase()){completion}else if r.url.to_lowercase().starts_with(&query.to_lowercase()){r.url.as_str()}else{""};json!({"title":r.title,"url":r.url,"completion":completion})}).collect();
                         self.js(&format!("window.renderSuggestions?.({seq},{active},{},{})",json!(query),json!(rows)));
                     }
                 }

@@ -839,6 +839,7 @@ impl State {
         match a {
             Action::Add => self.add(),
             Action::BrowserFullscreen => {
+                if self.page_fullscreen.get().is_some(){self.exit_page_fullscreen();return;}
                 self.manual_fullscreen.set(!self.manual_fullscreen.get());
                 self.sync_fullscreen();
                 if let Some(view) = self
