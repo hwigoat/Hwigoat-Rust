@@ -46,6 +46,7 @@ FULLSCREEN_SMOKE = b"""
 const fullscreenVideo = document.querySelector("video");
 const fullButton = document.createElement("button");
 fullButton.textContent = "Enter video fullscreen (V)";
+fullButton.style.cssText = "position:fixed;top:35%;left:46%;width:200px;height:54px;z-index:10;background:#e913d3;color:#000;border:0;";
 fullscreenVideo.before(fullButton);
 const enterVideo = () => fullscreenVideo.requestFullscreen().catch(() => {
   document.title = "HWIGOAT_FIXTURE_FS_ERROR";

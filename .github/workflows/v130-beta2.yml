@@ -100,7 +100,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native omnibox check failed' }
       - name: Windows fullscreen fixture and native window restoration
         run: |
-          & ./cef-browser/tools/smoke-windows.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path -VerifyFullscreen
+          python cef-browser/tools/smoke-fullscreen.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native video fullscreen check failed' }
       - name: Windows native PiP window diagnostic
         id: native-pip
         continue-on-error: true
