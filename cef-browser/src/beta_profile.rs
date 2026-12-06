@@ -12,7 +12,28 @@ use std::{
 
 const MAX_HISTORY: usize = 500;
 const MAX_BOOKMARKS: usize = 500;
-const PROFILE_NAME: &str = "HwigoatRust-Cef-Beta3";
+const PREVIEW_PROFILE_NAME: &str = "HwigoatRust-Cef-Beta3";
+const INSTALLED_PROFILE_NAME: &str = "HwigoatRust-Cef";
+
+#[derive(Clone, Copy)]
+enum ProfileKind {
+    Preview,
+    Installed,
+}
+
+fn profile_kind(data: &Path, executable: &Path) -> ProfileKind {
+    let installed = data.join("Programs/Hwigoat Rust/cef-engines")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("HwigoatRustCef.exe");
+    if let (Ok(actual), Ok(expected)) = (executable.canonicalize(), installed.canonicalize()) {
+        if actual == expected
+            || (cfg!(windows) && actual.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy()))
+        {
+            return ProfileKind::Installed;
+        }
+    }
+    ProfileKind::Preview
+}
 
 pub(super) struct Profile {
     pub(super) root: PathBuf,
@@ -130,7 +151,7 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
 
 impl Profile {
     pub(super) fn open() -> Result<Self, Box<dyn std::error::Error>> {
-        // No command-line profile path. Legacy metadata is read only on the first CEF start.
+        // No command-line profile override. Only the installed engine imports legacy data.
         let data = if cfg!(windows) {
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         } else {
@@ -141,11 +162,19 @@ impl Profile {
         .filter(|p| p.is_absolute())
         .ok_or("A normal local application data directory is required")?;
         fs::create_dir_all(&data)?;
-        Self::open_in(&data)
+        let kind = if cfg!(windows) {
+            profile_kind(&data, &std::env::current_exe()?)
+        } else {
+            ProfileKind::Preview
+        };
+        Self::open_in(&data, kind)
     }
 
-    fn open_in(data: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = data.join(PROFILE_NAME);
+    fn open_in(data: &Path, kind: ProfileKind) -> Result<Self, Box<dyn std::error::Error>> {
+        let root = data.join(match kind {
+            ProfileKind::Preview => PREVIEW_PROFILE_NAME,
+            ProfileKind::Installed => INSTALLED_PROFILE_NAME,
+        });
         safe_directory(&root)?;
         safe_directory(&root.join("site-profile"))?;
         let pref = root.join("browser.json");
@@ -154,7 +183,9 @@ impl Profile {
         {
             return Err("Invalid CEF profile preferences path".into());
         }
-        import_legacy_once(data,&pref)?;
+        if matches!(kind, ProfileKind::Installed) {
+            import_legacy_once(data, &pref)?;
+        }
         let mut saved = load_session(&pref)?;
         saved.auto_update=false; // isolated unsigned development build
         saved.history.retain(|entry| durable_site(&entry.url));
@@ -299,8 +330,26 @@ mod tests {
         let source=dir.join("HwigoatRust/session.json");
         let legacy=br#"{"tabs":[{"url":"https://example.org/a","title":"A"},{"url":"https://accounts.google.com/login","title":"Login"}],"active":1,"bookmarks":[{"url":"https://example.org/b","title":"B"}],"history":[{"url":"https://example.org/c","title":"C"}],"shortcuts":[{"url":"https://example.org/d","title":"D"}],"light":true,"auto_update":true,"unknown_secret":"not imported"}"#;
         fs::write(&source,legacy).unwrap();
+        let preview_exe = dir.join("HwigoatRustCef.exe");
+        let installed_exe = dir.join("Programs/Hwigoat Rust/cef-engines")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join("HwigoatRustCef.exe");
+        fs::create_dir_all(installed_exe.parent().unwrap()).unwrap();
+        fs::write(&preview_exe, b"preview").unwrap();
+        fs::write(&installed_exe, b"installed").unwrap();
+        let preview_kind = profile_kind(&dir, &preview_exe);
+        let installed_kind = profile_kind(&dir, &installed_exe);
+        assert!(matches!(preview_kind, ProfileKind::Preview));
+        assert!(matches!(installed_kind, ProfileKind::Installed));
         {
-            let mut p=Profile::open_in(&dir).unwrap();
+            let mut preview = Profile::open_in(&dir, preview_kind).unwrap();
+            assert!(preview.saved.bookmarks.is_empty());
+            preview.toggle_bookmark("https://example.org/preview", "Preview bookmark");
+        }
+        let preview_prefs = dir.join(PREVIEW_PROFILE_NAME).join("browser.json");
+        let preview_original = fs::read(&preview_prefs).unwrap();
+        {
+            let mut p=Profile::open_in(&dir, installed_kind).unwrap();
             assert!(p.saved.light);
             assert!(!p.saved.auto_update);
             assert_eq!(p.saved.bookmarks.len(),1);
@@ -313,9 +362,10 @@ mod tests {
             p.save();
         }
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
-        let p=Profile::open_in(&dir).unwrap();
+        let p=Profile::open_in(&dir, installed_kind).unwrap();
         assert!(!p.saved.light);
         drop(p);
+        assert_eq!(fs::read(preview_prefs).unwrap(), preview_original);
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -331,8 +381,8 @@ mod tests {
         ));
         fs::create_dir(&dir).unwrap();
         {
-            let mut p = Profile::open_in(&dir).unwrap();
-            assert!(p.site_cache().starts_with(dir.join(PROFILE_NAME)));
+            let mut p = Profile::open_in(&dir, ProfileKind::Preview).unwrap();
+            assert!(p.site_cache().starts_with(dir.join(PREVIEW_PROFILE_NAME)));
             p.visit("https://example.org/one", "First");
             p.visit("https://example.org/?code=x&state=y", "Secret");
             p.toggle_bookmark("https://example.org/one", "First");
@@ -346,7 +396,7 @@ mod tests {
             });
         }
         {
-            let p = Profile::open_in(&dir).unwrap();
+            let p = Profile::open_in(&dir, ProfileKind::Preview).unwrap();
             assert_eq!(p.saved.history.len(), 1);
             assert_eq!(p.saved.bookmarks.len(), 1);
             assert_eq!(p.restore().unwrap().tabs.len(), 1);
