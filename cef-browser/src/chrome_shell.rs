@@ -1,5 +1,5 @@
 //! Trusted, embedded chrome. The ordinary LabClient never handles these messages.
-use super::{Action, ContentDelegate, DownloadOperation, Entry, Section, Shared, State, TabId, chrome_bridge};
+use super::{Action, ContentDelegate, DownloadOperation, Entry, Section, Shared, State, TabId, chrome_bridge, native_caption::NativeCaption};
 use cef::*;
 use serde_json::{Value,json};
 use std::{cell::{Cell,RefCell},rc::Weak};
@@ -8,6 +8,7 @@ use crate::{BLANK_TAB,typed_address,web_address};
 pub(super) struct Chrome {
     pub view: BrowserView,
     panel: Panel,
+    caption: RefCell<Option<NativeCaption>>,
     height: Shared<Cell<i32>>,
     section: Cell<&'static str>,
     drawer: Cell<i32>,
@@ -43,7 +44,13 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
+    }
+    pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
+        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
+        let Some(caption)=NativeCaption::install(state,window,light)else{return false;};
+        self.caption.replace(Some(caption));
+        true
     }
     fn frame(&self)->Option<Frame>{
         let f=self.view.browser()?.main_frame()?;
@@ -156,8 +163,11 @@ impl Chrome {
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(profile);drop(views);drop(captions);drop(tabs);
-        if let (Some(window),Some(content))=(state.window.borrow().clone(),state.content.borrow().clone()){
-            let color=if snap["light"].as_bool()==Some(true){0xFFDEE5F0}else{0xFF0B0B0D};
+        let window=state.window.borrow().clone();
+        let content=state.content.borrow().clone();
+        if let (Some(window),Some(content))=(window,content){
+            let light=snap["light"].as_bool()==Some(true);
+            let color=if light{0xFFDEE5F0}else{0xFF0B0B0D};
             if self.panel.background_color()!=color{self.panel.set_background_color(color);}
             if window.background_color()!=color{window.set_background_color(color);}
             let chrome_full=(blank||panel)&&!full;
@@ -172,6 +182,7 @@ impl Chrome {
                 }
                 self.panel.invalidate_layout();window.layout();
             }
+            if let Some(caption)=self.caption.borrow().as_ref(){caption.sync(&window,light,full);}
         }
         if self.ready.get(){
             let s=snap.to_string();
@@ -196,37 +207,7 @@ impl Chrome {
         let active=state.active_tab().unwrap_or(0);
         let target=if id==0{active}else{id};
         match action{
-            "ready"=>{
-                chrome_bridge::trace("command: ready");
-                if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some(){
-                    self.js("window.__hwigoatDiagnostics=true;");
-                }
-                self.ready.set(true);self.last.borrow_mut().clear();
-            },
-            "caption_geometry"=>{
-                // The diagnostics message is read-only and only comes from the
-                // already authenticated embedded UI. Translate view coordinates
-                // to real screen pixels using CEF's per-monitor DPI conversion.
-                if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some()
-                    && let Ok(Value::Array(a))=serde_json::from_str::<Value>(value)
-                    && a.len()==6
-                    && let (Some(mode),Some(x),Some(y),Some(vw),Some(vh),Some(hit))=
-                        (a[0].as_str(),a[1].as_i64(),a[2].as_i64(),a[3].as_i64(),a[4].as_i64(),a[5].as_bool())
-                    && matches!(mode,"maximize"|"unmaximize")
-                    && vw>0&&vw<=32768&&vh>0&&vh<=32768&&x>=0&&x<vw&&y>=0&&y<vh
-                {
-                    let size=self.view.size();
-                    if size.width>0&&size.height>0{
-                        let mut point=Point{x:((x*size.width as i64)/vw) as i32,y:((y*size.height as i64)/vh) as i32};
-                        if self.view.convert_point_to_screen(Some(&mut point))!=0{
-                            #[cfg(target_os="windows")]
-                            let point=display_convert_screen_point_to_pixels(Some(&point));
-                            chrome_bridge::trace(&format!("caption: {mode} x={} y={} hit={}",point.x,point.y,u8::from(hit)));
-                        }
-                    }
-                }
-                return;
-            },
+            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){

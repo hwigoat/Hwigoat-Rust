@@ -2,6 +2,8 @@
 mod chrome_bridge;
 #[path = "chrome_shell.rs"]
 mod chrome_shell;
+#[path = "native_caption.rs"]
+mod native_caption;
 #[path = "beta_downloads.rs"]
 mod beta_downloads;
 #[path = "beta_panel.rs"]
@@ -800,6 +802,12 @@ impl State {
         let mut view=View::from(&content);
         window.add_child_view(Some(&mut view));layout.set_flex_for_view(Some(&mut view),1);
         self.window.replace(Some(window.clone()));self.content.replace(Some(content));
+        // Add native caption after the other BrowserViews so it owns input.
+        let chrome=self.chrome.borrow().clone();
+        if !chrome.is_some_and(|c|c.install_caption(self,window)){
+            chrome_bridge::trace("caption-native: overlay creation failed");
+            self.failed.set(true);quit_message_loop();return;
+        }
         window.set_title(Some(&CefString::from(TITLE)));
         window.set_accelerator(101,b'L' as i32,0,1,0,1);
         window.set_accelerator(102,b'T' as i32,0,1,0,1);
@@ -1276,6 +1284,12 @@ wrap_window_delegate! {
         fn can_minimize(&self,_window:Option<&mut Window>)->i32{1}
         fn on_window_bounds_changed(&self,_window:Option<&mut Window>,_bounds:Option<&Rect>){
             if self.state.fixture_origin.is_none(){
+                let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
+                let _=post_task(ThreadId::UI,Some(&mut task));
+            }
+        }
+        fn on_window_activation_changed(&self,_window:Option<&mut Window>,active:i32){
+            if active!=0&&self.state.fixture_origin.is_none(){
                 let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
                 let _=post_task(ThreadId::UI,Some(&mut task));
             }
