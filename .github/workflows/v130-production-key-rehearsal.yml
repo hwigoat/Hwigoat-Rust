@@ -178,6 +178,9 @@ jobs:
           )
           
           func TestSignedReleaseFixture(t *testing.T) {
+           original := updatePublicKey
+           updatePublicKey = os.Getenv("UPDATE_PUBLIC_KEY")
+           t.Cleanup(func() { updatePublicKey = original })
            key, err := trustedKey()
            if err != nil { t.Fatal(err) }
            root:=t.TempDir()
@@ -220,7 +223,7 @@ jobs:
           '@ | Set-Content -LiteralPath work124/production_stock_test.go -Encoding utf8NoBOM
           Push-Location work124
           try {
-            go test -v -ldflags "-X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY" -run '^TestSignedReleaseFixture$' -count=1 .
+            go test -v -run '^TestSignedReleaseFixture$' -count=1 .
             if ($LASTEXITCODE -ne 0) { throw 'Stock discovery or staging failed' }
           } finally { Pop-Location }
       - name: Apply exact production-signed bytes and verify rollback and profile
