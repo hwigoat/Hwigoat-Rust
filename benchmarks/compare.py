@@ -360,6 +360,17 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
             if not win.rect(hwnd, C.byref(rect)):
                 raise RuntimeError("Could not obtain window capture bounds")
             ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(root / (name+"-desktop.png"))
+        if name == "cef":
+            get_title=bind(C.WinDLL("user32"),"GetWindowTextW",C.c_int,W.HWND,W.LPWSTR,C.c_int)
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline and app.poll() is None:
+                title=C.create_unicode_buffer(512)
+                get_title(hwnd,title,len(title))
+                if title.value.endswith("CEF UI ready"):
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("CEF shell did not acknowledge its initial render")
         for tab in range(2, count + 1):
             win.ctrl(hwnd, 0x54)  # Ctrl+T
             time.sleep(0.33)

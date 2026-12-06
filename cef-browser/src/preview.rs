@@ -813,6 +813,7 @@ impl State {
         window.set_accelerator(111,0x1b,0,0,0,1);
         self.initial_tabs();
         window.show();self.sync_chrome();
+        if self.active_tab().is_some_and(|id|self.tabs.borrow().get(id).is_some_and(|t|t.url.as_str()==BLANK_TAB)){if let Some(c)=self.chrome.borrow().as_ref(){c.focus();}}
     }
 
     fn clear(&self) {
@@ -1143,6 +1144,12 @@ wrap_life_span_handler! {
 wrap_load_handler! {
     struct CompletePage { state: std::rc::Weak<State>, id: TabId }
     impl LoadHandler {
+        fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_error_code:Errorcode,_error_text:Option<&CefString>,_failed_url:Option<&CefString>){
+            if let Some(state)=self.state.upgrade()&&frame.is_some_and(|f|f.is_main()!=0){
+                if let Some(c)=state.chrome.borrow().as_ref(){c.load_failed(self.id);}
+                state.sync_chrome();
+            }
+        }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, status_code: i32) {
             let Some(state) = self.state.upgrade() else { return; };
             if !(200..400).contains(&status_code) || state.policy_private(self.id)
@@ -1168,7 +1175,9 @@ wrap_display_handler! {
             let active = self.state.tabs.borrow().active() == Some(self.id);
             if active && !self.state.omnibox.editing.get() { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
             let changed = self.state.tabs.borrow().get(self.id).is_some_and(|tab| tab.url != url);
+            let blank=url.as_str()==BLANK_TAB;
             self.state.tabs.borrow_mut().update_url(self.id, url);
+            if let Some(c)=self.state.chrome.borrow().as_ref(){c.committed(self.id,blank);}
             self.state.sync_chrome();
             if changed && let Ok(sessions) = self.state.pip_controllers.try_borrow()
                 && let Some(controller) = sessions.get(&self.id)
@@ -1443,7 +1452,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         eprintln!("Run inside the official CEF sandbox bootstrap.");
         return 1;
     }
-    let mut renderer=chrome_bridge::RenderApp::new();
+    let mut renderer=chrome_bridge::renderer_app();
     let result = execute_process(Some(main), Some(&mut renderer), sandbox_info);
     if result >= 0 {
         return result;

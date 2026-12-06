@@ -1,5 +1,7 @@
 """Verify a single explicit address commit using the Windows benchmark's proven input driver."""
 import importlib
+import ctypes as C
+from ctypes import wintypes as W
 import os
 from pathlib import Path
 import subprocess as sp
@@ -18,6 +20,20 @@ def unprivileged_page(tab, trial):
     return body.replace(b"if(document.visibilityState!=='visible') return;", b"if(document.visibilityState!=='visible'||typeof window.hwigoatChromeSend!=='undefined'||typeof window.ipc!=='undefined') return;")
 support.page=unprivileged_page
 wid = support.Windows()
+window_title = support.bind(C.WinDLL("user32"),"GetWindowTextW", C.c_int,W.HWND,W.LPWSTR,C.c_int)
+def title(hwnd):
+    buf=C.create_unicode_buffer(512)
+    window_title(hwnd,buf,len(buf))
+    return buf.value
+
+def wait_shell(app,hwnd):
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline and app.poll() is None:
+        if title(hwnd).endswith("CEF UI ready"):
+            print("PASS: isolated HTML chrome rendered initial state",flush=True)
+            return
+        time.sleep(0.075)
+    raise RuntimeError(f"Trusted chrome did not acknowledge initial render; title={title(hwnd)!r}, exit={app.poll()}")
 with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary, support.Fixture() as fixture:
     profile = Path(temporary)
     support.prepare_profile(profile, "cef", "")
@@ -30,6 +46,7 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
     try:
         hwnd = wid.get_window(app)
         wid.focus(hwnd, app)
+        wait_shell(app,hwnd)
         wid.ctrl(hwnd, 0x4C)
         time.sleep(0.7)
         wid.keys(*[(0, ord(char), flags) for char in url for flags in (4, 6)])
@@ -38,7 +55,11 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
             raise RuntimeError("Typing in the native address field navigated before Enter")
         wid.keys((13, 0, 0), (13, 0, 2))
         if not fixture.wait(trial, 1):
-            raise RuntimeError("One native Enter did not render the committed address")
+            with fixture.lock:
+                loads=sum(name==trial and tab==1 for name,tab in fixture.loads)
+            if loads==0:
+                raise RuntimeError("Enter did not issue any HTTP navigation after trusted UI startup")
+            raise RuntimeError(f"Enter issued {loads} HTTP navigation(s), but no visible paint/security acknowledgement")
         time.sleep(0.6)
         if not fixture.loaded_once(trial, 1):
             raise RuntimeError("One native Enter issued more than one navigation")

@@ -3,29 +3,42 @@ use cef::*;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc as Shared, sync::OnceLock};
 const ROLE: &str = "hwigoat.chrome.v1";
 pub(super) const MESSAGE: &str = "hwigoat.chrome.action";
-pub(super) fn document() -> &'static str {
-    static DOC: OnceLock<String> = OnceLock::new();
-    DOC.get_or_init(|| {
-        let html = include_str!("../../browser/src/ui.html")
-            .replace("<script>\n'use strict';", "<script>\nwindow.ipc={postMessage:s=>window.hwigoatChromeSend(s)};\n'use strict';")
-            .replace("</script></body></html>", &format!("\n{}\n</script></body></html>", include_str!("chrome_adapter.js")))
-            .replace("WebView2", "CEF")
-            .replace("1.3.0 개발판", "1.3.0 Beta 3 개발판");
-        let alphabet=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut encoded=String::with_capacity(html.len()*4/3+32);
-        encoded.push_str("data:text/html;base64,");
-        for chunk in html.as_bytes().chunks(3) {
-            let a=chunk[0] as usize; let b=*chunk.get(1).unwrap_or(&0) as usize; let c=*chunk.get(2).unwrap_or(&0) as usize;
-            encoded.push(alphabet[a>>2] as char);
-            encoded.push(alphabet[((a&3)<<4)|(b>>4)] as char);
-            encoded.push(if chunk.len()>1 {alphabet[((b&15)<<2)|(c>>6)] as char} else {'='});
-            encoded.push(if chunk.len()>2 {alphabet[c&63] as char} else {'='});
-        }
-        encoded
+// Serve immutable bundled HTML in the dedicated RequestContext, never in the
+// ordinary site context. A short URL also avoids comparing serialized data URLs
+// during renderer initialization. No file, DNS, or loopback HTTP server needed.
+pub(super) const DOCUMENT:&str="https://hwigoat.localhost/chrome";
+fn html()->&'static str {
+    static HTML:OnceLock<String>=OnceLock::new();
+    HTML.get_or_init(|| {
+        include_str!("../../browser/src/ui.html")
+            .replace("<script>\n'use strict';", "<script>\nwindow.ipc=Object.freeze({postMessage:s=>window.hwigoatChromeSend(s)});\n'use strict';")
+            .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
+            .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Beta 3 개발판")
     })
 }
 pub(super) fn trusted(frame:&Frame)->bool {
-    frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==document()
+    frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
+}
+pub(super) fn register(context:&RequestContext)->bool {
+    let mut factory=ChromeDocument::new();
+    context.register_scheme_handler_factory(Some(&CefString::from("https")),Some(&CefString::from("hwigoat.localhost")),Some(&mut factory))!=0
+}
+wrap_scheme_handler_factory! {
+    struct ChromeDocument {}
+    impl SchemeHandlerFactory {
+        fn create(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_scheme:Option<&CefString>,request:Option<&mut Request>)->Option<ResourceHandler>{
+            use cef::wrapper::stream_resource_handler::StreamResourceHandler;
+            let allowed=frame.is_some_and(|f|f.is_main()!=0)&&request.is_some_and(|r|CefString::from(&r.url()).to_string()==DOCUMENT&&CefString::from(&r.method()).to_string()=="GET");
+            if !allowed {
+                // Never fall back to the network for other paths on this origin.
+                return Some(StreamResourceHandler::new(404,"Not Found".into(),"text/plain".into(),None,None));
+            }
+            let mut bytes=html().as_bytes().to_vec();
+            // CEF copies the buffer in CefStreamReader::CreateForData.
+            let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
+            Some(StreamResourceHandler::new_with_stream("text/html".into(),stream))
+        }
+    }
 }
 pub(super) fn designation()->Option<DictionaryValue>{
     let d=dictionary_value_create()?;
@@ -63,7 +76,12 @@ wrap_render_process_handler! {
         }
         fn on_context_created(&self,browser:Option<&mut Browser>,frame:Option<&mut Frame>,context:Option<&mut V8Context>){
             let (Some(browser),Some(frame),Some(context))=(browser,frame,context) else{return;};
-            if !self.marked.borrow().contains(&browser.identifier()) || !trusted(frame) {return;}
+            if !self.marked.borrow().contains(&browser.identifier()) || frame.is_main()==0 {return;}
+            // V8 can be initialized before the committed URL is observable.
+            // Never grant the capability in an unrelated document. The handler
+            // and browser-process receiver independently require the exact URL.
+            let url=CefString::from(&frame.url()).to_string();
+            if !url.is_empty() && url!="about:blank" && url!=DOCUMENT {return;}
             let Some(global)=context.global() else{return;};
             let mut handler=SendChrome::new(frame.clone());
             let name=CefString::from("hwigoatChromeSend");
@@ -74,10 +92,14 @@ wrap_render_process_handler! {
     }
 }
 wrap_app! {
-    pub(super) struct RenderApp {}
+    pub(super) struct RenderApp { renderer: RenderProcessHandler }
     impl App {
         fn render_process_handler(&self)->Option<RenderProcessHandler>{
-            Some(ChromeRenderer::new(Shared::default()))
+            Some(self.renderer.clone())
         }
     }
+}
+pub(super) fn renderer_app()->App {
+    RenderApp::new(ChromeRenderer::new(Shared::default()))
+
 }

@@ -6,6 +6,7 @@ function previewDisable(){
   document.querySelectorAll('.download-actions button').forEach(b=>{if(b.textContent==='폴더에서 보기'){b.disabled=true;b.title='CEF 개발판: 경로 검증 전';}});
 }
 const originalRender=window.renderState;
+let reportedRender=false;
 const home=document.createElement('section');
 home.id='cefPreviewHome';
 home.style.cssText='display:none;min-height:65vh;align-items:center;justify-content:center;flex-direction:column;gap:18px;padding:24px;text-align:center';
@@ -21,6 +22,7 @@ window.renderState=function(s){
   home.style.display=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview?'flex':'none';
   previewDisable();
   const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='독립 개발판 · 업데이트 비활성화';
+  if(!reportedRender){reportedRender=true;send('ui_rendered');}
 };
 previewDisable();
 const pipButton=document.getElementById('videoEngineButton');

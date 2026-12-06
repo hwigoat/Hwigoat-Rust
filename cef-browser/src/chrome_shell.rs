@@ -13,6 +13,10 @@ pub(super) struct Chrome {
     drawer: Cell<i32>,
     recent: Cell<bool>,
     ready: Cell<bool>,
+    rendered: Cell<bool>,
+    focus_pending: Cell<bool>,
+    loading_tab: Cell<Option<TabId>>,
+    nav_epoch: Cell<u64>,
     last: RefCell<String>,
     closed: RefCell<Vec<Entry>>,
     syncing: Cell<bool>,
@@ -26,15 +30,16 @@ impl Chrome {
         panel.set_to_fill_layout();
         // A distinct in-memory request context, not a site or private-tab context.
         let mut context=request_context_create_context(Some(&RequestContextSettings::default()),None)?;
+        if !chrome_bridge::register(&context){return None;}
         let mut role=chrome_bridge::designation()?;
         let mut client=ChromeClient::new(Shared::downgrade(state));
         let mut view_delegate=ContentDelegate::new();
-        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::document())),Some(&BrowserSettings::default()),Some(&mut role),Some(&mut context),Some(&mut view_delegate))?;
+        let view=browser_view_create(Some(&mut client),Some(&CefString::from(chrome_bridge::DOCUMENT)),Some(&BrowserSettings::default()),Some(&mut role),Some(&mut context),Some(&mut view_delegate))?;
         panel.add_child_view(Some(&mut View::from(&view)));
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
     }
     fn frame(&self)->Option<Frame>{
         let f=self.view.browser()?.main_frame()?;
@@ -47,7 +52,55 @@ impl Chrome {
         if let Some(f)=self.frame(){f.execute_java_script(Some(&CefString::from(source)),None,0);}
     }
     pub(super) fn focus(&self){
-        self.view.request_focus();self.js("window.focusAddress?.()");
+        if !self.rendered.get(){self.focus_pending.set(true);return;}
+        self.focus_pending.set(false);
+        self.view.request_focus();
+        if let Some(host)=self.view.browser().and_then(|b|b.host()){host.set_focus(1);}
+        self.js("window.focusAddress?.()");
+    }
+    pub(super) fn begin_navigation(&self,state:&Shared<State>,url:url::Url){
+        let Some(id)=state.active_tab() else{return;};
+        let epoch=self.nav_epoch.get().wrapping_add(1);
+        self.nav_epoch.set(epoch);
+        self.loading_tab.set(Some(id));
+        self.focus_pending.set(false);
+        self.drawer.set(0);self.recent.set(false);
+        state.panel.section.set(None);
+        self.sync(state); // reveal the actual content BrowserView BEFORE loading
+        let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_string(),0);
+        if post_task(ThreadId::UI,Some(&mut task))==0{self.navigation_failed(state,id,epoch);}
+    }
+    fn navigation_failed(&self,state:&State,id:TabId,epoch:u64){
+        if self.nav_epoch.get()!=epoch||self.loading_tab.get()!=Some(id){return;}
+        self.loading_tab.set(None);
+        self.notice.replace("페이지 엔진이 준비되지 않았습니다. 다시 시도하세요.".into());
+        self.sync(state);
+    }
+    pub(super) fn committed(&self,id:TabId,blank:bool){
+        if !blank&&self.loading_tab.get()==Some(id){self.loading_tab.set(None);}
+    }
+    pub(super) fn load_failed(&self,id:TabId){
+        if self.loading_tab.get()==Some(id){self.loading_tab.set(None);}
+    }
+    fn attempt(&self,state:&Shared<State>,id:TabId,epoch:u64,url:&str,tries:u8){
+        if self.nav_epoch.get()!=epoch||self.loading_tab.get()!=Some(id){return;}
+        if state.active_tab()!=Some(id){self.loading_tab.set(None);self.sync(state);return;}
+        let view=state.views.borrow().get(&id).cloned();
+        if let Some(view)=view
+            && let Some(browser)=view.browser()
+            && let Some(frame)=browser.main_frame()
+            && frame.is_valid()!=0
+        {
+            view.request_focus();
+            if let Some(host)=browser.host(){host.set_focus(1);}
+            frame.load_url(Some(&CefString::from(url)));
+            return;
+        }
+        if tries<40 {
+            let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_owned(),tries+1);
+            if post_delayed_task(ThreadId::UI,Some(&mut task),50)!=0{return;}
+        }
+        self.navigation_failed(state,id,epoch);
     }
     pub(super) fn row(&self)->Panel{self.panel.clone()}
     pub(super) fn set_panel(&self,state:&State,section:Option<Section>){
@@ -74,7 +127,7 @@ impl Chrome {
         let active=tabs.active().unwrap_or(0);
         let private=state.policy_private(active);
         let raw=tabs.get(active).map(|t|t.url.as_str()).unwrap_or(BLANK_TAB);
-        let blank=raw==BLANK_TAB;
+        let blank=raw==BLANK_TAB&&self.loading_tab.get()!=Some(active);
         let profile=state.profile.borrow();
         let panel=state.panel.section.get().is_some();
         let full=state.manual_fullscreen.get()||state.page_fullscreen.get().is_some();
@@ -92,7 +145,7 @@ impl Chrome {
         }).collect()};
         let count=if private{0}else{downloads.entries.values().filter(|d|d.active).count()};
         let h=88+if shortcuts.is_empty(){0}else{30}+if self.recent.get(){340}else{self.drawer.get()};
-        let snap=json!({"tabs":rows,"active":active,"url":if blank{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
+        let snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":true,"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":self.recent.get(),"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
@@ -137,7 +190,14 @@ impl Chrome {
         let target=if id==0{active}else{id};
         match action{
             "ready"=>{self.ready.set(true);self.last.borrow_mut().clear();self.js("window.__hwigoatReadyAck=true;");},
-            "navigate"=>if let Some(url)=typed_address(value){self.drawer.set(0);self.recent.set(false);state.navigate_committed(url);},
+            "ui_rendered" if self.ready.get()=>{
+                if !self.rendered.replace(true){
+                    eprintln!("HWIGOAT_CHROME_READY");
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Beta 3 | CEF UI ready")));}
+                }
+                if self.focus_pending.get(){self.focus();}
+            },
+            "navigate"=>if let Some(url)=typed_address(value){self.notice.borrow_mut().clear();self.begin_navigation(state,url);},
             "open_url_tab"=>if let Some(url)=web_address(value){state.create_tab(url,state.policy_private(active));},
             "new"=>state.act(Action::Add),"private"=>state.act(Action::AddPrivate),
             "select"=>state.act(Action::Select(target)),"close"=>state.close_tab(target),
@@ -210,7 +270,7 @@ wrap_request_handler! {
     struct ChromeRequests {}
     impl RequestHandler {
         fn on_before_browse(&self,_b:Option<&mut Browser>,f:Option<&mut Frame>,r:Option<&mut Request>,_g:i32,_redirect:i32)->i32{
-            i32::from(!f.is_some_and(|f|f.is_main()!=0)||!r.is_some_and(|r|CefString::from(&r.url()).to_string()==chrome_bridge::document()))
+            i32::from(!f.is_some_and(|f|f.is_main()!=0)||!r.is_some_and(|r|CefString::from(&r.url()).to_string()==chrome_bridge::DOCUMENT))
         }
     }
 }
@@ -218,6 +278,12 @@ wrap_life_span_handler! {
     struct ChromeNoPopups {}
     impl LifeSpanHandler {
         fn on_before_popup(&self,_browser:Option<&mut Browser>,_frame:Option<&mut Frame>,_popup_id:i32,_target_url:Option<&CefString>,_target_frame_name:Option<&CefString>,_target_disposition:WindowOpenDisposition,_user_gesture:i32,_popup_features:Option<&PopupFeatures>,_window_info:Option<&mut WindowInfo>,_client:Option<&mut Option<Client>>,_settings:Option<&mut BrowserSettings>,_extra_info:Option<&mut Option<DictionaryValue>>,_no_js:Option<&mut i32>)->i32{1}
+    }
+}
+wrap_task! {
+    struct NavigateContent {state:Weak<State>,id:TabId,epoch:u64,url:String,tries:u8}
+    impl Task {
+        fn execute(&self){if let Some(s)=self.state.upgrade(){let c=s.chrome.borrow().clone();if let Some(c)=c{c.attempt(&s,self.id,self.epoch,&self.url,self.tries);}}}
     }
 }
 wrap_task! {
@@ -233,7 +299,7 @@ wrap_client! {
         fn life_span_handler(&self)->Option<LifeSpanHandler>{Some(ChromeNoPopups::new())}
         fn on_process_message_received(&self,b:Option<&mut Browser>,f:Option<&mut Frame>,source:ProcessId,m:Option<&mut ProcessMessage>)->i32{
             let (Some(s),Some(b),Some(f),Some(m))=(self.state.upgrade(),b,f,m) else{return 0;};
-            if source!=ProcessId::RENDERER||!s.chrome.borrow().as_ref().is_some_and(|c|c.owns(b,f))||CefString::from(&m.name()).to_string()!=chrome_bridge::MESSAGE{return 0;}
+            if source!=ProcessId::RENDERER||CefString::from(&m.name()).to_string()!=chrome_bridge::MESSAGE||!s.chrome.borrow().as_ref().is_some_and(|c|c.owns(b,f)){return 0;}
             let Some(args)=m.argument_list().filter(|a|a.size()==1) else{return 0;};
             let raw=CefString::from(&args.string(0)).to_string();
             if raw.len()>32768{return 0;}
