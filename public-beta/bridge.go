@@ -139,7 +139,11 @@ func runBetaBridge()error{
     prior:=recordedVersion(root)
     if automatic&&prior!="1.2.4"&&prior!="1.2.5"{return errors.New("Public Beta automatic upgrade requires 1.2.4 or 1.2.5")}
     if prior!=""&&prior!="1.2.4"&&prior!="1.2.5"{return errors.New("Public Beta will not replace this installed version")}
-    if !automatic&&prior==""&&exists(filepath.Join(local,"Programs","Hwigoat Rust","Hwigoat Rust.exe")){return errors.New("Unrecognized existing install; refusing overwrite")}
+    if !automatic&&prior==""{
+        for _,p:=range installTargets(filepath.Join(local,"Programs","Hwigoat Rust")){
+            if exists(p){return errors.New("Unrecognized existing install; refusing overwrite")}
+        }
+    }
     key,e:=trustedKey();if e!=nil{return e}
     if strings.TrimSpace(cefPublisherSubject)==""||len(expectedBetaArchiveSHA256)!=64{return errors.New("Public Beta release signing is not configured")}
     log,e:=os.OpenFile(filepath.Join(root,"public-beta-install.log"),os.O_CREATE|os.O_WRONLY|os.O_APPEND,0600);if e!=nil{return e};defer log.Close()

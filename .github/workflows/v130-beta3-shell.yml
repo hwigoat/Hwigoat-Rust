@@ -114,7 +114,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native video fullscreen check failed' }
       - name: Windows native PiP window diagnostic
         id: native-pip
-        continue-on-error: true
+        continue-on-error: ${{ github.ref != 'refs/heads/develop/1.3.0-public-beta-upgrade' }}
         run: |
           & ./cef-browser/tools/smoke-windows.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path -VerifyPip
       - name: Record native PiP diagnostic outcome
@@ -265,3 +265,24 @@ jobs:
           name: Public-Beta-bridge-UNSIGNED-verification-only
           path: beta-bridge-unsigned.exe
           if-no-files-found: error
+
+  rust-security-audit:
+    if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install RustSec audit tool
+        run: cargo install cargo-audit --locked
+      - name: Audit release dependency lockfiles
+        run: |
+          cargo audit --file browser-core/Cargo.lock
+          cargo audit --file cef-browser/Cargo.lock
+
+  public-beta-verification-gate:
+    if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+    needs: [beta2-windows, compare-browsers, rust-security-audit]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record candidate status (not a release)
+        run: echo 'Candidate verification passed. Exact Windows-signed package tests and release approval remain required.' >> "$GITHUB_STEP_SUMMARY"

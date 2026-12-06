@@ -23,7 +23,9 @@ No automatic CEF future-version feed is enabled by this candidate.
 
 1. Complete the Windows candidate workflow, including exact 1.2.4 -> CEF
    bridge test and deliberately failed upgrade rollback. Review PiP outcome
-   separately; the diagnostic step permits a failure. Do not publish if native
+   separately; the shell-only diagnostic permits a failure, but the upgrade
+   branch treats it as mandatory. Its verification gate also requires RustSec
+   audits of both release lockfiles. Do not publish if native
    window, navigation, data migration, fullscreen, security audit or supported
    functionality fails.
 2. On a controlled signing Windows machine, stage the exact verified CEF
