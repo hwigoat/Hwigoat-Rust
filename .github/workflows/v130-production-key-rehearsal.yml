@@ -1,0 +1,301 @@
+name: Hwigoat 1.3.0 production-key Windows rehearsal (no publication)
+on:
+  push:
+    branches: [verify/v1.3.0-existing-update-signer]
+    paths: [.github/workflows/v130-production-key-rehearsal.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  rehearse:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GO111MODULE: 'off'
+      RC_SHA256: d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b68fc232ddfa77b7972dad481a929357bca72f30
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.2.4
+          path: stock124
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify pinned successful Windows candidate run and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = gh api 'repos/hwigoat/Hwigoat-Rust/actions/runs/47668641070' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne 'b68fc232ddfa77b7972dad481a929357bca72f30' -or $run.conclusion -cne 'success') { throw 'Unexpected candidate run' }
+          $artifact = gh api 'repos/hwigoat/Hwigoat-Rust/actions/artifacts/15995654527' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $artifact.digest -cne 'sha256:387ebcbb142fe8add9e4ca2eeacaad85b185f3a1260cffd2653366eb87d38f57' -or $artifact.workflow_run.id -ne 47668641070) { throw 'Unexpected candidate artifact' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-Beta3-shell-Windows-x64-verification-only
+          path: bench-cef
+          run-id: '47668641070'
+          github-token: ${{ github.token }}
+      - name: Install exact public RC into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4/Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8641536 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+            throw 'Public RC installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.4') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned RC failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Verify every candidate file and prepare the exact runtime and bridge
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cef = (Resolve-Path 'bench-cef').Path
+          $expected = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($line in Get-Content (Join-Path $cef 'SHA256SUMS.txt')) {
+            if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid packaged hash line' }
+            $hash = $matches[1]
+            $rel = $matches[2]
+            $file = [IO.Path]::GetFullPath((Join-Path $cef $rel))
+            if (!$file.StartsWith(($cef + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                !$expected.Add($file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $hash) { throw "Candidate file check failed: $rel" }
+          }
+          [void]$expected.Add((Join-Path $cef 'SHA256SUMS.txt'))
+          foreach ($file in Get-ChildItem -LiteralPath $cef -Recurse -File -Force) {
+            if (!$expected.Contains($file.FullName)) { throw 'Unlisted candidate member' }
+          }
+          foreach($name in @('README.md','PIP-TEST.txt','SHA256SUMS.txt','UNSIGNED.txt')) {
+            Remove-Item -LiteralPath (Join-Path $cef $name) -Force
+          }
+          $dist = Join-Path $env:RUNNER_TEMP 'signed-rehearsal-only'
+          New-Item -ItemType Directory -Path $dist | Out-Null
+          $zip = Join-Path $dist 'Hwigoat_Rust_CEF_Preview_v1.3.0_x64.zip'
+          Compress-Archive -Path "$cef/*" -DestinationPath $zip -CompressionLevel Optimal
+          if ((Get-Item $zip).Length -gt 384MB) { throw 'CEF runtime exceeds the verified bound' }
+          $launcher = Join-Path $env:RUNNER_TEMP 'Hwigoat Rust.exe'
+          go build -trimpath -ldflags '-s -w -H=windowsgui' -o $launcher ./public-beta/launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher compile failed' }
+          ./auto-patch/prepare-ci.ps1
+          python public-beta/prepare.py patch-work $launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge preparation failed' }
+          $pin = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ([Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Updater trust key missing' }
+          Push-Location patch-work
+          try {
+            go build -tags cefota -trimpath -ldflags "-s -w -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY -X main.expectedBetaArchiveSHA256=$pin" -o (Join-Path $dist 'Hwigoat_Rust_Setup_v1.3.0_x64.exe') .
+            if ($LASTEXITCODE -ne 0) { throw 'Production candidate bridge compile failed' }
+          } finally { Pop-Location }
+          "SIGNED_DIST=$dist" >> $env:GITHUB_ENV
+          "REHEARSAL_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+          "HWIGOAT_BETA_TEST_LOCAL=$(Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install')" >> $env:GITHUB_ENV
+      - name: Prepare signing dependency and fetch the pinned public 1.2.4 signature
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install cryptography
+          if ($LASTEXITCODE -ne 0) { throw 'Signing dependencies unavailable' }
+          $base = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4'
+          Invoke-WebRequest "$base/update.json" -OutFile "$env:RUNNER_TEMP/update124.json"
+          Invoke-WebRequest "$base/update.sig" -OutFile "$env:RUNNER_TEMP/update124.sig"
+          if ((Get-FileHash "$env:RUNNER_TEMP/update124.json").Hash -ine '15e143f149a427fb50ea00704b2ab7ca4a044ac677ce7c006fbb67114de1a5ed' -or
+              (Get-FileHash "$env:RUNNER_TEMP/update124.sig").Hash -ine '7d7d98a96625d56c8b28fc8d694891e60e866fb358ec6797ef37f488d6da5052') { throw '1.2.4 public signature pin mismatch' }
+      - name: Sign the exact candidate in the isolated runner
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import base64, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+          root = Path(os.environ["RUNNER_TEMP"])
+          key = Ed25519PublicKey.from_public_bytes(base64.b64decode(os.environ["UPDATE_PUBLIC_KEY"], validate=True))
+          key.verify(base64.b64decode((root / "update124.sig").read_bytes(), validate=True), (root / "update124.json").read_bytes())
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Trust key does not match public 1.2.4' }
+          python public-beta/sign_bundle.py $env:SIGNED_DIST
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime manifest signing failed' }
+          python ci/sign_release.py 1.3.0 $env:SIGNED_DIST
+          if ($LASTEXITCODE -ne 0) { throw 'Installer manifest signing failed' }
+      - name: Exercise stock 1.2.4 discovery with the private signed feed fixture
+        working-directory: stock124
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work124
+          foreach ($v in @('103','104','105','106','107','108','110','111','112','120','121','122','123','124')) {
+            python "ci/prepare_$v.py" work124
+            if ($LASTEXITCODE -ne 0) { throw "Stock source preparation failed: $v" }
+          }
+          Set-Content -LiteralPath work124/prebuilt.exe -Value 'test harness only' -Encoding ascii
+          @'
+          package main
+          
+          import (
+           "bytes"
+           "errors"
+           "os"
+           "path/filepath"
+           "strings"
+           "testing"
+          )
+          
+          func TestSignedReleaseFixture(t *testing.T) {
+           key, err := trustedKey()
+           if err != nil { t.Fatal(err) }
+           root:=t.TempDir()
+           if err=writeInstalledVersion(root,"1.2.4"); err!=nil { t.Fatal(err) }
+           dir:=os.Getenv("SIGNED_DIST")
+           name:=installerName("1.3.0")
+           if dir=="" { t.Fatal("Missing signed release") }
+           feed:=[]byte("[{\"tag_name\":\"v1.3.0\",\"draft\":true,\"assets\":[{\"name\":\"update.json\"},{\"name\":\"update.sig\"},{\"name\":\""+name+"\"}]},{\"tag_name\":\"v1.2.5\",\"draft\":true,\"assets\":[{\"name\":\"update.json\"},{\"name\":\"update.sig\"},{\"name\":\""+installerName("1.2.5")+"\"}]}]")
+           wanted:=releaseBase+"v1.3.0/"
+           downloadMode:="ok"
+           fetch:=func(url string, limit int64)([]byte,error) {
+            if url==releaseAPI { return feed,nil }
+            if !strings.HasPrefix(url,wanted) { return nil,errors.New("Unexpected fixture URL") }
+            n:=strings.TrimPrefix(url,wanted)
+            switch n { case "update.json","update.sig",name: default: return nil,errors.New("Unexpected fixture asset") }
+            if n==name && downloadMode=="missing" { return nil,os.ErrNotExist }
+            b,e:=os.ReadFile(filepath.Join(dir,n))
+            if e!=nil { return nil,e }
+            if int64(len(b))>limit { return nil,errors.New("Oversize fixture") }
+            if n==name && downloadMode=="corrupt" { b[0]^=1 }
+            return b,nil
+           }
+           report:=func(string,string,string){}
+           m,e:=prepareUpgrade(root,key,fetch,report)
+           if e!=nil || m.Version!="" { t.Fatal("A draft must not be installable",m,e) }
+           feed=bytes.Replace(feed,[]byte("\"draft\":true"),[]byte("\"draft\":false"),1)
+           for _, mode :=range []string{"missing","corrupt","ok"} {
+            downloadMode=mode
+            m,e=prepareUpgrade(root,key,fetch,report)
+            if mode!="ok" {
+             if e==nil { t.Fatal("Accepted "+mode+" asset") }
+             if _,_,e=pending(root,key,"1.2.4");e==nil{t.Fatal("Staged "+mode+" asset")}
+            } else if e!=nil||m.Version!="1.3.0" { t.Fatal("Stock staging rejected signed release",e) }
+           }
+           _, staged,e:=pending(root,key,"1.2.4");if e!=nil { t.Fatal(e) }
+           file,e:=os.ReadFile(staged);if e!=nil {t.Fatal(e)}
+           if e=os.WriteFile(filepath.Join(os.Getenv("RUNNER_TEMP"),"staged-beta.exe"),file,0600);e!=nil { t.Fatal(e) }
+           t.Log("Exact 1.2.4 source on a private fixture staged the real signed installer; drafts, missing and tampered bytes rejected")
+          }
+          '@ | Set-Content -LiteralPath work124/production_stock_test.go -Encoding utf8NoBOM
+          Push-Location work124
+          try {
+            go test -v -ldflags "-X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY" -run '^TestSignedReleaseFixture$' -count=1 .
+            if ($LASTEXITCODE -ne 0) { throw 'Stock discovery or staging failed' }
+          } finally { Pop-Location }
+      - name: Apply exact production-signed bytes and verify rollback and profile
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          package main
+          
+          import (
+           "archive/zip"
+           "bytes"
+           "errors"
+           "os"
+           "os/exec"
+           "path/filepath"
+           "testing"
+          )
+          
+          func TestSignedTransitionRehearsal(t *testing.T) {
+           local:=os.Getenv("HWIGOAT_BETA_TEST_LOCAL")
+           dir:=os.Getenv("SIGNED_DIST")
+           launcher:=os.Getenv("REHEARSAL_LAUNCHER")
+           staged:=filepath.Join(os.Getenv("RUNNER_TEMP"),"staged-beta.exe")
+           if local==""||dir==""||launcher==""{t.Fatal("Missing rehearsal input")}
+           t.Setenv("LOCALAPPDATA",local)
+           t.Setenv("HWIGOAT_AUTOMATIC","1")
+           root:=filepath.Join(local,"HwigoatRustSetup")
+           old:=filepath.Join(installDir(filepath.Join(local,"Programs","Hwigoat Rust")),"Hwigoat Rust.exe")
+           if recordedVersion(root)!="1.2.4"{t.Fatal("Wrong base release")}
+           oldHash,e:=fileHash(old);if e!=nil{t.Fatal(e)}
+           session:=filepath.Join(local,"HwigoatRust","session.json")
+           legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":false}`)
+           if e=os.WriteFile(session,legacy,0600);e!=nil{t.Fatal(e)}
+           archive:=filepath.Join(dir,assetName(betaVersion,true))
+           z,e:=zip.OpenReader(archive);if e!=nil{t.Fatal(e)};defer z.Close()
+           hash,e:=fileHash(launcher);if e!=nil{t.Fatal(e)}
+           marker:=errors.New("intentional post-replacement check failure")
+           checks:=betaChecks{
+            shell:func(exe string)error{if e:=smokeCEF(exe);e!=nil{return e};return checkIsolatedShell(exe)},
+            installed:func(string)error{return marker},
+           }
+           if e=installVerifiedBeta(local,root,&z.Reader,launcher,hash,checks);e==nil||!bytes.Contains([]byte(e.Error()),[]byte(marker.Error())){t.Fatal("Did not reach the intentional rollback trigger",e)}
+           if recordedVersion(root)!="1.2.4"||verifyHash(old,oldHash)!=nil{t.Fatal("Rollback left the old launcher or ledger modified")}
+           if log,e:=exec.Command(staged,"--automatic","--bundle-dir",dir).CombinedOutput();e!=nil{t.Fatalf("Exact signed installer failed: %v: %s",e,log)}
+           if recordedVersion(root)!="1.3.0"||verifyHash(old,hash)!=nil||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Install or recovery binary verification failed")}
+           original,e:=os.ReadFile(session);if e!=nil||!bytes.Equal(original,legacy){t.Fatal("Legacy preferences changed",e)}
+           profile,e:=os.ReadFile(filepath.Join(local,"HwigoatRust-Cef","browser.json"));if e!=nil||!containsImportedMetadata(profile){t.Fatal("Selected metadata was not migrated",e)}
+           t.Log("Real production-key installer and runtime applied; forced post-replacement rollback and preserved data verified")
+          }
+          '@ | Set-Content -LiteralPath patch-work/production_bridge_test.go -Encoding utf8NoBOM
+          Push-Location patch-work
+          try {
+            go test -v -tags cefota -run '^TestSignedTransitionRehearsal$' -count=1 .
+            if ($LASTEXITCODE -ne 0) { throw 'Production-signed transition rehearsal failed' }
+          } finally { Pop-Location }
+      - name: Relaunch through the existing shortcut target and observe the real shell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:LOCALAPPDATA = $env:HWIGOAT_BETA_TEST_LOCAL
+          $base = Join-Path $env:LOCALAPPDATA 'Programs/Hwigoat Rust'
+          $cef = Join-Path $base 'cef-engines/1.3.0/HwigoatRustCef.exe'
+          $p = Start-Process -FilePath $env:BENCH_RC -PassThru
+          $until = [DateTime]::UtcNow.AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 250
+            if ($p.HasExited) { throw 'Compatibility launcher exited before readiness' }
+            $window = Get-Process -Name HwigoatRustCef -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $cef -and $_.MainWindowTitle -like '*CEF UI ready' } |
+              Select-Object -First 1
+          } until ($window -or [DateTime]::UtcNow -ge $until)
+          if (!$window) { throw 'Updated window did not reach readiness from old shortcut' }
+          if (!$window.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Updated browser did not exit normally' }
+          "PASS: exact existing-key package; stock discovery fixture; Windows data, rollback and normal relaunch. No assets uploaded or release changed." >> $env:GITHUB_STEP_SUMMARY
+      - name: Remove private rehearsal artifacts
+        if: always()
+        run: |
+          if ($env:SIGNED_DIST) { Remove-Item -LiteralPath $env:SIGNED_DIST -Recurse -Force -ErrorAction SilentlyContinue }
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'staged-beta.exe') -Force -ErrorAction SilentlyContinue
