@@ -95,7 +95,8 @@ impl Probe {
             }
             2 if phase_title == "moved-ok" => {
                 let target = window[1].as_ref().ok_or("destination window missing before close")?;
-                if view.window().is_none_or(|host| host.window_handle() != target.window_handle()) {
+                let mut target_view = View::from(target);
+                if view.window().is_none_or(|host| host.is_same(Some(&mut target_view)) == 0) {
                     return Err("the view did not adopt the destination window");
                 }
                 self.phase.set(3);
