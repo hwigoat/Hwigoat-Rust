@@ -136,6 +136,52 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-native-omnibox-") as temporary,
         time.sleep(0.6)
         if not fixture.loaded_once(trial, 1):
             raise RuntimeError("One native Enter issued more than one navigation")
+        # Exercise both branches of the toolbar Back action with actual
+        # mouse input and two distinct, non-cacheable pages in the same tab.
+        client_rect = support.bind(u,"GetClientRect",W.BOOL,W.HWND,C.POINTER(W.RECT))
+        client_to_screen = support.bind(u,"ClientToScreen",W.BOOL,W.HWND,C.POINTER(W.POINT))
+        get_dpi = support.bind(u,"GetDpiForWindow",W.UINT,W.HWND)
+        def click_toolbar(mode):
+            r=W.RECT()
+            dpi=get_dpi(hwnd)
+            if not dpi or not client_rect(hwnd,C.byref(r)):
+                raise RuntimeError("Could not measure native toolbar")
+            inset=round(26*dpi/96)
+            p=W.POINT(inset if mode=="back" else r.right-inset,round(64*dpi/96))
+            if not client_to_screen(hwnd,C.byref(p)) or not owns_target(from_point(p)):
+                raise RuntimeError("Toolbar pointer target does not belong to browser")
+            if wid.foreground()!=hwnd or not set_cursor(p.x,p.y):
+                raise RuntimeError("Could not point to foreground toolbar")
+            time.sleep(0.12)
+            mouse_event(0x0002)
+            time.sleep(0.08)
+            mouse_event(0x0004)
+        def wait_for(pred, message):
+            until=time.monotonic()+12
+            while time.monotonic()<until and app.poll() is None:
+                if pred():
+                    return
+                time.sleep(0.075)
+            raise RuntimeError(message)
+        wid.navigate(hwnd,fixture.address(trial,2))
+        page_b=fixture.wait(trial,2)
+        if not page_b:
+            raise RuntimeError("Second fixture page did not paint")
+        wait_for(lambda:wid.get_color(hwnd)==support.rgb(2),"Second fixture page not visible")
+        click_toolbar("settings")
+        wait_for(lambda:"settings: opened" in trace_text()
+                 and wid.get_color(hwnd) not in (None,support.rgb(1),support.rgb(2)),
+                 "Native toolbar menu did not show Settings over the current page")
+        click_toolbar("back")
+        wait_for(lambda:"navigation: back dismissed panel" in trace_text()
+                 and wid.get_color(hwnd)==support.rgb(2),
+                 "First Back did not dismiss Settings to the same page")
+        if not fixture.loaded_once(trial,2):
+            raise RuntimeError("Settings Back unexpectedly reloaded a fixture page")
+        click_toolbar("back")
+        wait_for(lambda:wid.get_color(hwnd)==support.rgb(1),
+                 "Second Back did not navigate normal site history back to page A")
+        print("PASS: real toolbar Back returned to the same page from Settings, then navigated site history.")
         click_caption("close")
         if app.wait(timeout=12) != 0 or "caption-native: close requested" not in trace_text():
             raise RuntimeError("Native close button did not close the browser cleanly")

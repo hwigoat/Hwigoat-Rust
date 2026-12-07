@@ -915,10 +915,28 @@ impl State {
                     if section == Section::Settings {
                         self.update.borrow_mut().poll();
                     }
-                    self.page_panel((self.panel.section.get() != Some(section)).then_some(section));
+                    let next = (self.panel.section.get() != Some(section)).then_some(section);
+                    self.page_panel(next);
+                    if next == Some(Section::Settings) {
+                        chrome_bridge::trace("settings: opened");
+                    }
                 }
             }
-            Action::ClosePanel => self.page_panel(None),
+            Action::Back if self.panel.section.get().is_some() => {
+                // The panel is app chrome, not an entry in the site's history.
+                chrome_bridge::trace("navigation: back dismissed panel");
+                self.act(Action::ClosePanel);
+            }
+            Action::ClosePanel => {
+                let was_open = self.panel.section.get().is_some();
+                self.page_panel(None);
+                if was_open {
+                    let view = self.active_tab().and_then(|id| self.views.borrow().get(&id).cloned());
+                    if let Some(view) = view {
+                        view.request_focus();
+                    }
+                }
+            }
             Action::OpenBookmark(i) => self.history_open(i, true),
             Action::OpenHistory(i) => self.history_open(i, false),
             Action::RemoveBookmark(i) => {
