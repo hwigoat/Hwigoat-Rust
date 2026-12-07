@@ -14,6 +14,9 @@ mod beta_profile;
 mod beta_update;
 #[path = "omnibox_view.rs"]
 mod omnibox_view;
+#[cfg(target_os = "windows")]
+#[path = "reparent_probe.rs"]
+mod reparent_probe;
 use crate::{
     BLANK_TAB, Pressure, TabId, Tabs, content_address, launch::Launch, metrics::Ledger, pip,
     typed_address, web_address,
@@ -1419,6 +1422,11 @@ wrap_browser_process_handler! {
     struct Start { state: Shared<State> }
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
+            #[cfg(target_os = "windows")]
+            if self.state.fixture_origin.is_some() && std::env::var_os("HWIGOAT_REPARENT_PROBE").is_some() {
+                reparent_probe::start(&self.state);
+                return;
+            }
             let mut delegate = LabWindow::new(self.state.clone());
             if window_create_top_level(Some(&mut delegate)).is_none() {
                 self.state.failed.set(true);
