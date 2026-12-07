@@ -29,7 +29,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     old:=filepath.Join(installDir(base),"Hwigoat Rust.exe")
     oldHash,e:=fileHash(old);if e!=nil{t.Fatal(e)}
     session:=filepath.Join(local,"HwigoatRust","session.json")
-    legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":false}`)
+    legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":true}`)
     if e=os.WriteFile(session,legacy,0600);e!=nil{t.Fatal(e)}
     // A standalone Beta 3 run on the same account must not suppress the
     // migration, or have its own preferences overwritten by the installer.
@@ -86,6 +86,14 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     original,e:=os.ReadFile(session);if e!=nil||string(original)!=string(legacy){t.Fatal("Legacy profile changed")}
     data,e:=os.ReadFile(installedFile)
     if e!=nil||!containsImportedMetadata(data){t.Fatal("Installed profile missing legacy bookmark, history or theme",e)}
+    var preference struct {
+        AutoUpdate *bool `json:"auto_update"`
+        Origin string `json:"cef_auto_update_origin"`
+    }
+    if e=json.Unmarshal(data,&preference);e!=nil || preference.AutoUpdate==nil || !*preference.AutoUpdate || preference.Origin!="legacy" {
+        t.Fatal("Installed shell discarded the legacy automatic update preference",e)
+    }
+    t.Log("PASS: legacy automatic-update preference survived the installed CEF shell")
     untouched,e:=os.ReadFile(previewFile)
     if e!=nil||!bytes.Equal(untouched,preview){t.Fatal("Standalone preview preferences changed",e)}
 }

@@ -984,7 +984,7 @@ impl State {
                     match a {
                         Action::ToggleTheme => p.saved.light = !p.saved.light,
                         Action::ToggleRestore => p.toggle_restore(),
-                        Action::ToggleAutoUpdate => p.saved.auto_update = !p.saved.auto_update,
+                        Action::ToggleAutoUpdate => p.toggle_installed_auto_update(),
                         _ => {}
                     }
                     p.save();
@@ -1004,14 +1004,20 @@ impl State {
                 }
             }
             Action::CheckUpdate => {
-                if self.fixture_origin.is_none() && self.chrome.borrow().is_none() {
+                if self.fixture_origin.is_none()
+                    && self.chrome.borrow().is_none()
+                    && self.profile.borrow().as_ref().is_some_and(Profile::is_preview)
+                {
                     self.update.borrow_mut().start();
                     self.panel.refresh_update(self);
                     self.schedule_update();
                 }
             }
             Action::RestartUpdate => {
-                if self.fixture_origin.is_none() && self.chrome.borrow().is_none() {
+                if self.fixture_origin.is_none()
+                    && self.chrome.borrow().is_none()
+                    && self.profile.borrow().as_ref().is_some_and(Profile::is_preview)
+                {
                     let restart = self.update.borrow_mut().request_restart();
                     self.panel.refresh_update(self);
                     self.schedule_update();
@@ -1418,7 +1424,7 @@ wrap_window_delegate! {
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();
-            if self.state.profile.borrow().as_ref().is_some_and(|p| p.saved.auto_update) {
+            if self.state.profile.borrow().as_ref().is_some_and(|p| p.is_preview() && p.saved.auto_update) {
                 self.state.act(Action::CheckUpdate);
             }
         }

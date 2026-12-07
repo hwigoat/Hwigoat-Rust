@@ -14,6 +14,7 @@ const MAX_HISTORY: usize = 500;
 const MAX_BOOKMARKS: usize = 500;
 const PREVIEW_PROFILE_NAME: &str = "HwigoatRust-Cef-Beta3";
 const INSTALLED_PROFILE_NAME: &str = "HwigoatRust-Cef";
+const AUTO_UPDATE_ORIGIN: &str = "cef_auto_update_origin";
 
 #[derive(Clone, Copy)]
 enum ProfileKind {
@@ -38,6 +39,7 @@ fn profile_kind(data: &Path, executable: &Path) -> ProfileKind {
 pub(super) struct Profile {
     pub(super) root: PathBuf,
     pub(super) saved: Saved,
+    kind: ProfileKind,
     tx: Option<mpsc::Sender<Saved>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -118,10 +120,11 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
         history:entries(&old.history,MAX_HISTORY),
         shortcuts:entries(&old.shortcuts,50),
         light:old.light,
-        auto_update:false,
+        auto_update:old.auto_update,
         native_frame:false,
         ..Default::default()
     };
+    imported.extras.insert(AUTO_UPDATE_ORIGIN.into(), "legacy".into());
     // Open at most the supported number of tabs from the first legacy window.
     // The full original session remains available for recovery.
     let (tabs,selected)=old.windows.first().map(|w|(&w.tabs,w.active)).unwrap_or((&old.tabs,old.active));
@@ -187,7 +190,13 @@ impl Profile {
             import_legacy_once(data, &pref)?;
         }
         let mut saved = load_session(&pref)?;
-        saved.auto_update=false; // isolated unsigned development build
+        // Preserve the installed preference, not permission to run an
+        // updater. A missing origin on an older CEF profile is ambiguous:
+        // retain its saved value instead of undoing a possible opt-out.
+        if matches!(kind, ProfileKind::Preview) {
+            saved.auto_update = false;
+            saved.extras.remove(AUTO_UPDATE_ORIGIN);
+        }
         saved.history.retain(|entry| durable_site(&entry.url));
         saved.bookmarks.retain(|entry| durable_site(&entry.url));
         saved.history.truncate(MAX_HISTORY);
@@ -196,9 +205,21 @@ impl Profile {
         Ok(Self {
             root,
             saved,
+            kind,
             tx: Some(tx),
             worker: Some(worker),
         })
+    }
+
+    pub(super) fn is_preview(&self) -> bool {
+        matches!(self.kind, ProfileKind::Preview)
+    }
+
+    pub(super) fn toggle_installed_auto_update(&mut self) {
+        if !self.is_preview() {
+            self.saved.auto_update = !self.saved.auto_update;
+            self.saved.extras.insert(AUTO_UPDATE_ORIGIN.into(), "explicit".into());
+        }
     }
 
     pub(super) fn site_cache(&self) -> PathBuf {
@@ -344,6 +365,9 @@ mod tests {
         {
             let mut preview = Profile::open_in(&dir, preview_kind).unwrap();
             assert!(preview.saved.bookmarks.is_empty());
+            preview.toggle_installed_auto_update();
+            assert!(!preview.saved.auto_update);
+            assert!(!preview.saved.extras.contains_key(AUTO_UPDATE_ORIGIN));
             preview.toggle_bookmark("https://example.org/preview", "Preview bookmark");
         }
         let preview_prefs = dir.join(PREVIEW_PROFILE_NAME).join("browser.json");
@@ -351,7 +375,8 @@ mod tests {
         {
             let mut p=Profile::open_in(&dir, installed_kind).unwrap();
             assert!(p.saved.light);
-            assert!(!p.saved.auto_update);
+            assert!(p.saved.auto_update);
+            assert_eq!(p.saved.extras[AUTO_UPDATE_ORIGIN], "legacy");
             assert_eq!(p.saved.bookmarks.len(),1);
             assert_eq!(p.saved.history.len(),1);
             assert_eq!(p.saved.shortcuts.len(),1);
@@ -359,16 +384,54 @@ mod tests {
             assert_eq!(p.restore().unwrap().active,0);
             assert!(!p.saved.extras.contains_key("unknown_secret"));
             p.saved.light=false;
+            p.toggle_installed_auto_update();
             p.save();
         }
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
         let p=Profile::open_in(&dir, installed_kind).unwrap();
         assert!(!p.saved.light);
+        assert!(!p.saved.auto_update);
+        assert_eq!(p.saved.extras[AUTO_UPDATE_ORIGIN], "explicit");
         drop(p);
         assert_eq!(fs::read(preview_prefs).unwrap(), preview_original);
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn keeps_legacy_opt_out_and_never_reinterprets_older_cef_opt_out() {
+        let dir = std::env::temp_dir().join(format!(
+            "hwigoat-auto-pref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(dir.join("HwigoatRust")).unwrap();
+        let legacy = dir.join("HwigoatRust/session.json");
+        fs::write(&legacy, br#"{"auto_update":false}"#).unwrap();
+        let pref = dir.join(INSTALLED_PROFILE_NAME).join("browser.json");
+        {
+            let p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+            assert!(!p.saved.auto_update);
+            assert_eq!(p.saved.extras[AUTO_UPDATE_ORIGIN], "legacy");
+        }
+        // Earlier development builds wrote a false value without provenance.
+        // Neither that value nor an explicit older opt-out should be promoted.
+        fs::write(&legacy, br#"{"auto_update":true}"#).unwrap();
+        fs::write(&pref, br#"{"auto_update":false}"#).unwrap();
+        {
+            let mut p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+            assert!(!p.saved.auto_update);
+            assert!(!p.saved.extras.contains_key(AUTO_UPDATE_ORIGIN));
+            p.toggle_installed_auto_update();
+            p.save();
+        }
+        {
+            let p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+            assert!(p.saved.auto_update);
+            assert_eq!(p.saved.extras[AUTO_UPDATE_ORIGIN], "explicit");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn saves_isolated_bookmarks_settings_and_tabs_but_not_sensitive_visits() {
         let dir = std::env::temp_dir().join(format!(
