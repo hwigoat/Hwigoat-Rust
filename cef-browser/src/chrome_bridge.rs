@@ -32,6 +32,10 @@ fn build_html(source:&str)->String {
             .replacen("</style>",&format!("\n{}\n</style>",include_str!("chrome_public_beta.css")),1)
             .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
             .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
+            .replace(
+                "시크릿 탭은 일반 프로필과 분리된 WebView2 InPrivate 모드를 사용합니다. 방문 기록·세션 복원에 저장되지 않습니다. 다운로드한 파일은 남으며 웹사이트 및 네트워크 관리자는 활동을 볼 수 있습니다.",
+                "시크릿 탭은 일반 탭과 쿠키 및 사이트 저장소를 공유하지 않으며, 방문 기록과 탭 복원에 남지 않습니다. 현재 CEF 개발판은 시크릿 탭 다운로드를 지원하지 않습니다. 웹사이트나 네트워크 관리자로부터 활동을 숨기지는 않습니다.",
+            )
             .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Public Beta")
 }
 pub(super) fn trusted(frame:&Frame)->bool {
