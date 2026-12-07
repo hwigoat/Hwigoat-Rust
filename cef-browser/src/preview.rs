@@ -692,6 +692,7 @@ impl State {
     }
     fn close_tab(self: &Shared<Self>, id:TabId){
         if self.downloads.borrow().active_for(id){return;}
+        self.downloads.borrow_mut().close_owner(id);
         let active=self.active_tab();
         let next=if active==Some(id){self.tabs.borrow().adjacent_to(id)}else{active};
         let entry=self.tabs.borrow().get(id).map(|t|Entry{url:t.url.to_string(),title:self.captions.borrow().get(&id).cloned().unwrap_or_default()});
@@ -947,7 +948,7 @@ impl State {
                 self.repaint_panel();
             }
             Action::Download(id, op) => {
-                let callback = self.downloads.borrow().control(id);
+                let callback = self.downloads.borrow().control(id, op);
                 if let Some(callback) = callback {
                     match op {
                         DownloadOperation::Pause => callback.pause(),

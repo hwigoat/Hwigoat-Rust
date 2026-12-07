@@ -251,12 +251,12 @@ impl NativePanel {
                         append(&rows, &label);
                         self.download_labels.borrow_mut().insert(id, label);
                     }
-                    if entry.active {
-                        for (label, op) in [
-                            ("일시 정지", Operation::Pause),
-                            ("계속", Operation::Resume),
-                            ("취소", Operation::Cancel),
-                        ] {
+                    for (label, op) in [
+                        ("일시 정지", Operation::Pause),
+                        ("계속", Operation::Resume),
+                        ("취소", Operation::Cancel),
+                    ] {
+                        if entry.supports(op) {
                             super::append_button(state, &rows, label, Action::Download(id, op));
                         }
                     }

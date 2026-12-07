@@ -152,7 +152,7 @@ impl Chrome {
         let downloads=state.downloads.borrow();
         let dl:Vec<_>=if private||!(self.recent.get()||panel&&self.section.get()=="downloads"){vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
             let status=match d.status{"Complete"=>"complete","Canceled"=>"cancelled","Interrupted"=>"interrupted","Paused"=>"paused",_=>"downloading"};
-            json!({"id":id,"name":d.name,"status":status,"received":d.received,"total":d.total,"can_resume":d.paused,"can_reveal":d.completed_path.is_some()})
+            json!({"id":id,"name":d.name,"status":status,"received":d.received,"total":d.total,"can_resume":d.supports(DownloadOperation::Resume),"can_reveal":d.completed_path.is_some()})
         }).collect()};
         let count=if private{0}else{downloads.entries.values().filter(|d|d.active).count()};
         let h=88+if shortcuts.is_empty(){0}else{30}+if self.recent.get(){340}else{self.drawer.get()};

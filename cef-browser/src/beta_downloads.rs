@@ -22,7 +22,8 @@ pub(super) struct Download {
     pub(super) total:i64,
     pub(super) status: &'static str,
     pub(super) active: bool,
-    pub(super) paused: bool,
+    paused: bool,
+    retryable_interruption: bool,
     callback: Option<DownloadItemCallback>,
     pub(super) completed_path: Option<PathBuf>,
 }
@@ -31,6 +32,26 @@ pub(super) struct Download {
 pub(super) struct Downloads {
     pub(super) entries: BTreeMap<u32, Download>,
     admitted: BTreeSet<u32>,
+}
+
+impl Download {
+    pub(super) fn supports(&self, op: Operation) -> bool {
+        self.callback.is_some() && match op {
+            Operation::Pause => self.active && !self.paused,
+            Operation::Resume => self.paused || self.retryable_interruption,
+            Operation::Cancel => self.active || self.retryable_interruption,
+        }
+    }
+}
+
+// CEF exposes a reason and an operation callback, but not CanResume.
+// Only offer a user-initiated attempt for transient network errors; the
+// Chromium download manager still decides whether a retry is possible.
+fn retryable_network_interruption(reason: DownloadInterruptReason) -> bool {
+    matches!(reason, DownloadInterruptReason::NETWORK_FAILED
+        | DownloadInterruptReason::NETWORK_TIMEOUT
+        | DownloadInterruptReason::NETWORK_DISCONNECTED
+        | DownloadInterruptReason::NETWORK_SERVER_DOWN)
 }
 
 impl Downloads {
@@ -51,6 +72,7 @@ impl Downloads {
                 status: "Choose destination",
                 active: true,
                 paused: false,
+                retryable_interruption: false,
                 callback: None,
                 completed_path: None,
             },
@@ -67,7 +89,8 @@ impl Downloads {
             self.admitted.remove(&id);
         }
     }
-    pub(super) fn update(&mut self, item: &DownloadItem, callback: Option<DownloadItemCallback>) {
+    pub(super) fn update(&mut self, item: &DownloadItem, callback: Option<DownloadItemCallback>, owner_available: bool) {
+        if item.is_valid() == 0 { return; }
         let id = item.id();
         if !self.admitted.contains(&id) {
             return;
@@ -81,6 +104,9 @@ impl Downloads {
         let paused = item.is_paused() != 0;
         entry.active = !complete && !cancelled && !interrupted;
         entry.paused = paused && entry.active;
+        entry.retryable_interruption = interrupted && !complete && !cancelled
+            && owner_available && item.received_bytes() > 0
+            && retryable_network_interruption(item.interrupt_reason());
         entry.status = if complete {
             "Complete"
         } else if cancelled {
@@ -100,7 +126,7 @@ impl Downloads {
         entry.percent = u32::try_from(item.percent_complete())
             .ok()
             .filter(|p| *p <= 100);
-        entry.callback = if entry.active { callback } else { None };
+        entry.callback = if entry.active || entry.retryable_interruption { callback } else { None };
     }
     pub(super) fn clear_finished(&mut self){
         self.entries.retain(|_,d|d.active);
@@ -114,8 +140,16 @@ impl Downloads {
     pub(super) fn allowed(&self, id: u32) -> bool {
         self.admitted.contains(&id)
     }
-    pub(super) fn control(&self, id: u32) -> Option<DownloadItemCallback> {
-        self.entries.get(&id)?.callback.clone()
+    pub(super) fn control(&self, id: u32, op: Operation) -> Option<DownloadItemCallback> {
+        let entry = self.entries.get(&id)?;
+        if !entry.supports(op) { return None; }
+        entry.callback.clone()
+    }
+    pub(super) fn close_owner(&mut self, tab: TabId) {
+        for entry in self.entries.values_mut().filter(|entry| entry.owner == tab && entry.retryable_interruption) {
+            entry.retryable_interruption = false;
+            entry.callback = None;
+        }
     }
 }
 
@@ -237,6 +271,7 @@ wrap_download_handler! {
         }
         fn on_before_download(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, suggested: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
             if self.allowed && let (Some(state), Some(item), Some(callback)) = (self.state.upgrade(), item, callback)
+                && item.is_valid() != 0
                 && target_is_allowed(&state, &CefString::from(&item.url()).to_string())
             {
                 state.downloads.borrow_mut().begin(item.id(), self.tab, &suggested.map(ToString::to_string).unwrap_or_default());
@@ -248,13 +283,15 @@ wrap_download_handler! {
         }
         fn on_download_updated(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, callback: Option<&mut DownloadItemCallback>) {
             let (Some(state), Some(item)) = (self.state.upgrade(), item) else { return; };
+            if item.is_valid() == 0 { return; }
             if !self.allowed {
                 if let Some(callback) = callback { callback.cancel(); }
                 return;
             }
             let mut downloads = state.downloads.borrow_mut();
             if downloads.allowed(item.id()) {
-                downloads.update(item, callback.cloned());
+                let owner_available = state.tabs.borrow().get(self.tab).is_some();
+                downloads.update(item, callback.cloned(), owner_available);
                 let active = downloads.active_for(self.tab);
                 drop(downloads);
                 state.tabs.borrow_mut().set_hold(self.tab, crate::Hold::Download, active);
@@ -279,10 +316,24 @@ mod tests {
     }
 
     #[test]
+    fn only_transient_network_interruptions_are_retry_candidates() {
+        for reason in [DownloadInterruptReason::NETWORK_FAILED, DownloadInterruptReason::NETWORK_TIMEOUT,
+                       DownloadInterruptReason::NETWORK_DISCONNECTED, DownloadInterruptReason::NETWORK_SERVER_DOWN] {
+            assert!(retryable_network_interruption(reason));
+        }
+        for reason in [DownloadInterruptReason::NONE, DownloadInterruptReason::FILE_ACCESS_DENIED,
+                       DownloadInterruptReason::FILE_HASH_MISMATCH, DownloadInterruptReason::NETWORK_INVALID_REQUEST,
+                       DownloadInterruptReason::SERVER_NO_RANGE, DownloadInterruptReason::USER_CANCELED] {
+            assert!(!retryable_network_interruption(reason));
+        }
+    }
+
+    #[test]
     fn only_explicitly_admitted_ids_appear_and_names_are_bounded() {
         let mut downloads = Downloads::default();
         assert!(!downloads.allowed(27));
-        assert!(downloads.control(27).is_none());
+        assert!(downloads.control(27, Operation::Resume).is_none());
+        assert!(downloads.control(27, Operation::Pause).is_none());
         downloads.begin(27, 3, &"a\n".repeat(200));
         assert!(downloads.active_for(3));
         assert!(downloads.allowed(27));
