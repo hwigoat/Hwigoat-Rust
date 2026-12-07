@@ -226,10 +226,8 @@ impl Chrome {
                                 const value=[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)].join(',');
                                 send('diagnostic_tab_close_point',value);
                             });
-                            // A window move does not resize the DOM. Recompute
-                            // the native screen mapping during this bounded test.
-                            const timer=setInterval(emit,200);
-                            setTimeout(()=>clearInterval(timer),15000);
+                            new ResizeObserver(emit).observe(tabs);
+                            window.addEventListener('resize',emit);
                             tabs.addEventListener('pointerover',e=>{
                                 if(e.target.closest('.tab .close'))send('diagnostic_tab_close_hover');
                             });
@@ -252,11 +250,11 @@ impl Chrome {
                     && (0..40).contains(&y)
                 {
                     let mut point=Point{x,y};
-                    if self.view.convert_point_to_screen(Some(&mut point))!=0{
-                        #[cfg(target_os="windows")]
-                        let point=display_convert_screen_point_to_pixels(Some(&point));
+                    // Keep this window-relative. The Windows driver maps
+                    // it with the real HWND only when it is ready to click.
+                    if self.view.convert_point_to_window(Some(&mut point))!=0{
                         if self.diagnostic_tab_close_point.replace(Some((point.x,point.y)))!=Some((point.x,point.y)){
-                            chrome_bridge::trace(&format!("tab-close-point: x={} y={}",point.x,point.y));
+                            chrome_bridge::trace(&format!("tab-close-window-dip: x={} y={}",point.x,point.y));
                         }
                     }
                 }

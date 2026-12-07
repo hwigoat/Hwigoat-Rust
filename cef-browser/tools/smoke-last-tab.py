@@ -26,6 +26,8 @@ u = C.WinDLL("user32", use_last_error=True)
 window_title = bind(u, "GetWindowTextW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
 window_from_point = bind(u, "WindowFromPoint", W.HWND, W.POINT)
 set_cursor = bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)
+client_to_screen = bind(u, "ClientToScreen", W.BOOL, W.HWND, C.POINTER(W.POINT))
+get_dpi = bind(u, "GetDpiForWindow", W.UINT, W.HWND)
 
 def saved():
     return json.loads(profile.read_text(encoding="utf-8"))
@@ -57,42 +59,51 @@ def ready(hwnd):
 def click_first_close(hwnd, app, log):
     def trace_text():
         return log.read_text(encoding="utf-8") if log.exists() else ""
+
     def points():
-        return [tuple(map(int, result))
-                for result in re.findall(r"tab-close-point: x=(-?\d+) y=(-?\d+)", trace_text())]
-    # Let the earlier focus/resize finish before sampling. Then prove the
-    # point follows a deliberate translation without changing the layout.
-    time.sleep(0.7)
-    wait_for(app, points, "Trusted chrome did not report the real tab close control")
-    before_x, before_y = points()[-1]
+        return [tuple(map(int, result)) for result in
+                re.findall(r"tab-close-window-dip: x=(-?\d+) y=(-?\d+)", trace_text())]
+
+    wait_for(app, points, "Trusted chrome did not report the tab close control")
     rect = W.RECT()
     assert wid.rect(hwnd, C.byref(rect))
     assert wid.pos(hwnd, None, rect.left + 28, rect.top + 30, 0, 0, 0x15)  # NOSIZE | NOZORDER | NOACTIVATE
     settled = W.RECT()
     assert wid.rect(hwnd, C.byref(settled))
     assert (settled.left - rect.left, settled.top - rect.top) == (28, 30)
-    x, y = before_x + 28, before_y + 30
-    wait_for(app, lambda: points() and points()[-1] == (x, y),
-             "Tab close point did not track the native window's translation")
-    point = W.POINT(x, y)
-    target = window_from_point(point)
-    pid = W.DWORD()
-    wid.pid(target, C.byref(pid))
-    assert target and pid.value == app.pid and wid.foreground() == hwnd
-    # Require a real pointerover on the exact DOM control before clicking.
-    assert set_cursor(point.x + 4, point.y + 32)
-    time.sleep(0.12)
-    cursor_from = trace_text().count("tab-close-point: hovered")
-    assert set_cursor(point.x, point.y)
-    wait_for(app, lambda: trace_text().count("tab-close-point: hovered") > cursor_from,
-             "Mouse did not enter the rendered tab close button")
-    print(f"Native tab close click at ({x}, {y})", flush=True)
-    for flags in (0x0002, 0x0004):
-        time.sleep(0.1)
-        event = Input()
-        event.kind = 0
-        event.payload.mouse.flags = flags
-        assert wid.input(1, C.byref(event), C.sizeof(Input)) == 1
+    dx, dy = points()[-1]
+    dpi = get_dpi(hwnd)
+    assert dpi > 0
+    x, y = round(dx * dpi / 96), round(dy * dpi / 96)
+    client = W.POINT(x, y)
+    assert client_to_screen(hwnd, C.byref(client))
+    # A Views window may anchor its geometry to the HWND client area or
+    # to the window frame. Require actual hover to identify the button;
+    # only a location confirmed by the renderer may receive a click.
+    candidates = dict.fromkeys([(client.x, client.y), (settled.left + x, settled.top + y)])
+    for px, py in candidates:
+        target = window_from_point(W.POINT(px, py))
+        pid = W.DWORD()
+        wid.pid(target, C.byref(pid))
+        if not target or pid.value != app.pid or wid.foreground() != hwnd:
+            continue
+        assert set_cursor(px, py + 36)
+        time.sleep(0.15)
+        prior = trace_text().count("tab-close-point: hovered")
+        assert set_cursor(px, py)
+        deadline = time.monotonic() + 2
+        while app.poll() is None and time.monotonic() < deadline:
+            if trace_text().count("tab-close-point: hovered") > prior:
+                print(f"Native tab close click at ({px}, {py})", flush=True)
+                for flags in (0x0002, 0x0004):
+                    time.sleep(0.1)
+                    event = Input()
+                    event.kind = 0
+                    event.payload.mouse.flags = flags
+                    assert wid.input(1, C.byref(event), C.sizeof(Input)) == 1
+                return
+            time.sleep(0.075)
+    raise RuntimeError(f"Native pointer did not reach the rendered tab close button at {list(candidates)}")
 
 def tab_urls(tabs):
     return [item["url"] for item in tabs]
