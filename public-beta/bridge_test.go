@@ -37,7 +37,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
         expected.Tabs=append(expected.Tabs,sessionEntry{fmt.Sprintf("Tab %d",i),fmt.Sprintf("https://example.invalid/tab/%d",i)})
     }
     var legacyProfile map[string]any
-    if e=json.Unmarshal([]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":true}`),&legacyProfile);e!=nil{t.Fatal(e)}
+    if e=json.Unmarshal([]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":true,"memory_saver":true,"auto_release":true,"release_minutes":30}`),&legacyProfile);e!=nil{t.Fatal(e)}
     legacyProfile["windows"]=[]sessionWindow{expected}
     legacy,e:=json.Marshal(legacyProfile);if e!=nil{t.Fatal(e)}
     if e=os.WriteFile(session,legacy,0600);e!=nil{t.Fatal(e)}
@@ -118,6 +118,16 @@ func TestPublicBetaRealUpgrade(t *testing.T){
         t.Fatal("Installed shell discarded the legacy automatic update preference",e)
     }
     t.Log("PASS: legacy automatic-update preference survived the installed CEF shell")
+    var memoryPreference struct {
+        MemorySaver *bool `json:"memory_saver"`
+        AutoRelease *bool `json:"auto_release"`
+        ReleaseMinutes int `json:"release_minutes"`
+    }
+    if e=json.Unmarshal(data,&memoryPreference);e!=nil||memoryPreference.MemorySaver==nil||!*memoryPreference.MemorySaver||
+        memoryPreference.AutoRelease==nil||!*memoryPreference.AutoRelease||memoryPreference.ReleaseMinutes!=30{
+        t.Fatal("Installed shell discarded legacy memory preferences",e)
+    }
+    t.Log("PASS: legacy memory preferences survived the installed CEF shell")
     untouched,e:=os.ReadFile(previewFile)
     if e!=nil||!bytes.Equal(untouched,preview){t.Fatal("Standalone preview preferences changed",e)}
 }

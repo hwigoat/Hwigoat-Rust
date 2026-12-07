@@ -122,6 +122,14 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
         shortcuts:entries(&old.shortcuts,50),
         light:old.light,
         auto_update:old.auto_update,
+        // Persist legacy preferences without applying WebView2 policies in
+        // CEF. In particular, an old opt-in cannot enable tab discard here.
+        memory_saver: old.memory_saver,
+        auto_release: old.auto_release,
+        release_minutes: match old.release_minutes {
+            3 | 10 | 30 => old.release_minutes,
+            _ => Saved::default().release_minutes,
+        },
         native_frame:false,
         ..Default::default()
     };
@@ -398,6 +406,33 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn imports_legacy_memory_preferences_without_seeding_shortcuts() {
+        for (label, source, expected) in [
+            ("standard", r#"{"memory_saver":false,"auto_release":false,"release_minutes":3}"#, (false,false,3)),
+            ("balanced", r#"{"memory_saver":true,"auto_release":false,"release_minutes":10}"#, (true,false,10)),
+            ("opt-in", r#"{"memory_saver":true,"auto_release":true,"release_minutes":30}"#, (true,true,30)),
+            ("missing", r#"{}"#, (true,false,10)),
+            ("invalid-delay", r#"{"memory_saver":true,"auto_release":true,"release_minutes":0}"#, (true,true,10)),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "hwigoat-memory-pref-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            fs::create_dir_all(dir.join("HwigoatRust")).unwrap();
+            let legacy = dir.join("HwigoatRust/session.json");
+            fs::write(&legacy, source).unwrap();
+            for _ in 0..2 {
+                let p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+                assert_eq!((p.saved.memory_saver, p.saved.auto_release, p.saved.release_minutes), expected, "{label}");
+                assert!(p.saved.shortcuts.is_empty(), "{label}");
+            }
+            assert_eq!(fs::read(&legacy).unwrap(), source.as_bytes(), "{label}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn preserves_stock_capacity_and_existing_cef_session() {
         let dir = std::env::temp_dir().join(format!(
