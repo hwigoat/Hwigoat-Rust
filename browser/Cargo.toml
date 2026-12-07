@@ -5,7 +5,7 @@ edition = "2021"
 [dependencies]
 hwigoat-browser-core = { path = "../browser-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 url = "2"
 [target.'cfg(windows)'.dependencies]
 tao = { version = "=0.38.0", features = ["rwh_06"] }
