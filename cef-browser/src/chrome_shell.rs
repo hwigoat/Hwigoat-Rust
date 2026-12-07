@@ -16,6 +16,7 @@ pub(super) struct Chrome {
     ready: Cell<bool>,
     rendered: Cell<bool>,
     focus_pending: Cell<bool>,
+    diagnostic_tab_close_point: Cell<Option<(i32,i32)>>,
     loading_tab: Cell<Option<TabId>>,
     nav_epoch: Cell<u64>,
     last: RefCell<String>,
@@ -44,7 +45,7 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
     }
     pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
         let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
@@ -212,22 +213,26 @@ impl Chrome {
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
                     chrome_bridge::trace("command: ui_rendered");
-                    if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some(){
+                    if std::env::var_os("HWIGOAT_TEST_TAB_CLOSE_POINT").is_some(){
                         // Report just the rendered control position; the driver must
                         // still click it through real OS input.
                         self.js(r#"(()=>{
                             const tabs=document.getElementById('tabs');
-                            let prev='';
                             const emit=()=>requestAnimationFrame(()=>{
                                 const b=tabs.querySelector('.tab .close');
                                 if(!b)return;
                                 const r=b.getBoundingClientRect();
                                 if(r.width===0||r.height===0)return;
                                 const value=[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)].join(',');
-                                if(value!==prev){prev=value;send('diagnostic_tab_close_point',value);}
+                                send('diagnostic_tab_close_point',value);
                             });
-                            new ResizeObserver(emit).observe(tabs);
-                            window.addEventListener('resize',emit);
+                            // A window move does not resize the DOM. Recompute
+                            // the native screen mapping during this bounded test.
+                            const timer=setInterval(emit,200);
+                            setTimeout(()=>clearInterval(timer),15000);
+                            tabs.addEventListener('pointerover',e=>{
+                                if(e.target.closest('.tab .close'))send('diagnostic_tab_close_hover');
+                            });
                             emit();
                         })()"#);
                     }
@@ -240,7 +245,7 @@ impl Chrome {
             "new"=>state.act(Action::Add),"private"=>state.act(Action::AddPrivate),
             "select"=>state.act(Action::Select(target)),
             "close"=>{chrome_bridge::trace("command: close tab");state.close_tab(target);},
-            "diagnostic_tab_close_point" if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some()=>{
+            "diagnostic_tab_close_point" if std::env::var_os("HWIGOAT_TEST_TAB_CLOSE_POINT").is_some()=>{
                 if let Some((x,y))=value.split_once(',')
                     && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>())
                     && (0..self.view.size().width).contains(&x)
@@ -250,9 +255,14 @@ impl Chrome {
                     if self.view.convert_point_to_screen(Some(&mut point))!=0{
                         #[cfg(target_os="windows")]
                         let point=display_convert_screen_point_to_pixels(Some(&point));
-                        chrome_bridge::trace(&format!("tab-close-point: x={} y={}",point.x,point.y));
+                        if self.diagnostic_tab_close_point.replace(Some((point.x,point.y)))!=Some((point.x,point.y)){
+                            chrome_bridge::trace(&format!("tab-close-point: x={} y={}",point.x,point.y));
+                        }
                     }
                 }
+            },
+            "diagnostic_tab_close_hover" if std::env::var_os("HWIGOAT_TEST_TAB_CLOSE_POINT").is_some()=>{
+                chrome_bridge::trace("tab-close-point: hovered");
             },
             "duplicate_tab"=>{let url=state.tabs.borrow().get(target).map(|t|t.url.clone());if let Some(url)=url{state.create_tab(url,state.policy_private(target));}},
             "restore" if !state.policy_private(active)=>{let item=self.closed.borrow_mut().pop();if let Some(e)=item.and_then(|e|web_address(&e.url)){state.create_tab(e,false);}},

@@ -55,18 +55,37 @@ def ready(hwnd):
     return title.value.endswith("CEF UI ready")
 
 def click_first_close(hwnd, app, log):
+    def trace_text():
+        return log.read_text(encoding="utf-8") if log.exists() else ""
     def points():
-        if not log.exists():
-            return []
-        return re.findall(r"tab-close-point: x=(-?\d+) y=(-?\d+)", log.read_text(encoding="utf-8"))
+        return [tuple(map(int, result))
+                for result in re.findall(r"tab-close-point: x=(-?\d+) y=(-?\d+)", trace_text())]
+    # Let the earlier focus/resize finish before sampling. Then prove the
+    # point follows a deliberate translation without changing the layout.
+    time.sleep(0.7)
     wait_for(app, points, "Trusted chrome did not report the real tab close control")
-    x, y = map(int, points()[-1])
+    before_x, before_y = points()[-1]
+    rect = W.RECT()
+    assert wid.rect(hwnd, C.byref(rect))
+    assert wid.pos(hwnd, None, rect.left + 28, rect.top + 30, 0, 0, 0x15)  # NOSIZE | NOZORDER | NOACTIVATE
+    settled = W.RECT()
+    assert wid.rect(hwnd, C.byref(settled))
+    assert (settled.left - rect.left, settled.top - rect.top) == (28, 30)
+    x, y = before_x + 28, before_y + 30
+    wait_for(app, lambda: points() and points()[-1] == (x, y),
+             "Tab close point did not track the native window's translation")
     point = W.POINT(x, y)
     target = window_from_point(point)
     pid = W.DWORD()
     wid.pid(target, C.byref(pid))
     assert target and pid.value == app.pid and wid.foreground() == hwnd
+    # Require a real pointerover on the exact DOM control before clicking.
+    assert set_cursor(point.x + 4, point.y + 32)
+    time.sleep(0.12)
+    cursor_from = trace_text().count("tab-close-point: hovered")
     assert set_cursor(point.x, point.y)
+    wait_for(app, lambda: trace_text().count("tab-close-point: hovered") > cursor_from,
+             "Mouse did not enter the rendered tab close button")
     print(f"Native tab close click at ({x}, {y})", flush=True)
     for flags in (0x0002, 0x0004):
         time.sleep(0.1)
@@ -85,6 +104,8 @@ def check_mode(mode, tab_count):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
     env["LOCALAPPDATA"] = str(root)
     env["HWIGOAT_CHROME_DIAGNOSTICS"] = str(log)
+    if mode == "click":
+        env["HWIGOAT_TEST_TAB_CLOSE_POINT"] = "1"
     app = sp.Popen([str(exe)], cwd=exe.parent, env=env)
     hwnd = None
     try:
