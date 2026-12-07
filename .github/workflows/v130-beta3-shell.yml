@@ -259,6 +259,11 @@ jobs:
           } finally { Pop-Location }
           if ((Get-Item beta-bridge-unsigned.exe).Length -gt 128MB) { throw 'The 1.2.4 updater cannot accept the bridge' }
           "PASS: 1.2.4 executable path, rollback, version ledger and legacy metadata migration; unsigned test only." >> $env:GITHUB_STEP_SUMMARY
+      - name: Verify installed last-tab close and durable session on Windows
+        if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
+        run: |
+          python cef-browser/tools/smoke-last-tab.py (Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install') (Resolve-Path benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Installed window and tab close parity failed' }
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
         with:

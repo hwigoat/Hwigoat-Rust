@@ -690,22 +690,50 @@ impl State {
     fn close_active(self: &Shared<Self>) {
         if let Some(id)=self.active_tab(){self.close_tab(id);}
     }
-    fn close_tab(self: &Shared<Self>, id:TabId){
-        if self.downloads.borrow().active_for(id){return;}
-        self.downloads.borrow_mut().close_owner(id);
-        let active=self.active_tab();
-        let next=if active==Some(id){self.tabs.borrow().adjacent_to(id)}else{active};
-        let entry=self.tabs.borrow().get(id).map(|t|Entry{url:t.url.to_string(),title:self.captions.borrow().get(&id).cloned().unwrap_or_default()});
-        let Some(entry)=entry else{return;};
-        if !self.policy_private(id)&&beta_profile::durable_site(&entry.url){
-            if let Some(c)=self.chrome.borrow().as_ref(){c.remember(entry);}
+    fn close_tab(self: &Shared<Self>, id: TabId) {
+        let active = self.active_tab();
+        let next = if active == Some(id) {
+            self.tabs.borrow().adjacent_to(id)
+        } else {
+            active
+        };
+        let window = self.window.borrow().clone();
+        if self.downloads.borrow().active_for(id)
+            || (next.is_none() && self.has_active_downloads())
+        {
+            return;
         }
-        if active==Some(id){self.exit_page_fullscreen();}
+        let entry = self.tabs.borrow().get(id).map(|t| Entry {
+            url: t.url.to_string(),
+            title: self.captions.borrow().get(&id).cloned().unwrap_or_default(),
+        });
+        let Some(entry) = entry else { return };
+        self.downloads.borrow_mut().close_owner(id);
+        if !self.policy_private(id) && beta_profile::durable_site(&entry.url) {
+            if let Some(chrome) = self.chrome.borrow().as_ref() {
+                chrome.remember(entry);
+            }
+        }
+        if active == Some(id) {
+            self.exit_page_fullscreen();
+        }
         self.tabs.borrow_mut().close(id);
         self.captions.borrow_mut().remove(&id);
         self.private.borrow_mut().remove(&id);
         self.release_view(id);
-        if let Some(next)=next{self.select(next);}else{self.add();}
+        if let Some(next) = next {
+            self.select(next);
+        } else if let Some(window) = window {
+            // An explicit last-tab close is not a caption close: do not
+            // restore the removed page in the next session. The usual
+            // window teardown closes Chrome and joins the profile writer.
+            self.persist_session();
+            window.close();
+        }
+    }
+
+    fn has_active_downloads(&self) -> bool {
+        self.downloads.borrow().entries.values().any(|item| item.active)
     }
 
     fn release_view(&self, id: TabId) {
@@ -1397,7 +1425,7 @@ wrap_window_delegate! {
             1
         }
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
-            if self.state.downloads.borrow().entries.values().any(|d|d.active){return 0;}
+            if self.state.has_active_downloads(){return 0;}
             let views: Vec<_> = self.state.views.borrow().values().cloned().collect();
             let mut ready = true;
             for view in views {
