@@ -212,6 +212,25 @@ impl Chrome {
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
                     chrome_bridge::trace("command: ui_rendered");
+                    if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some(){
+                        // Report just the rendered control position; the driver must
+                        // still click it through real OS input.
+                        self.js(r#"(()=>{
+                            const tabs=document.getElementById('tabs');
+                            let prev='';
+                            const emit=()=>requestAnimationFrame(()=>{
+                                const b=tabs.querySelector('.tab .close');
+                                if(!b)return;
+                                const r=b.getBoundingClientRect();
+                                if(r.width===0||r.height===0)return;
+                                const value=[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)].join(',');
+                                if(value!==prev){prev=value;send('diagnostic_tab_close_point',value);}
+                            });
+                            new ResizeObserver(emit).observe(tabs);
+                            window.addEventListener('resize',emit);
+                            emit();
+                        })()"#);
+                    }
                     if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Public Beta | CEF UI ready")));}
                 }
                 if self.focus_pending.get(){self.focus();}
@@ -221,6 +240,20 @@ impl Chrome {
             "new"=>state.act(Action::Add),"private"=>state.act(Action::AddPrivate),
             "select"=>state.act(Action::Select(target)),
             "close"=>{chrome_bridge::trace("command: close tab");state.close_tab(target);},
+            "diagnostic_tab_close_point" if std::env::var_os("HWIGOAT_CHROME_DIAGNOSTICS").is_some()=>{
+                if let Some((x,y))=value.split_once(',')
+                    && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>())
+                    && (0..self.view.size().width).contains(&x)
+                    && (0..40).contains(&y)
+                {
+                    let mut point=Point{x,y};
+                    if self.view.convert_point_to_screen(Some(&mut point))!=0{
+                        #[cfg(target_os="windows")]
+                        let point=display_convert_screen_point_to_pixels(Some(&point));
+                        chrome_bridge::trace(&format!("tab-close-point: x={} y={}",point.x,point.y));
+                    }
+                }
+            },
             "duplicate_tab"=>{let url=state.tabs.borrow().get(target).map(|t|t.url.clone());if let Some(url)=url{state.create_tab(url,state.policy_private(target));}},
             "restore" if !state.policy_private(active)=>{let item=self.closed.borrow_mut().pop();if let Some(e)=item.and_then(|e|web_address(&e.url)){state.create_tab(e,false);}},
             "reorder_tab"=>if let Ok(before)=value.parse::<u64>(){state.tabs.borrow_mut().move_before(target,(before!=0).then_some(before));state.persist_session();},

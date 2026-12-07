@@ -3,6 +3,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import json
 import os
+import re
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -23,10 +24,8 @@ assert original["bookmarks"], "installed migration must have provided the test b
 wid = Windows()
 u = C.WinDLL("user32", use_last_error=True)
 window_title = bind(u, "GetWindowTextW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
-client_to_screen = bind(u, "ClientToScreen", W.BOOL, W.HWND, C.POINTER(W.POINT))
 window_from_point = bind(u, "WindowFromPoint", W.HWND, W.POINT)
 set_cursor = bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)
-get_dpi = bind(u, "GetDpiForWindow", W.UINT, W.HWND)
 
 def saved():
     return json.loads(profile.read_text(encoding="utf-8"))
@@ -55,24 +54,26 @@ def ready(hwnd):
     window_title(hwnd, title, len(title))
     return title.value.endswith("CEF UI ready")
 
-def click_first_close(hwnd, app):
-    # Within the first tab's 22 CSS px close button at the runner's
-    # normal-window width; ClientToScreen accounts for the native frame.
-    dpi = get_dpi(hwnd)
-    assert dpi > 0
-    point = W.POINT(round(150 * dpi / 96), round(22 * dpi / 96))
-    assert client_to_screen(hwnd, C.byref(point))
+def click_first_close(hwnd, app, log):
+    def points():
+        if not log.exists():
+            return []
+        return re.findall(r"tab-close-point: x=(-?\d+) y=(-?\d+)", log.read_text(encoding="utf-8"))
+    wait_for(app, points, "Trusted chrome did not report the real tab close control")
+    x, y = map(int, points()[-1])
+    point = W.POINT(x, y)
     target = window_from_point(point)
     pid = W.DWORD()
     wid.pid(target, C.byref(pid))
     assert target and pid.value == app.pid and wid.foreground() == hwnd
     assert set_cursor(point.x, point.y)
-    time.sleep(0.1)
-    events = (Input * 2)()
-    for event, flags in zip(events, (0x0002, 0x0004)):
+    print(f"Native tab close click at ({x}, {y})", flush=True)
+    for flags in (0x0002, 0x0004):
+        time.sleep(0.1)
+        event = Input()
         event.kind = 0
         event.payload.mouse.flags = flags
-    assert wid.input(2, events, C.sizeof(Input)) == 2
+        assert wid.input(1, C.byref(event), C.sizeof(Input)) == 1
 
 def tab_urls(tabs):
     return [item["url"] for item in tabs]
@@ -93,7 +94,7 @@ def check_mode(mode, tab_count):
         if mode == "caption":
             assert wid.message(hwnd, 0x0010, 0, 0)
         elif mode == "click":
-            click_first_close(hwnd, app)
+            click_first_close(hwnd, app, log)
         else:
             wid.ctrl(hwnd, 0x57)
             wait_for(app, lambda: tab_urls(saved()["windows"][0]["tabs"]) == tab_urls(expected[1:]),
