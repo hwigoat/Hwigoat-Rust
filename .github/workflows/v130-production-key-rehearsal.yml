@@ -255,8 +255,10 @@ jobs:
            if recordedVersion(root)!="1.2.4"{t.Fatal("Wrong base release")}
            oldHash,e:=fileHash(old);if e!=nil{t.Fatal(e)}
            session:=filepath.Join(local,"HwigoatRust","session.json")
-           legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":false}`)
+           legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"shortcuts":[{"title":"Shortcut","url":"https://example.org/shortcut"}],"windows":[{"tabs":[{"title":"Main first","url":"https://example.org/"},{"title":"Main selected","url":"https://example.com/"}],"active":1},{"tabs":[{"title":"Other window","url":"https://example.net/"}],"active":0}],"light":true,"auto_update":false}`)
            if e=os.WriteFile(session,legacy,0600);e!=nil{t.Fatal(e)}
+           oldSessionHash,e:=fileHash(session);if e!=nil{t.Fatal(e)}
+           if e=os.WriteFile(filepath.Join(os.Getenv("RUNNER_TEMP"),"legacy-session.sha256"),[]byte(oldSessionHash),0600);e!=nil{t.Fatal(e)}
            archive:=filepath.Join(dir,assetName(betaVersion,true))
            z,e:=zip.OpenReader(archive);if e!=nil{t.Fatal(e)};defer z.Close()
            hash,e:=fileHash(launcher);if e!=nil{t.Fatal(e)}
@@ -299,6 +301,18 @@ jobs:
           $bookmark = $profile.bookmarks | Where-Object { $_.title -ceq 'Keep' -and $_.url -ceq 'https://example.org/' }
           $history = $profile.history | Where-Object { $_.title -ceq 'History' -and $_.url -ceq 'https://example.org/history' }
           if ($profile.light -ne $true -or !$bookmark -or !$history) { throw 'Selected 1.2.4 metadata not migrated at normal startup' }
+          $shortcut = $profile.shortcuts | Where-Object { $_.title -ceq 'Shortcut' -and $_.url -ceq 'https://example.org/shortcut' }
+          if (!$shortcut) { throw 'The new-tab shortcut was not migrated' }
+          $windows = @($profile.windows)
+          if ($windows.Count -ne 1 -or $windows[0].active -ne 1) { throw 'First-window session or selected tab was not restored' }
+          $tabs = @($windows[0].tabs)
+          if ($tabs.Count -ne 2 -or $tabs[0].url -cne 'https://example.org/' -or $tabs[1].url -cne 'https://example.com/') { throw 'Restored first-window URLs differ' }
+          $legacy = Join-Path $env:LOCALAPPDATA 'HwigoatRust/session.json'
+          $expected = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'legacy-session.sha256') -Raw
+          if ((Get-FileHash -LiteralPath $legacy -Algorithm SHA256).Hash -ine $expected) { throw 'Original legacy profile changed during the update or startup' }
+          $original = Get-Content -LiteralPath $legacy -Raw | ConvertFrom-Json
+          if (@($original.windows).Count -ne 2 -or $original.windows[1].tabs[0].url -cne 'https://example.net/') { throw 'Second legacy window was not retained for recovery' }
+          "PASS: first-window tabs, active index and new-tab shortcut; second window kept in the unchanged legacy file only." >> $env:GITHUB_STEP_SUMMARY
           "PASS: exact existing-key package; stock discovery fixture; Windows data, rollback and normal relaunch. No assets uploaded or release changed." >> $env:GITHUB_STEP_SUMMARY
       - name: Remove private rehearsal artifacts
         if: always()
