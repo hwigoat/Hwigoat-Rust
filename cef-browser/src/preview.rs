@@ -34,7 +34,9 @@ use std::{
     time::Instant,
 };
 
-const MAX_TABS: usize = 20;
+// Match the 1.2.4 logical capacity. Restored tabs acquire a CEF view
+// only when selected, independently of this metadata limit.
+const MAX_TABS: usize = 80;
 const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 
 #[derive(Clone, Copy)]
@@ -345,7 +347,7 @@ impl State {
     fn create_tab(self: &Shared<Self>, url: url::Url, private: bool) {
         if self.tabs.borrow().iter().count() >= MAX_TABS {
             if let Some(window) = self.window.borrow().as_ref() {
-                window.set_title(Some(&CefString::from("Hwigoat Rust | Tab limit (20)")));
+                window.set_title(Some(&CefString::from(format!("Hwigoat Rust | Tab limit ({MAX_TABS})").as_str())));
             }
             return;
         }

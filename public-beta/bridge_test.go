@@ -6,6 +6,7 @@ import (
     "crypto/ed25519"
     "encoding/base64"
     "errors"
+    "fmt"
     "encoding/json"
     "os"
     "os/exec"
@@ -29,7 +30,16 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     old:=filepath.Join(installDir(base),"Hwigoat Rust.exe")
     oldHash,e:=fileHash(old);if e!=nil{t.Fatal(e)}
     session:=filepath.Join(local,"HwigoatRust","session.json")
-    legacy:=[]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":true}`)
+    type sessionEntry struct { Title string `json:"title"`; URL string `json:"url"` }
+    type sessionWindow struct { Tabs []sessionEntry `json:"tabs"`; Active int `json:"active"` }
+    expected:=sessionWindow{Active:24}
+    for i:=1;i<=25;i++{
+        expected.Tabs=append(expected.Tabs,sessionEntry{fmt.Sprintf("Tab %d",i),fmt.Sprintf("https://example.invalid/tab/%d",i)})
+    }
+    var legacyProfile map[string]any
+    if e=json.Unmarshal([]byte(`{"bookmarks":[{"title":"Keep","url":"https://example.org/"}],"history":[{"title":"History","url":"https://example.org/history"}],"light":true,"auto_update":true}`),&legacyProfile);e!=nil{t.Fatal(e)}
+    legacyProfile["windows"]=[]sessionWindow{expected}
+    legacy,e:=json.Marshal(legacyProfile);if e!=nil{t.Fatal(e)}
     if e=os.WriteFile(session,legacy,0600);e!=nil{t.Fatal(e)}
     // A standalone Beta 3 run on the same account must not suppress the
     // migration, or have its own preferences overwritten by the installer.
@@ -82,7 +92,21 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     if log,e:=launch();e!=nil{t.Fatalf("Ed25519-signed bridge runtime install: %v: %s",e,log)}
     if recordedVersion(root)!="1.3.0"||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Missing successful ledger or legacy recovery binary")}
     newHash,e:=fileHash(launcher);if e!=nil||verifyHash(old,newHash)!=nil{t.Fatal("Existing shortcut path was not updated")}
-    if e=checkShell(filepath.Join(base,"cef-engines",betaVersion,"HwigoatRustCef.exe"),local);e!=nil{t.Fatal(e)}
+    for attempt:=1;attempt<=2;attempt++{
+        if e=checkShell(filepath.Join(base,"cef-engines",betaVersion,"HwigoatRustCef.exe"),local);e!=nil{t.Fatal(e)}
+        snapshot,e:=os.ReadFile(installedFile);if e!=nil{t.Fatal(e)}
+        var restored struct{ Windows []sessionWindow `json:"windows"` }
+        if e=json.Unmarshal(snapshot,&restored);e!=nil{t.Fatal(e)}
+        if len(restored.Windows)!=1||len(restored.Windows[0].Tabs)!=len(expected.Tabs)||restored.Windows[0].Active!=expected.Active{
+            t.Fatalf("launch %d did not retain all 25 tabs and selected tab: %+v",attempt,restored)
+        }
+        for i,want:=range expected.Tabs{
+            if restored.Windows[0].Tabs[i].URL!=want.URL{
+                t.Fatalf("launch %d: restored tab %d URL = %q, want %q",attempt,i,restored.Windows[0].Tabs[i].URL,want.URL)
+            }
+        }
+    }
+    t.Log("PASS: all 25 ordered legacy tabs and selected tab survived two installed CEF launches")
     original,e:=os.ReadFile(session);if e!=nil||string(original)!=string(legacy){t.Fatal("Legacy profile changed")}
     data,e:=os.ReadFile(installedFile)
     if e!=nil||!containsImportedMetadata(data){t.Fatal("Installed profile missing legacy bookmark, history or theme",e)}

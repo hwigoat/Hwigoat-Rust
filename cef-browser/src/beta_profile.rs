@@ -1,4 +1,5 @@
 //! CEF keeps an independent site profile; only validated legacy session metadata is imported.
+use super::MAX_TABS;
 use hwigoat_browser_core::{
     navigation::{allowed, auth_url, sensitive_url},
     profile::{Entry, Saved, WindowSession, load_session, read_session_bytes, start_writer, write_session},
@@ -133,7 +134,7 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
         if !durable_site(&entry.url){continue;}
         if index<=selected{window.active=window.tabs.len();}
         window.tabs.push(Entry{url:entry.url.clone(),title:display_title(&entry.title)});
-        if window.tabs.len()>=20{break;}
+        if window.tabs.len()>=MAX_TABS{break;}
     }
     if !window.tabs.is_empty(){
         imported.windows.push(window);
@@ -397,6 +398,42 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap().as_slice(),legacy);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn preserves_stock_capacity_and_existing_cef_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "hwigoat-tab-cap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(dir.join("HwigoatRust")).unwrap();
+        let legacy = dir.join("HwigoatRust/session.json");
+        let tabs: Vec<Entry> = (0..80).map(|i| Entry {
+            title: format!("Tab {i}"),
+            url: format!("https://example.invalid/tab/{i}"),
+        }).collect();
+        let mut entries = tabs.clone();
+        entries.insert(3, Entry { title: "Excluded".into(), url: "http://127.0.0.1/private".into() });
+        let old = Saved {
+            windows: vec![WindowSession { tabs: entries, active: 80 }],
+            ..Default::default()
+        };
+        let original = serde_json::to_vec(&old).unwrap();
+        fs::write(&legacy, &original).unwrap();
+        {
+            let mut p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+            assert_eq!(p.restore(), Some(WindowSession { tabs: tabs.clone(), active: 79 }));
+            // A changed CEF session must not be replaced or merged with legacy
+            // entries during a restart, including for earlier preview testers.
+            p.set_session(WindowSession { tabs: vec![tabs[20].clone()], active: 0 });
+        }
+        {
+            let p = Profile::open_in(&dir, ProfileKind::Installed).unwrap();
+            assert_eq!(p.restore(), Some(WindowSession { tabs: vec![tabs[20].clone()], active: 0 }));
+        }
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn keeps_legacy_opt_out_and_never_reinterprets_older_cef_opt_out() {
         let dir = std::env::temp_dir().join(format!(
