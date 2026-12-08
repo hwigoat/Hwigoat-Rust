@@ -1,0 +1,172 @@
+name: Windows 1.2.5 polish candidate (verification only)
+on:
+  push:
+    branches: [verify/v1.2.5-ui-polish]
+    paths:
+      - ci/prepare_125_polish.py
+      - .github/workflows/v125-ui-polish-verifier.yml
+      - release-notes/v1.2.5.md
+permissions:
+  contents: read
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source
+        run: |
+          if (!(Test-Path hwigoat-source.zip)) { throw 'Upload the current hwigoat-source.zip to the repository root.' }
+          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare 1.2.5 source and branding
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
+          python ci/prepare_103.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Source preparation failed' }
+          python ci/prepare_104.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.4 source preparation failed' }
+          python ci/prepare_105.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.5 source preparation failed' }
+          python ci/prepare_106.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.6 source preparation failed' }
+          python ci/prepare_107.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.7 source preparation failed' }
+          python ci/prepare_108.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.8 source preparation failed' }
+          python ci/prepare_110.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.0 source preparation failed' }
+          python ci/prepare_111.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.1 source preparation failed' }
+          python ci/prepare_112.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.2 source preparation failed' }
+          python ci/prepare_120.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
+          python ci/prepare_121.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.1 source preparation failed' }
+          python ci/prepare_122.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
+          python ci/prepare_123.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.3 source preparation failed' }
+          python ci/prepare_124.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.4 source preparation failed' }
+          python ci/prepare_125.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 source preparation failed' }
+          python ci/prepare_125_polish.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 polish source preparation failed' }
+          python -m py_compile work/test_ui.py work/make_brand.py
+          if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
+          python work/make_brand.py
+          if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+      - name: Chromium UI regression and mouse gesture tests
+        working-directory: work
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          python test_ui.py
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed' }
+      - name: Rust tests and optimized binary
+        working-directory: work/project
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Target setup failed' }
+          rustfmt +stable --edition 2021 --emit stdout src/main.rs | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Rust syntax preflight failed' }
+          cargo +stable generate-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfile failed' }
+          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Package precompiled installer
+        id: package
+        working-directory: work
+        env:
+          GO111MODULE: 'off'
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Installer tests failed' }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Installer vet failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $v = [regex]::Match((Get-Content project/Cargo.toml -Raw),'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          if (!$v) { throw 'Invalid package version' }
+          if (!(Select-String -Path setup.go -SimpleMatch ('const version = "' + $v + '"'))) { throw 'Installer version mismatch' }
+          $name = "Hwigoat_Rust_Setup_v${v}_x64.exe"
+          if ($env:UPDATE_PUBLIC_KEY) { if ([Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Invalid update public key' } }
+          go build -trimpath -ldflags "-s -w -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY" -o "dist/$name" .
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          Copy-Item project/Cargo.lock dist/Cargo.lock
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/update-public-key.txt'), [string]$env:UPDATE_PUBLIC_KEY, [System.Text.Encoding]::ASCII)
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii dist/SHA256.txt
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: work/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-Rust-generated-source
+          path: |
+            work/project/Cargo.toml
+            work/project/Cargo.lock
+            work/project/src/
+            work/project/build.rs
+            work/*.go
+            work/test_ui.py
+            work/make_brand.py
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UI-test-previews
+          path: |
+            work/frame.png
+            work/preview.png
+            work/downloads-preview.png
+          if-no-files-found: error
+  security_audit:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: dist
+      - name: Audit the exact Windows build dependency lockfile
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked --version 0.22.2 cargo-audit
+          cargo audit --file dist/Cargo.lock --target-arch x86_64 --target-os windows --json > audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RustSec-Windows-audit
+          path: audit.json
+          if-no-files-found: warn
