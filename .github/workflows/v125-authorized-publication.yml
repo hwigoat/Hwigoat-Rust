@@ -1,0 +1,88 @@
+name: Publish the authorized signed 1.2.5 polish
+on:
+  push:
+    branches: [release/v1.2.5-polish-authorized]
+    paths: [.github/workflows/v125-authorized-publication.yml]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: hwigoat-rc-publication
+  cancel-in-progress: false
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REHEARSAL_SHA: 4279a404467a688b26125cd3d08662747ce1b682
+    steps:
+      - name: Wait for successful exact Windows rehearsal
+        run: |
+          set -euo pipefail
+          for n in $(seq 1 100); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/48020982541" > run.json
+            jq -e --arg sha "$REHEARSAL_SHA" '.head_sha==$sha and .head_branch=="verify/v1.2.5-signed-rehearsal"' run.json >/dev/null
+            if jq -e '.status=="completed"' run.json >/dev/null; then
+              jq -e '.conclusion=="success"' run.json >/dev/null
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/48020982541/jobs" | jq -e '[.jobs[]|select(.name=="rehearsal" and .conclusion=="success")]|length==1'
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+  publish:
+    needs: gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      CANDIDATE: e69de5d9d04ea60b69049d3c4c86dcd32abc99f9
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: binary
+          run-id: '48020704931'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-1.2.5-signed-rehearsed-publication-input
+          path: verified
+          run-id: '48020982541'
+          github-token: ${{ github.token }}
+      - name: Publish the exact rehearsed assets, preserving the withdrawn draft
+        run: |
+          set -euo pipefail
+          python -m pip install cryptography
+          cmp binary/Hwigoat_Rust_Setup_v1.2.5_x64.exe verified/Hwigoat_Rust_Setup_v1.2.5_x64.exe
+          cp binary/{Cargo.lock,SHA256.txt,update-public-key.txt} verified/
+          python ci/publish_125_polish.py "$CANDIDATE" verified
+      - name: Verify anonymous stock-client release discovery and public bytes
+        run: |
+          set -euo pipefail
+          for n in $(seq 1 12); do
+            if curl -fsS --max-time 15 "https://api.github.com/repos/$REPO/releases?per_page=20" > published.json &&
+               jq -e 'any(.[];.tag_name=="v1.2.5" and (.draft|not) and .prerelease and ([.assets[].name]|index("update.sig") and index("update.json") and index("Hwigoat_Rust_Setup_v1.2.5_x64.exe")))' published.json >/dev/null; then
+              break
+            fi
+            if [ "$n" = 12 ]; then exit 1; fi
+            sleep 5
+          done
+          public="https://github.com/$REPO/releases/download/v1.2.5"
+          for asset in Hwigoat_Rust_Setup_v1.2.5_x64.exe update.json update.sig; do
+            curl -fLsS --retry 3 --max-time 60 "$public/$asset" -o "public-$asset"
+            cmp "public-$asset" "verified/$asset"
+          done
+          echo 'Verified public 1.2.4-compatible release discovery, installer bytes and signed metadata.' >> "$GITHUB_STEP_SUMMARY"
