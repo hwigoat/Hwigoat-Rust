@@ -4,7 +4,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 v=sys.argv[1]
-if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)",v):
+if not re.fullmatch(r"(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})(?:\.[1-9][0-9]{0,9})?",v) or any(int(x)>4294967295 for x in v.split(".")):
     raise SystemExit("Invalid version")
 d=Path(sys.argv[2])
 p=d/f"Hwigoat_Rust_Setup_v{v}_x64.exe"
