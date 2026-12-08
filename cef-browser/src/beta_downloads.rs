@@ -129,7 +129,10 @@ impl Downloads {
         entry.callback = if entry.active || entry.retryable_interruption { callback } else { None };
     }
     pub(super) fn clear_finished(&mut self){
-        self.entries.retain(|_,d|d.active);
+        // The command says "clear completed/canceled", not "clear inactive".
+        // Interrupted transfers are inactive for tab closing but may still own
+        // a CEF callback for Resume or Cancel. Keep those rows and admissions.
+        self.entries.retain(|_, d| !matches!(d.status, "Complete" | "Canceled"));
         self.admitted.retain(|id|self.entries.contains_key(id));
     }
     pub(super) fn active_for(&self, tab: TabId) -> bool {
@@ -326,6 +329,43 @@ mod tests {
                        DownloadInterruptReason::SERVER_NO_RANGE, DownloadInterruptReason::USER_CANCELED] {
             assert!(!retryable_network_interruption(reason));
         }
+    }
+
+    #[test]
+    fn clear_finished_keeps_interrupted_and_in_progress_downloads() {
+        let mut downloads = Downloads::default();
+        for (id, status, active, paused, retryable) in [
+            (1, "Choose destination", true, false, false),
+            (2, "Complete", false, false, false),
+            (3, "Canceled", false, false, false),
+            (4, "Interrupted", false, false, true),
+            (5, "Interrupted", false, false, false),
+            (6, "Paused", true, true, false),
+            (7, "Downloading", true, false, false),
+        ] {
+            downloads.begin(id, u64::from(id), "fixture.bin");
+            let row = downloads.entries.get_mut(&id).unwrap();
+            row.status = status;
+            row.active = active;
+            row.paused = paused;
+            row.retryable_interruption = retryable;
+            row.received = if retryable { 4096 } else { 0 };
+        }
+        downloads.clear_finished();
+        assert_eq!(downloads.entries.keys().copied().collect::<Vec<_>>(), [1, 4, 5, 6, 7]);
+        for id in [1, 4, 5, 6, 7] {
+            assert!(downloads.allowed(id));
+        }
+        for id in [2, 3] {
+            assert!(!downloads.allowed(id));
+        }
+        assert_eq!(downloads.entries[&4].received, 4096);
+        assert!(downloads.entries[&4].retryable_interruption);
+        assert!(!downloads.active_for(4));
+        assert!(downloads.active_for(6));
+        downloads.close_owner(4);
+        assert!(!downloads.entries[&4].retryable_interruption);
+        assert!(downloads.allowed(4)); // visible history, not a live retry
     }
 
     #[test]

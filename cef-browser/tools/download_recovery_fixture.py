@@ -48,12 +48,16 @@ class Fixture(BaseHTTPRequestHandler):
             return
         fail = self.path == "/interrupted" and not RESTORED.is_set()
         limit = min(start + 2 * 1024 * 1024, len(DATA)) if fail and start == 0 else len(DATA)
+        outcome = "drop-before-headers" if fail and start else "truncated" if fail else "complete"
+        status = 0 if fail and start else 206 if match else 200
+        print(f"transfer={self.path[1:]} offset={start} status={status} outcome={outcome}", flush=True)
         if fail and start:
             self.connection.shutdown(socket.SHUT_RDWR)
             return
         self.send_response(206 if match else 200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Disposition", 'attachment; filename="hwigoat-fixture.bin"')
+        name = "hwigoat-stable.bin" if self.path == "/stable" else "hwigoat-interrupted.bin"
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("ETag", ETAG)
         self.send_header("Content-Length", str(len(DATA) - start))
