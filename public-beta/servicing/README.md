@@ -18,3 +18,10 @@ deliberately different from the 1.2.x transition and the portable CEF preview.
 
 Run `GO111MODULE=off go test ./public-beta/servicing`. These tests use only
 synthetic bytes and disposable keys; they do not release or launch software.
+
+The fixture now stages a verified archive without extracting it and rechecks
+the exact staged manifest through a caller-provided fresh listing at restart.
+Definitive absence/draft/withdrawal or a replacement manifest invalidates the
+offer. Transport loss defers install; it does not authorize cached bytes. A
+matching online offer reuses the staged file after checking its hash again.
+This branch contains no product feed implementation, UI, or activation code.
