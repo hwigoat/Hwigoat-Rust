@@ -533,8 +533,9 @@ function renderDownloads(s){
     const count=Number(s.download_count)||0;
     const badge=$('downloadBadge');badge.hidden=!count;badge.textContent=count>99?'99+':String(count);
     $('downloadButton').title=count?'다운로드 진행 중 '+count+'개 (Ctrl+J)':'다운로드 (Ctrl+J)';
-    const preview=!!s.download_preview&&!s.panel&&!s.fullscreen;
-    $('downloadPreview').hidden=!preview;$('downloadButton').setAttribute('aria-expanded',String(preview));
+    const expanded=!!s.download_preview&&!s.panel&&!s.fullscreen;
+    const preview=expanded&&!s.native_download_preview;
+    $('downloadPreview').hidden=!preview;$('downloadButton').setAttribute('aria-expanded',String(expanded));
     if(!preview&&(!s.panel||settingsPage!=='downloads')){if(downloadNodes.size){$('downloadList').replaceChildren();downloadNodes.clear();$('downloadEmpty').hidden=false;}return;}
     const target=preview?$('recentDownloadBody'):$('fullDownloadBody');
     if($('downloadList').parentElement!==target){target.append($('downloadEmpty'),$('downloadList'));}
@@ -579,7 +580,7 @@ function renderDownloads(s){
 const downloadBadge=document.createElement('span');downloadBadge.id='downloadBadge';downloadBadge.hidden=true;$('downloadButton').append(downloadBadge);
 addressInput.addEventListener('focus',()=>{addressInput.select();if(state.download_preview)send('download_preview_close');});
 $('downloadButton').onclick=()=>{if(state.panel)send('open_downloads');else send('download_preview');};
-window.addEventListener('blur',()=>{if(state.download_preview)send('download_preview_close');});
+window.addEventListener('blur',()=>{if(state.download_preview&&!state.native_download_preview)send('download_preview_close');});
 document.addEventListener('pointerdown',e=>{if(state.download_preview&&!e.target.closest('#downloadPreview,#downloadButton'))send('download_preview_close');},true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.download_preview){e.preventDefault();e.stopImmediatePropagation();send('download_preview_close');}},true);
 addressInput.addEventListener('mousedown',e=>{

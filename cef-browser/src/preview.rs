@@ -4,6 +4,8 @@ mod chrome_bridge;
 mod chrome_shell;
 #[path = "native_caption.rs"]
 mod native_caption;
+#[path = "recent_downloads.rs"]
+mod recent_downloads;
 #[path = "beta_downloads.rs"]
 mod beta_downloads;
 #[path = "beta_panel.rs"]
@@ -108,6 +110,10 @@ pub(super) struct State {
 }
 
 impl State {
+    fn dismiss_recent_downloads(&self)->bool{
+        let chrome=self.chrome.borrow().clone();
+        chrome.is_some_and(|c|c.dismiss_recent(self))
+    }
     fn sync_chrome(&self){let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}}
     pub(super) fn active_tab(&self) -> Option<TabId> {
         self.tabs.borrow().active()
@@ -1327,9 +1333,23 @@ wrap_display_handler! {
     }
 }
 
+wrap_focus_handler! {
+    struct RecentSiteFocus { state: std::rc::Weak<State>, id: TabId }
+    impl FocusHandler {
+        fn on_got_focus(&self, _browser:Option<&mut Browser>) {
+            if let Some(state)=self.state.upgrade().filter(|s|s.active_tab()==Some(self.id)) {
+                state.dismiss_recent_downloads();
+            }
+        }
+    }
+}
+
 wrap_client! {
     struct LabClient { state: Shared<State>, id: TabId }
     impl Client {
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(RecentSiteFocus::new(Shared::downgrade(&self.state),self.id))
+        }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(Location::new(self.state.clone(), self.id)) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(WebOnly::new(self.state.fixture_origin.clone())) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(InAppLinks::new(Shared::downgrade(&self.state), self.id)) }
@@ -1370,6 +1390,7 @@ wrap_window_delegate! {
             }
         }
         fn on_window_activation_changed(&self,_window:Option<&mut Window>,active:i32){
+            if active==0 {self.state.dismiss_recent_downloads();}
             if active!=0&&self.state.fixture_origin.is_none(){
                 let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
                 let _=post_task(ThreadId::UI,Some(&mut task));
@@ -1457,6 +1478,7 @@ wrap_window_delegate! {
             }
         }
         fn on_accelerator(&self, _window: Option<&mut Window>, command_id: i32) -> i32 {
+            if command_id==111 && self.state.dismiss_recent_downloads() {return 1;}
             let action = match command_id {
                 101 => Action::FocusAddress,
                 102 => Action::Add,
