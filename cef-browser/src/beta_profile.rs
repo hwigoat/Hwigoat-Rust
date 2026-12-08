@@ -23,9 +23,44 @@ enum ProfileKind {
     Installed,
 }
 
+// A valid deployment ID may name the directory, but its core must still
+// identify this exact CEF build. A standalone copy stays in Preview.
+fn engine_id_matches_build(id: &str, core: &str) -> bool {
+    fn valid_date(date: &str) -> bool {
+        let bytes = date.as_bytes();
+        if bytes.len() != 6 || !bytes.iter().all(u8::is_ascii_digit) { return false; }
+        let part = |i: usize| u32::from(bytes[i] - b'0') * 10 + u32::from(bytes[i + 1] - b'0');
+        let (year, month, day) = (2000 + part(0), part(2), part(4));
+        let max = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if year % 4 == 0 => 29, // 2000 through 2099
+            2 => 28,
+            _ => return false,
+        };
+        (1..=max).contains(&day)
+    }
+    let version = if let Some((date, version)) = id.split_once('_') {
+        if !valid_date(date) { return false; }
+        if let Some(base) = version.strip_suffix('b') { return base == core; }
+        version
+    } else {
+        id
+    };
+    if version == core { return true; }
+    version.strip_prefix(core).and_then(|r| r.strip_prefix('.')).is_some_and(|rev| {
+        !rev.is_empty() && rev.len() <= 6 && !rev.starts_with('0')
+            && rev.as_bytes().iter().all(u8::is_ascii_digit)
+    })
+}
+
 fn profile_kind(data: &Path, executable: &Path) -> ProfileKind {
+    let Some(id) = executable.parent().and_then(Path::file_name).and_then(|name| name.to_str()) else {
+        return ProfileKind::Preview;
+    };
+    if !engine_id_matches_build(id, env!("CARGO_PKG_VERSION")) { return ProfileKind::Preview; }
     let installed = data.join("Programs/Hwigoat Rust/cef-engines")
-        .join(env!("CARGO_PKG_VERSION"))
+        .join(id)
         .join("HwigoatRustCef.exe");
     if let (Ok(actual), Ok(expected)) = (executable.canonicalize(), installed.canonicalize()) {
         if actual == expected
@@ -372,6 +407,35 @@ mod tests {
             assert!(!durable_site(denied), "{denied}");
         }
         assert!(durable_site("https://example.org/article"));
+    }
+    #[test]
+    fn dated_install_paths_use_the_existing_installed_profile_only_for_this_build() {
+        let core = env!("CARGO_PKG_VERSION");
+        let root = std::env::temp_dir().join(format!("hg-dated-profile-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let engines = root.join("Programs/Hwigoat Rust/cef-engines");
+        for (id, installed) in [
+            (core.to_owned(), true),
+            (format!("261208_{core}"), true),
+            (format!("261208_{core}b"), true),
+            (format!("240229_{core}.1"), true),
+            (format!("261329_{core}"), false),
+            (format!("260229_{core}"), false),
+            (format!("261208_{core}bb"), false),
+            (format!("261208_{core}.1b"), false),
+            (format!("{core}.0"), false),
+            ("261209_99.99.99".into(), false),
+        ] {
+            let path = engines.join(id).join("HwigoatRustCef.exe");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"profile path fixture").unwrap();
+            assert_eq!(matches!(profile_kind(&root,&path),ProfileKind::Installed),installed,"{path:?}");
+        }
+        let preview = root.join("Downloads").join(format!("261208_{core}")).join("HwigoatRustCef.exe");
+        fs::create_dir_all(preview.parent().unwrap()).unwrap();
+        fs::write(&preview,b"preview").unwrap();
+        assert!(matches!(profile_kind(&root,&preview),ProfileKind::Preview));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn imports_legacy_metadata_once_without_writing_original(){
