@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -33,9 +34,7 @@ func (f *simulatedFeed) Discover(_ context.Context, key ed25519.PublicKey, v str
 
 func (f *simulatedFeed) Download(_ context.Context, a servicing.Accepted, root string) (*servicing.Staged, error) {
 	s, e := servicing.Stage(root, a, bytes.NewReader(f.data))
-	if e == nil {
-		e = os.WriteFile(f.downloaded, []byte("staged"), 0o600)
-	}
+
 	if e != nil && s != nil {
 		_ = s.Discard()
 	}
@@ -66,10 +65,13 @@ func main(){
  if marker:=os.Getenv("HWIGOAT_FIXTURE_LAUNCH"); marker!="" {
   if err:=os.WriteFile(marker,[]byte(place),0600);err!=nil{os.Exit(2)}
  }
+ if os.Getenv("HWIGOAT_FIXTURE_MODE")=="first-migrated-opt-in"{
+  time.Sleep(250*time.Millisecond)
+  if err:=os.WriteFile(filepath.Join(os.Getenv("LOCALAPPDATA"),"HwigoatRust-Cef","browser.json"),[]byte("{\"auto_update\":true,\"preserve\":42}"),0600);err!=nil{os.Exit(6)}
+ }
  if marker:=os.Getenv("HWIGOAT_FIXTURE_STAGED"); marker!="" {
   limit:=time.Now().Add(12*time.Second)
   for {if _,err:=os.Stat(marker);err==nil{break};if time.Now().After(limit){os.Exit(3)};time.Sleep(25*time.Millisecond)}
-  time.Sleep(300*time.Millisecond)
  }
  switch os.Getenv("HWIGOAT_FIXTURE_MODE"){
  case "unclean":os.Exit(7)
@@ -133,7 +135,7 @@ func feedFixture(t *testing.T, exe []byte) (ed25519.PublicKey, *simulatedFeed) {
 
 func TestLauncherUsesNewVersionOnlyAfterCleanOptedInExit(t *testing.T) {
 	exe := buildFixture(t)
-	for _, mode := range []string{"success", "withdrawn", "offline", "unclean", "opted-out-after-download", "unsigned-launcher", "opted-out"} {
+	for _, mode := range []string{"success", "first-migrated-opt-in", "withdrawn", "offline", "unclean", "opted-out-after-download", "unsigned-launcher", "opted-out"} {
 		t.Run(mode, func(t *testing.T) {
 			local := t.TempDir()
 			root := filepath.Join(local, "Programs", "Hwigoat Rust", "cef-engines")
@@ -152,8 +154,10 @@ func TestLauncherUsesNewVersionOnlyAfterCleanOptedInExit(t *testing.T) {
 			if mode == "opted-out" {
 				wantProfile = []byte(`{"auto_update":false,"preserve":42}`)
 			}
-			if err := os.WriteFile(prefs, wantProfile, 0o600); err != nil {
-				t.Fatal(err)
+			if mode != "first-migrated-opt-in" {
+				if err := os.WriteFile(prefs, wantProfile, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			key, f := feedFixture(t, exe)
 			marker := filepath.Join(local, "launch.txt")
@@ -173,7 +177,23 @@ func TestLauncherUsesNewVersionOnlyAfterCleanOptedInExit(t *testing.T) {
 				cmd.Dir = filepath.Dir(path)
 				return cmd.Run()
 			}
-			err := runWithServicing(root, local, nil, f, key, probe)
+			var mu sync.Mutex
+			var outcomes []string
+			observe := func(stage string, detail error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if detail != nil {
+					outcomes = append(outcomes, stage+": "+detail.Error())
+				} else {
+					outcomes = append(outcomes, stage)
+				}
+				if stage == "ready" {
+					if err := os.WriteFile(f.downloaded, []byte("ready"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			err := runWithServicing(root, local, nil, f, key, probe, observe)
 			if (mode == "unclean") != (err != nil) {
 				t.Fatalf("unexpected normal process result: %v", err)
 			}
@@ -181,15 +201,17 @@ func TestLauncherUsesNewVersionOnlyAfterCleanOptedInExit(t *testing.T) {
 				t.Fatalf("initial shortcut selected %q, %v", actual, e)
 			}
 			wantVersion := "1.3.0"
-			if mode == "success" {
+			if mode == "success" || mode == "first-migrated-opt-in" {
 				wantVersion = "1.3.1"
 			}
 			got, _, err := servicing.ActiveEngine(root)
 			if err != nil || got != wantVersion {
-				t.Fatalf("version = %s; want %s: %v", got, wantVersion, err)
+				mu.Lock()
+				defer mu.Unlock()
+				t.Fatalf("version = %s; want %s: %v; outcome: %v", got, wantVersion, err, outcomes)
 			}
 			checks := int32(0)
-			if mode == "success" {
+			if mode == "success" || mode == "first-migrated-opt-in" {
 				checks = 2
 			} else if mode == "offline" || mode == "withdrawn" {
 				checks = 1
@@ -205,7 +227,7 @@ func TestLauncherUsesNewVersionOnlyAfterCleanOptedInExit(t *testing.T) {
 			}
 			t.Setenv("HWIGOAT_FIXTURE_STAGED", "")
 			t.Setenv("HWIGOAT_FIXTURE_MODE", "")
-			if err := runWithServicing(root, local, []string{"--url=https://example.test"}, nil, nil, nil); err != nil {
+			if err := runWithServicing(root, local, []string{"--url=https://example.test"}, nil, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if actual, e := os.ReadFile(marker); e != nil || string(actual) != wantVersion {

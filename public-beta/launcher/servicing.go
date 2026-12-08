@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -105,11 +106,49 @@ func runInstalled(root string, args []string) error {
 				return err
 			}
 			return checkIsolatedShell(path)
-		})
+		}, nil)
+}
+
+// readyPackage hands ownership of a fully verified package to the launcher.
+// Unlike a rendezvous channel, readiness cannot be lost if the child exits
+// after publication but before its updater goroutine returns.
+type readyPackage struct {
+	mu      sync.Mutex
+	stopped bool
+	value   *servicing.Staged
+}
+
+func (r *readyPackage) publish(s *servicing.Staged) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
+	r.value = s
+	return true
+}
+
+func (r *readyPackage) take() *servicing.Staged {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	s := r.value
+	r.value = nil
+	return s
+}
+
+// Observe only codes in product telemetry; the local test callback also
+// receives the underlying error for diagnosing disposable fixtures.
+type updateObserver func(stage string, detail error)
+
+func (o updateObserver) emit(stage string, detail error) {
+	if o != nil {
+		o(stage, detail)
+	}
 }
 
 func runWithServicing(root, local string, args []string, feed updateFeed, key ed25519.PublicKey,
-	probe func(context.Context, string) error) error {
+	probe func(context.Context, string) error, observe updateObserver) error {
 	run, err := servicing.AcquireLaunch(root)
 	if err != nil {
 		return fmt.Errorf("브라우저 엔진을 사용할 수 없습니다. 업데이트가 진행 중이면 잠시 후 다시 실행해 주세요. (%w)", err)
@@ -126,61 +165,97 @@ func runWithServicing(root, local string, args []string, feed updateFeed, key ed
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	staged := make(chan *servicing.Staged)
-	if feed != nil && len(key) == ed25519.PublicKeySize && installedOptIn(local) {
-		go prepareDuringSession(ctx, feed, key, current, root, staged)
+	var staged readyPackage
+	if feed != nil && len(key) == ed25519.PublicKeySize {
+		go prepareDuringSession(ctx, feed, key, current, root, local, &staged, observe)
 	}
-	// Normal browser close has already passed the Rust checked session commit.
-	// A crash never applies a package; cancel slow requests rather than
-	// turning a normal exit into a download wait.
+	// Normal browser close has passed the Rust checked session commit.
+	// A crash never applies a package. Cancel unfinished transfers without
+	// making the browser wait for an online response.
 	err = cmd.Wait()
+	candidate := staged.take()
+	cancel()
+	if candidate != nil {
+		defer candidate.Discard()
+	}
 	if closeErr := run.Close(); closeErr != nil {
 		return errors.Join(err, closeErr)
 	}
 	if err != nil {
 		return fmt.Errorf("CEF browser exited: %w", err)
 	}
-	var candidate *servicing.Staged
-	select {
-	case candidate = <-staged:
-	default:
-	}
-	cancel()
 	if candidate == nil {
+		observe.emit("not-ready", nil)
 		return nil
 	}
-	defer candidate.Discard()
 	if !installedOptIn(local) {
+		observe.emit("disabled-at-exit", nil)
 		return nil
 	}
 	install, err := servicing.AcquireInstall(root)
 	if err != nil {
+		observe.emit("activation-busy", err)
 		return nil
-	} // a concurrent browser/shortcut may still be active
+	}
 	defer install.Close()
 	if v, _, err := servicing.ActiveEngine(root); err != nil || v != current {
+		observe.emit("active-changed", err)
 		return nil
 	}
 	applyCtx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer stop()
-	// Any failed activation preserves the existing active engine. Recheck
-	// occurs immediately before committing via the resumed tag lookup.
-	_ = install.Activate(applyCtx, candidate, feed.Lookup, key, probe)
+	if err := install.Activate(applyCtx, candidate, feed.Lookup, key, probe); err != nil {
+		observe.emit("activation-failed", err)
+	} else {
+		observe.emit("activated", nil)
+	}
 	return nil
 }
 
-func prepareDuringSession(ctx context.Context, feed updateFeed, key ed25519.PublicKey, current, root string, out chan<- *servicing.Staged) {
+func waitForInstalledPreference(ctx context.Context, local string) bool {
+	bounded, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	pref := filepath.Join(local, "HwigoatRust-Cef", "browser.json")
+	for {
+		if bounded.Err() != nil {
+			return false
+		}
+		// An existing opt-out or invalid file is authoritative; only a
+		// missing file may be a first-run legacy import still in progress.
+		_, err := os.Lstat(pref)
+		if !errors.Is(err, os.ErrNotExist) {
+			return err == nil && installedOptIn(local)
+		}
+		select {
+		case <-bounded.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+}
+
+func prepareDuringSession(ctx context.Context, feed updateFeed, key ed25519.PublicKey, current, root, local string, out *readyPackage, observe updateObserver) {
+	if !waitForInstalledPreference(ctx, local) {
+		return
+	}
 	a, ok, err := feed.Discover(ctx, key, current)
-	if err != nil || !ok {
+	if err != nil {
+		observe.emit("discovery-failed", err)
+		return
+	}
+	if !ok {
 		return
 	}
 	s, err := feed.Download(ctx, a, root)
 	if err != nil {
+		observe.emit("download-failed", err)
 		return
 	}
-	select {
-	case out <- s:
-	case <-ctx.Done():
+	if !out.publish(s) {
 		_ = s.Discard()
+		return
 	}
+	observe.emit("ready", nil)
 }
