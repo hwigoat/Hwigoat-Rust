@@ -100,3 +100,26 @@ func TestRejectsWrongTrustDomainAndAmbiguousOrStaleMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestDatedReleaseOrder(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"1.3.0", "261208_1.3.0"},
+		{"261208_1.3.0", "261208_1.3.0b"},
+		{"261208_1.3.0b", "261209_1.3.0"},
+		{"261230_1.3.0b", "261208_1.3.1"},
+		{"1.3.1", "1.3.1.1"},
+	} {
+		old, e := version(pair[0])
+		next, ne := version(pair[1])
+		if e != nil || ne != nil || !orderedAfter(next, old) || orderedAfter(old, next) ||
+			orderedAfter(next, next) {
+			t.Errorf("wrong order: %v %v %v", pair, e, ne)
+		}
+	}
+	for _, id := range []string{"261308_1.3.0", "261230_1.3.0.0", "261230_01.3.0", "261208_1.3.0.1b",
+		"261208_1.3.0bb", "261208_1.3.0%2fb", "261208_../1.3.0", "1.3.0b", "261208_1.3.0/"} {
+		if _, e := version(id); e == nil {
+			t.Errorf("accepted bad ID %q", id)
+		}
+	}
+}

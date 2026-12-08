@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -116,6 +117,15 @@ func (f *Feed) small(ctx context.Context, raw string, limit int64) ([]byte, bool
 	return data, true, nil
 }
 
+// Dated tags are literal deployment IDs. Numeric tags keep the existing
+// v prefix. Require one canonical tag for discovery, download and withdrawal.
+func successorTag(v string) string {
+	if strings.Contains(v, "_") {
+		return v
+	}
+	return "v" + v
+}
+
 func successorArchive(v string) string { return "Hwigoat_Rust_CEF_Installed_v" + v + "_x64.zip" }
 
 func (rel publicRelease) assetSize(name string, max int64) (int64, bool) {
@@ -133,7 +143,7 @@ func (rel publicRelease) assetSize(name string, max int64) (int64, bool) {
 }
 
 func (rel publicRelease) offer(v string) bool {
-	if rel.Tag != "v"+v || rel.Draft == nil || *rel.Draft {
+	if rel.Tag != successorTag(v) || rel.Draft == nil || *rel.Draft {
 		return false
 	}
 	_, zip := rel.assetSize(successorArchive(v), archiveLimit)
@@ -160,18 +170,18 @@ func (f *Feed) lookup(ctx context.Context, v string) ([]byte, []byte, int64, boo
 	if _, err := version(v); err != nil {
 		return nil, nil, 0, false, err
 	}
-	raw, ok, err := f.small(ctx, releasesAPI+"/tags/v"+v, releaseLimit)
+	raw, ok, err := f.small(ctx, releasesAPI+"/tags/"+successorTag(v), releaseLimit)
 	if err != nil || !ok {
 		return nil, nil, 0, ok, err
 	}
 	var rel publicRelease
-	if err = json.Unmarshal(raw, &rel); err != nil || rel.Draft == nil || rel.Tag != "v"+v {
+	if err = json.Unmarshal(raw, &rel); err != nil || rel.Draft == nil || rel.Tag != successorTag(v) {
 		return nil, nil, 0, false, errors.New("invalid exact release listing")
 	}
 	if !rel.offer(v) {
 		return nil, nil, 0, false, nil
 	}
-	base := assetsURL + "v" + v + "/"
+	base := assetsURL + successorTag(v) + "/"
 	m, same, err := f.small(ctx, base+installedManifest, manifestLimit)
 	if err != nil || !same {
 		return nil, nil, 0, same, err
@@ -194,7 +204,7 @@ func (f *Feed) lookup(ctx context.Context, v string) ([]byte, []byte, int64, boo
 // A damaged newest offer is not silently replaced with an older offer.
 func (f *Feed) Discover(ctx context.Context, key ed25519.PublicKey, current string) (Accepted, bool, error) {
 	floor, err := version(current)
-	if err != nil || orderedAfter([3]int{1, 3, 0}, floor) {
+	if err != nil || orderedAfter(minimumCEF, floor) {
 		return Accepted{}, false, errors.New("unsupported installed version")
 	}
 	data, ok, err := f.small(ctx, releasesAPI+"?per_page=30", releaseLimit)
@@ -211,10 +221,10 @@ func (f *Feed) Discover(ctx context.Context, key ed25519.PublicKey, current stri
 	highest := floor
 	var selected string
 	for _, r := range releases {
-		if len(r.Tag) < 2 || r.Tag[0] != 'v' {
+		v := strings.TrimPrefix(r.Tag, "v")
+		if r.Tag != successorTag(v) {
 			continue
 		}
-		v := r.Tag[1:]
 		n, err := version(v)
 		if err != nil || !orderedAfter(n, highest) || !r.offer(v) {
 			continue
@@ -245,7 +255,7 @@ func (f *Feed) Download(ctx context.Context, a Accepted, cacheDir string) (*Stag
 	if _, err := version(m.Version); err != nil || m.Archive != successorArchive(m.Version) || m.Size <= 0 || m.Size > archiveLimit {
 		return nil, errors.New("no authenticated download")
 	}
-	res, err := f.request(ctx, assetsURL+"v"+m.Version+"/"+m.Archive)
+	res, err := f.request(ctx, assetsURL+successorTag(m.Version)+"/"+m.Archive)
 	if err != nil {
 		return nil, err
 	}

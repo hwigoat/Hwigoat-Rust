@@ -53,7 +53,7 @@ func versionAt(root string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, 41))
 	v, ok := strings.CutSuffix(string(raw), "\n")
 	n, parseErr := version(v)
-	if err != nil || !ok || parseErr != nil || !orderedAfter(n, [3]int{1, 3, 0}) {
+	if err != nil || !ok || parseErr != nil || !orderedAfter(n, minimumCEF) {
 		return "", errors.New("invalid installed CEF version record")
 	}
 	return v, nil

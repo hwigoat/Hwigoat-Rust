@@ -13,6 +13,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -36,31 +37,64 @@ type Accepted struct{ manifest Manifest }
 
 func (a Accepted) Manifest() Manifest { return a.manifest }
 
-func version(raw string) ([3]int, error) {
-	var out [3]int
+// Compare the explicit core version first; dates and same-day patch
+// suffixes never let an older core replace a newer browser.
+type releaseOrder [6]int
+
+var minimumCEF = releaseOrder{1, 3, 0}
+
+func version(raw string) (releaseOrder, error) {
+	var out releaseOrder
+	bad := errors.New("invalid installed CEF version")
+	if date, tail, dated := strings.Cut(raw, "_"); dated {
+		if len(date) != 6 {
+			return out, bad
+		}
+		for _, c := range date {
+			if c < '0' || c > '9' {
+				return out, bad
+			}
+		}
+		if _, err := time.Parse("20060102", "20"+date); err != nil {
+			return out, bad
+		}
+		out[3], _ = strconv.Atoi(date)
+		raw = tail
+		if strings.HasSuffix(raw, "b") {
+			out[5] = 1
+			raw = strings.TrimSuffix(raw, "b")
+		}
+	}
 	parts := strings.Split(raw, ".")
-	if len(parts) != len(out) {
-		return out, errors.New("invalid installed CEF version")
+	if (len(parts) != 3 && len(parts) != 4) || (len(parts) != 3 && out[5] != 0) {
+		return out, bad
 	}
 	for i, part := range parts {
-		if len(part) == 0 || len(part) > 6 || len(part) > 1 && part[0] == '0' {
-			return out, errors.New("invalid installed CEF version segment")
+		if len(part) == 0 || len(part) > 6 || (len(part) > 1 && part[0] == '0') {
+			return out, bad
 		}
 		for _, c := range part {
 			if c < '0' || c > '9' {
-				return out, errors.New("invalid installed CEF version digit")
+				return out, bad
 			}
 		}
 		n, err := strconv.Atoi(part)
 		if err != nil {
-			return out, err
+			return out, bad
 		}
-		out[i] = n
+		if i < 3 {
+			out[i] = n
+		} else {
+			if n == 0 {
+				return out, bad
+			}
+			out[4] = n
+		}
 	}
 	return out, nil
 }
 
-func orderedAfter(next, current [3]int) bool {
+func orderedAfter(next, current releaseOrder) bool {
 	for i := range next {
 		if next[i] != current[i] {
 			return next[i] > current[i]
@@ -96,8 +130,8 @@ func Verify(data, signature []byte, key ed25519.PublicKey, current string) (Acce
 	next, nextErr := version(m.Version)
 	floor, floorErr := version(current)
 	digest, digestErr := hex.DecodeString(m.SHA256)
-	if nextErr != nil || floorErr != nil || orderedAfter([3]int{1, 3, 0}, floor) || !orderedAfter(next, floor) ||
-		m.Channel != channel || m.Archive != "Hwigoat_Rust_CEF_Installed_v"+m.Version+"_x64.zip" ||
+	if nextErr != nil || floorErr != nil || orderedAfter(minimumCEF, floor) || !orderedAfter(next, floor) ||
+		m.Channel != channel || m.Archive != successorArchive(m.Version) ||
 		m.Size <= 0 || m.Size > archiveLimit || digestErr != nil ||
 		len(digest) != sha256.Size || hex.EncodeToString(digest) != m.SHA256 {
 		return Accepted{}, errors.New("invalid or stale installed CEF manifest fields")

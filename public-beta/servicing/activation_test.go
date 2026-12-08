@@ -12,6 +12,11 @@ import (
 )
 
 func TestActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T) {
+	for _, next := range []string{"1.3.1", "261208_1.3.0b"} {
+		t.Run(next, func(t *testing.T) { testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t, next) })
+	}
+}
+func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next string) {
 	ctx := context.Background()
 	base := t.TempDir()
 	root := filepath.Join(base, "cef-engines")
@@ -36,6 +41,7 @@ func TestActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T) {
 		t.Fatal("concurrent activation gate acquired")
 	}
 	m, key, priv, _ := testEnvelope(t)
+	m.Version, m.Archive = next, successorArchive(next)
 	data := runtimeFixture(t, runtimeBase())
 	digest := sha256.Sum256(data)
 	m.Size, m.SHA256 = int64(len(data)), hex.EncodeToString(digest[:])

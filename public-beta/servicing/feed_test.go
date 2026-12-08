@@ -15,15 +15,22 @@ type feedRoundTrip func(*http.Request) (*http.Response, error)
 func (fn feedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
+	for _, pair := range [][2]string{{"1.3.0", "1.3.1"}, {"261208_1.3.0", "261208_1.3.0b"}} {
+		t.Run(pair[1], func(t *testing.T) { testFeedPublicDiscoveryAndFreshActivation(t, pair[0], pair[1]) })
+	}
+}
+
+func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next string) {
 	ctx := context.Background()
 	m, key, priv, payload := testEnvelope(t)
+	m.Version, m.Archive = next, successorArchive(next)
 	raw := wire(m)
 	sig := sign(priv, raw, domain)
 	asset := func(n string, size int64) map[string]any {
 		return map[string]any{"name": n, "state": "uploaded", "size": size, "browser_download_url": "https://not-trusted.invalid/"}
 	}
 	release := func(v string, draft bool) map[string]any {
-		return map[string]any{"tag_name": "v" + v, "draft": draft, "assets": []any{asset(successorArchive(v), m.Size), asset(installedManifest, int64(len(raw))), asset(installedSignature, int64(len(sig)))}}
+		return map[string]any{"tag_name": successorTag(v), "draft": draft, "assets": []any{asset(successorArchive(v), m.Size), asset(installedManifest, int64(len(raw))), asset(installedSignature, int64(len(sig)))}}
 	}
 	encode := func(v any) []byte {
 		out, err := json.Marshal(v)
@@ -48,7 +55,7 @@ func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
 		switch r.URL.String() {
 		case releasesAPI + "?per_page=30":
 			b = list
-		case releasesAPI + "/tags/v" + m.Version:
+		case releasesAPI + "/tags/" + successorTag(m.Version):
 			exactChecks++
 			switch mode {
 			case "withdraw":
@@ -60,18 +67,18 @@ func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
 			default:
 				b = encode(quoted)
 			}
-		case assetsURL + "v" + m.Version + "/" + installedManifest:
+		case assetsURL + successorTag(m.Version) + "/" + installedManifest:
 			b = raw
 			if mode == "missing" {
 				return response(404, nil), nil
 			}
-		case assetsURL + "v" + m.Version + "/" + installedSignature:
+		case assetsURL + successorTag(m.Version) + "/" + installedSignature:
 			b = sig
 			if mode == "tamper-signature" {
 				b = bytes.Clone(sig)
 				b[0] ^= 1
 			}
-		case assetsURL + "v" + m.Version + "/" + m.Archive:
+		case assetsURL + successorTag(m.Version) + "/" + m.Archive:
 			res := response(302, nil)
 			res.Header.Set("Location", "https://release-assets.githubusercontent.com/test")
 			return res, nil
@@ -87,11 +94,11 @@ func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
 		return response(200, b), nil
 	})
 	mode = "tamper-signature"
-	if _, found, err := f.Discover(ctx, key, "1.3.0"); found || err == nil {
+	if _, found, err := f.Discover(ctx, key, current); found || err == nil {
 		t.Fatal("accepted damaged signature")
 	}
 	mode = ""
-	a, found, err := f.Discover(ctx, key, "1.3.0")
+	a, found, err := f.Discover(ctx, key, current)
 	if !found || err != nil || a.Manifest() != m {
 		t.Fatalf("candidate: %v, %v, %v", a, found, err)
 	}
@@ -111,7 +118,7 @@ func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
 	}{{"withdraw", ErrOfferChanged}, {"offline", ErrFeedUnavailable}, {"draft", ErrOfferChanged}, {"missing", ErrOfferChanged}, {"", nil}} {
 		mode = tt.mode
 		var ran bool
-		err = s.WithFreshArchive(ctx, f.Lookup, key, "1.3.0", func(Accepted, io.ReaderAt) error { ran = true; return nil })
+		err = s.WithFreshArchive(ctx, f.Lookup, key, current, func(Accepted, io.ReaderAt) error { ran = true; return nil })
 		if !errors.Is(err, tt.want) || ran != (tt.want == nil) {
 			t.Fatalf("%s: got %v ran=%v want %v", mode, err, ran, tt.want)
 		}

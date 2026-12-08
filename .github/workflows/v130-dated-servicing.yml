@@ -1,0 +1,32 @@
+name: Dated CEF servicing verification only
+on:
+  push:
+    branches: [verify/v1.3.0-dated-servicing]
+    paths:
+      - public-beta/servicing/**
+      - public-beta/launcher/**
+      - .github/workflows/v130-dated-servicing.yml
+permissions:
+  contents: read
+jobs:
+  verifier:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      GO111MODULE: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify dedicated signed successor envelope with disposable fixtures
+        run: go test -v ./public-beta/servicing
+      - name: Exercise the Windows compatibility launcher with disposable engines
+        if: runner.os == 'Windows'
+        run: go test -v ./public-beta/launcher
