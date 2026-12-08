@@ -6,6 +6,8 @@ mod chrome_shell;
 mod native_caption;
 #[path = "recent_downloads.rs"]
 mod recent_downloads;
+#[path = "tab_visual.rs"]
+mod tab_visual;
 #[path = "beta_downloads.rs"]
 mod beta_downloads;
 #[path = "beta_panel.rs"]
@@ -81,6 +83,7 @@ pub(super) struct State {
     tabs: RefCell<Tabs>,
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     captions: RefCell<BTreeMap<TabId, String>>,
+    visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
     last_tab_committed: Cell<bool>,
     profile: RefCell<Option<Profile>>,
@@ -715,6 +718,7 @@ impl State {
         }
         self.redraw_strip();
         self.persist_session();
+        tab_visual::check_workflow(self,id);
     }
 
     fn close_active(self: &Shared<Self>) {
@@ -773,6 +777,7 @@ impl State {
     fn release_view(&self, id: TabId) {
         self.with_metrics(|ledger| ledger.stop_if_tab(id, "closed"));
         self.pip_controllers.borrow_mut().remove(&id);
+        self.visuals.borrow_mut().remove(id);
         let view = self.views.borrow_mut().remove(&id);
         if let Some(view) = view {
             let host = view.browser().and_then(|browser| browser.host());
@@ -1241,6 +1246,12 @@ wrap_life_span_handler! {
 wrap_load_handler! {
     struct CompletePage { state: std::rc::Weak<State>, id: TabId }
     impl LoadHandler {
+        fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_transition:TransitionType){
+            if let Some(state)=self.state.upgrade()&&frame.is_some_and(|f|f.is_main()!=0){
+                state.visuals.borrow_mut().navigate(self.id);
+                state.sync_chrome();
+            }
+        }
         fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_error_code:Errorcode,_error_text:Option<&CefString>,_failed_url:Option<&CefString>){
             if let Some(state)=self.state.upgrade()&&frame.is_some_and(|f|f.is_main()!=0){
                 if let Some(c)=state.chrome.borrow().as_ref(){c.load_failed(self.id);}
@@ -1249,6 +1260,7 @@ wrap_load_handler! {
         }
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, status_code: i32) {
             let Some(state) = self.state.upgrade() else { return; };
+            if (200..400).contains(&status_code) && frame.as_ref().is_some_and(|f|f.is_main()!=0) {tab_visual::check_workflow(&state,self.id);}
             if !(200..400).contains(&status_code) || state.policy_private(self.id)
                 || state.tabs.borrow().get(self.id).is_none() { return; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return; };
@@ -1266,16 +1278,21 @@ wrap_load_handler! {
 wrap_display_handler! {
     struct Location { state: Shared<State>, id: TabId }
     impl DisplayHandler {
+        fn on_favicon_urlchange(&self,browser:Option<&mut Browser>,urls:Option<&mut CefStringList>){
+            if let (Some(browser),Some(urls))=(browser,urls){tab_visual::receive(&self.state,self.id,browser,urls);}
+        }
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if !frame.is_some_and(|f| f.is_main() != 0) { return; }
             let Some(url) = url.and_then(|s| content_address(&s.to_string())) else { return };
             let active = self.state.tabs.borrow().active() == Some(self.id);
             if active && !self.state.omnibox.editing.get() { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
             let changed = self.state.tabs.borrow().get(self.id).is_some_and(|tab| tab.url != url);
+            if changed { self.state.visuals.borrow_mut().clear_workflow(self.id); }
             let blank=url.as_str()==BLANK_TAB;
             self.state.tabs.borrow_mut().update_url(self.id, url);
             if let Some(c)=self.state.chrome.borrow().as_ref(){c.committed(self.id,blank);}
             self.state.sync_chrome();
+            if changed {tab_visual::check_workflow(&self.state,self.id);}
             if changed && let Ok(sessions) = self.state.pip_controllers.try_borrow()
                 && let Some(controller) = sessions.get(&self.id)
             {
@@ -1392,6 +1409,7 @@ wrap_window_delegate! {
         fn on_window_activation_changed(&self,_window:Option<&mut Window>,active:i32){
             if active==0 {self.state.dismiss_recent_downloads();}
             if active!=0&&self.state.fixture_origin.is_none(){
+                if let Some(id)=self.state.active_tab(){tab_visual::check_workflow(&self.state,id);}
                 let mut task=ChromeWindowSync::new(Shared::downgrade(&self.state));
                 let _=post_task(ThreadId::UI,Some(&mut task));
             }
@@ -1665,6 +1683,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         tabs: RefCell::default(),
         views: RefCell::default(),
         captions: RefCell::default(),
+        visuals: RefCell::default(),
         initial_pending: Cell::new(true),
         last_tab_committed: Cell::new(false),
         profile: RefCell::new(profile),

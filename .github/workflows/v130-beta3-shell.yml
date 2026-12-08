@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
-    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay]
+    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay, verify/v1.3.0-tab-visuals]
 permissions:
   contents: read
 concurrency:
@@ -113,10 +113,15 @@ jobs:
           path: shell-diagnostics/
           if-no-files-found: warn
       - name: Verify native recent downloads does not resize the active page
-        if: github.ref == 'refs/heads/verify/v1.3.0-recent-download-overlay'
+        if: github.ref == 'refs/heads/verify/v1.3.0-recent-download-overlay' || github.ref == 'refs/heads/verify/v1.3.0-tab-visuals'
         run: |
           python cef-browser/tools/smoke-recent-overlay.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'Native recent download popup check failed' }
+      - name: Verify native and scoped CEF site visuals
+        if: github.ref == 'refs/heads/verify/v1.3.0-tab-visuals'
+        run: |
+          python cef-browser/tools/smoke-tab-visual.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'CEF site visual verification failed' }
       - name: Verify shipped dark palette and unchanged light mode in CEF
         run: |
           python cef-browser/tools/smoke-dark-palette.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path

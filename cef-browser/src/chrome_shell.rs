@@ -162,10 +162,11 @@ impl Chrome {
         let panel=state.panel.section.get().is_some();
         let full=state.manual_fullscreen.get()||state.page_fullscreen.get().is_some();
         if panel || full || self.recent_tab.get()!=active { self.recent.set(false); }
+        let visuals=state.visuals.borrow();
         let rows:Vec<Value>=tabs.iter().map(|(id,t)|{
             let host=views.get(&id).and_then(|v|v.browser()).and_then(|b|b.host());
             let muted=host.as_ref().is_some_and(|h|h.is_audio_muted()!=0);
-            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident,"muted":muted,"playing":false,"audio_unsupported":host.is_none()})
+            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
         }).collect();
         let data=profile.as_ref().filter(|_|!private);
         let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
@@ -182,7 +183,7 @@ impl Chrome {
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
-        drop(downloads);drop(profile);drop(views);drop(captions);drop(tabs);
+        drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
         let window=state.window.borrow().clone();
         let content=state.content.borrow().clone();
         if let (Some(window),Some(content))=(window,content){
