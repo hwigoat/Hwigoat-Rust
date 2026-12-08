@@ -46,6 +46,23 @@ fn allowed_icon(page:&Url,raw:&str)->Option<Url>{
     (same||remote_https).then_some(u)
 }
 
+fn first_allowed_icon(list:&mut CefStringList,page:&Url)->Option<Url>{
+    // The pinned wrapper's Clone uses a borrowed value rather than retaining
+    // the live opaque list pointer. Read the original callback list in place.
+    let raw:*mut cef::sys::_cef_string_list_t=list.into();
+    if raw.is_null(){return None;}
+    let count=unsafe{cef::sys::cef_string_list_size(raw)}.min(12);
+    (0..count).find_map(|index|{
+        let mut value:cef::sys::_cef_string_utf16_t=unsafe{std::mem::zeroed()};
+        let result=unsafe{cef::sys::cef_string_list_value(raw,index,&mut value)};
+        let picked=if result!=0&&value.length<=4096 {
+            allowed_icon(page,&CefString::from(std::ptr::from_ref(&value)).to_string())
+        }else{None};
+        unsafe{cef::sys::cef_string_utf16_clear(&mut value)};
+        picked
+    })
+}
+
 fn encoded(bytes:&[u8])->String{
     const TABLE:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out=String::with_capacity(bytes.len().div_ceil(3)*4);
@@ -59,12 +76,12 @@ fn encoded(bytes:&[u8])->String{
     out
 }
 
-pub(super) fn receive(state:&Shared<State>,tab:TabId,browser:&Browser,urls:&CefStringList){
+pub(super) fn receive(state:&Shared<State>,tab:TabId,browser:&Browser,urls:&mut CefStringList){
     if state.fixture_origin.is_some(){return;}
     let Some(current)=address(browser) else{return;};
     let Some(page)=crate::content_address(&current) else{return;};
     if !matches!(page.scheme(),"http"|"https")||page.as_str()==crate::BLANK_TAB{return;}
-    let Some(icon)=urls.clone().into_iter().take(12).find_map(|raw|allowed_icon(&page,&raw)) else{return;};
+    let Some(icon)=first_allowed_icon(urls,&page) else{return;};
     let Some(host)=browser.host() else{return;};
     let icon=icon.to_string();
     let epoch={
