@@ -94,7 +94,7 @@ s=s.replace("</style><body>",'''.tab-site-visual{position:relative;width:16px;he
 .tab-site-visual img{width:16px;height:16px;object-fit:contain}.run-mark{position:absolute;right:-4px;bottom:-3px;display:grid;place-items:center;width:12px;height:12px;line-height:1;font:700 10px "Segoe UI",sans-serif;color:#fff;background:#15803d;border:1px solid var(--toolbar);border-radius:100%}.run-mark.failure{background:#b91c1c}
 </style><body>''',1).replace("1.2.5b","1.2.5C")
 ui.write_text(s,encoding="utf-8")
-update("test_ui.py",[("1.2.5b","1.2.5C",(root/"test_ui.py").read_text().count("1.2.5b"))])
+update("test_ui.py",[("1.2.5b","1.2.5C",(root/"test_ui.py").read_text(encoding="utf-8").count("1.2.5b"))])
 update("setup.go",[
     ('const version = "1.2.6"', 'const version = "1.2.6"\nconst deploymentID = "261208_1.2.6b"',1),
     ('writeInstalledVersion(root,version)','writeInstalledVersion(root,deploymentID)',1),
