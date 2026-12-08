@@ -17,6 +17,15 @@ import (
 // Uses an exact pinned legacy installation created by the Windows benchmark
 // job and actual CEF distribution. The real bridge verifies Ed25519 metadata
 // signed with a disposable test key and bound to the exact runtime bytes.
+func TestDatedBootstrapIdentity(t *testing.T){
+    for id,tag:=range map[string]string{"1.3.0":"v1.3.0","261208_1.3.0":"261208_1.3.0"}{
+        if !IsInitialDeployment(id)||betaDeploymentTag(id)!=tag{t.Fatalf("bad dated bridge tag: %s",id)}
+    }
+    for _, id:=range []string{"261208_1.3.0b","261208_1.3.1","261208_1.3.0.1","261309_1.3.0","../1.3.0"}{
+        if IsInitialDeployment(id){t.Errorf("nonbootstrap version accepted: %s",id)}
+    }
+}
+
 func TestSupportedPublicBetaLegacyVersions(t *testing.T){
     for _, v:=range []string{"1.2.4","1.2.5","1.2.6"} {
         if !supportedLegacyBetaVersion(v){t.Errorf("supported version refused: %s",v)}
@@ -27,6 +36,12 @@ func TestSupportedPublicBetaLegacyVersions(t *testing.T){
 }
 
 func TestPublicBetaRealUpgrade(t *testing.T){
+    if requested:=os.Getenv("HWIGOAT_BETA_TEST_DEPLOYMENT_ID");requested!=""{
+        old:=betaVersion
+        betaVersion=requested
+        t.Cleanup(func(){betaVersion=old})
+        if !IsInitialDeployment(requested){t.Fatal("Invalid fixture bootstrap deployment")}
+    }
     local:=os.Getenv("HWIGOAT_BETA_TEST_LOCAL")
     archive:=os.Getenv("HWIGOAT_BETA_TEST_ZIP")
     launcher:=os.Getenv("HWIGOAT_BETA_TEST_LAUNCHER")
@@ -78,7 +93,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     info,e:=os.Stat(archive);if e!=nil{t.Fatal(e)}
     public,private,e:=ed25519.GenerateKey(nil);if e!=nil{t.Fatal(e)}
     bridge:=filepath.Join(t.TempDir(),"bridge.exe")
-    flags:="-X main.updatePublicKey="+base64.StdEncoding.EncodeToString(public)+" -X main.expectedBetaArchiveSHA256="+digest
+    flags:="-X main.updatePublicKey="+base64.StdEncoding.EncodeToString(public)+" -X main.expectedBetaArchiveSHA256="+digest+" -X main.betaVersion="+betaVersion
     build:=exec.Command("go","build","-tags","cefota","-ldflags",flags,"-o",bridge,".")
     if log,e:=build.CombinedOutput();e!=nil{t.Fatalf("fixture bridge build: %v: %s",e,log)}
     m:=manifest{Version:betaVersion,File:archiveName,Size:info.Size(),SHA256:digest,Kind:"cef-preview-win64"}
@@ -102,7 +117,10 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),metadata,0600);e!=nil{t.Fatal(e)}
     if e=os.WriteFile(sigPath,[]byte(signature),0600);e!=nil{t.Fatal(e)}
     if log,e:=launch();e!=nil{t.Fatalf("Ed25519-signed bridge runtime install: %v: %s",e,log)}
-    if recordedVersion(root)!="1.3.0"||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Missing successful ledger or legacy recovery binary")}
+    if recordedVersion(root)!=betaVersion||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Missing successful ledger or legacy recovery binary")}
+    if !newer(betaVersion,legacyVersion){t.Fatal("Dated ledger does not compare above legacy floor")}
+    goHealth:=exec.Command(old,"--verify-launch")
+    if log,e:=goHealth.CombinedOutput();e!=nil{t.Fatalf("Existing shortcut selected wrong bootstrap runtime: %v: %s",e,log)}
     newHash,e:=fileHash(launcher);if e!=nil||verifyHash(old,newHash)!=nil{t.Fatal("Existing shortcut path was not updated")}
     for attempt:=1;attempt<=2;attempt++{
         if e=checkShell(filepath.Join(base,"cef-engines",betaVersion,"HwigoatRustCef.exe"),local);e!=nil{t.Fatal(e)}

@@ -154,7 +154,7 @@ func runWithServicing(root, local string, args []string, feed updateFeed, key ed
 		return fmt.Errorf("브라우저 엔진을 사용할 수 없습니다. 업데이트가 진행 중이면 잠시 후 다시 실행해 주세요. (%w)", err)
 	}
 	defer run.Close()
-	current, engine, err := servicing.ActiveEngine(root)
+	current, engine, err := servicing.ActiveEngineFrom(root, bootstrapDeploymentID)
 	if err != nil {
 		return fmt.Errorf("CEF 엔진 파일이 없거나 손상되었습니다. 브라우저 프로필을 삭제하지 마세요. (%w)", err)
 	}
@@ -192,13 +192,13 @@ func runWithServicing(root, local string, args []string, feed updateFeed, key ed
 		observe.emit("disabled-at-exit", nil)
 		return nil
 	}
-	install, err := servicing.AcquireInstall(root)
+	install, err := servicing.AcquireInstallFrom(root, bootstrapDeploymentID)
 	if err != nil {
 		observe.emit("activation-busy", err)
 		return nil
 	}
 	defer install.Close()
-	if v, _, err := servicing.ActiveEngine(root); err != nil || v != current {
+	if v, _, err := servicing.ActiveEngineFrom(root, bootstrapDeploymentID); err != nil || v != current {
 		observe.emit("active-changed", err)
 		return nil
 	}

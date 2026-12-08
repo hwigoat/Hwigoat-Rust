@@ -32,11 +32,15 @@ func checkEngineRoot(root string) error {
 	}
 }
 
-func versionAt(root string) (string, error) {
+func versionAt(root, baseline string) (string, error) {
+	if !IsInitialDeployment(baseline) {
+		return "", errors.New("invalid CEF deployment baseline")
+	}
+	floor, _ := version(baseline)
 	name := filepath.Join(root, activationFile)
 	info, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return baselineVersion, nil
+		return baseline, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || specialRuntimeEntry(info) || info.Size() > 40 {
 		return "", errors.New("invalid CEF activation record")
@@ -53,7 +57,7 @@ func versionAt(root string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, 41))
 	v, ok := strings.CutSuffix(string(raw), "\n")
 	n, parseErr := version(v)
-	if err != nil || !ok || parseErr != nil || !orderedAfter(n, minimumCEF) {
+	if err != nil || !ok || parseErr != nil || !orderedAfter(n, floor) {
 		return "", errors.New("invalid installed CEF version record")
 	}
 	return v, nil
@@ -78,10 +82,13 @@ func executableAt(root, v string) (string, error) {
 // user profile data. A missing record on an unmodified bridge means 1.3.0.
 // A corrupt record is not permission to run an older engine on a new profile.
 func ActiveEngine(root string) (string, string, error) {
+	return ActiveEngineFrom(root, baselineVersion)
+}
+func ActiveEngineFrom(root, baseline string) (string, string, error) {
 	if err := checkEngineRoot(root); err != nil {
 		return "", "", err
 	}
-	v, err := versionAt(root)
+	v, err := versionAt(root, baseline)
 	if err != nil {
 		return "", "", err
 	}
@@ -108,12 +115,24 @@ func commitActive(root, v string) error {
 // Always close it before the launcher exits; OS closes it on process death.
 type InstallGate struct {
 	root      string
+	baseline  string
 	handle    *os.File
 	exclusive bool
 }
 
 func AcquireInstall(root string) (*InstallGate, error) {
-	return acquireGate(root, true)
+	return AcquireInstallFrom(root, baselineVersion)
+}
+
+func AcquireInstallFrom(root, baseline string) (*InstallGate, error) {
+	if !IsInitialDeployment(baseline) {
+		return nil, errors.New("invalid CEF deployment baseline")
+	}
+	g, e := acquireGate(root, true)
+	if e == nil {
+		g.baseline = baseline
+	}
+	return g, e
 }
 
 // AcquireLaunch permits concurrent normal shortcut launches to keep their
@@ -130,7 +149,7 @@ func acquireGate(root string, exclusive bool) (*InstallGate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &InstallGate{root: root, handle: f, exclusive: exclusive}, nil
+	return &InstallGate{root: root, baseline: baselineVersion, handle: f, exclusive: exclusive}, nil
 }
 
 func (g *InstallGate) Close() error {
@@ -150,7 +169,7 @@ func (g *InstallGate) Activate(ctx context.Context, s *Staged, lookup FreshLooku
 	if g == nil || g.handle == nil || !g.exclusive || s == nil || lookup == nil || probe == nil {
 		return errors.New("installed updater not ready to activate")
 	}
-	current, _, err := ActiveEngine(g.root)
+	current, _, err := ActiveEngineFrom(g.root, g.baseline)
 	if err != nil {
 		return err
 	}
@@ -196,7 +215,7 @@ func (g *InstallGate) Activate(ctx context.Context, s *Staged, lookup FreshLooku
 		if err := checkEngineRoot(g.root); err != nil {
 			return err
 		}
-		again, err := versionAt(g.root)
+		again, err := versionAt(g.root, g.baseline)
 		if err != nil || again != current {
 			return errors.New("installed version changed while activating")
 		}

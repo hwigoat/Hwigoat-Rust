@@ -17,7 +17,7 @@ import (
     "syscall"
 )
 
-const betaVersion="1.3.0"
+var betaVersion="1.3.0" // Set explicitly in a dated signed installer build.
 var expectedBetaArchiveSHA256 string
 
 func normalBetaPath(path string, directory bool) error{
@@ -82,6 +82,7 @@ type betaChecks struct{
     installed func(string)error
 }
 func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher,launcherSHA256 string,checks betaChecks)error{
+    if !IsInitialDeployment(betaVersion){return errors.New("Invalid compiled Public Beta deployment ID")}
     if checks.shell==nil||checks.installed==nil{return errors.New("All verification stages required")}
     prior:=recordedVersion(root)
     if prior!=""&&!supportedLegacyBetaVersion(prior){return fmt.Errorf("Unsupported installed version: %s",prior)}
@@ -126,6 +127,7 @@ func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher,launcherS
 }
 
 func runBetaBridge()error{
+    if !IsInitialDeployment(betaVersion){return errors.New("Invalid compiled Public Beta deployment ID")}
     automatic:=false
     localPackage:=""
     args:=os.Args[1:]
@@ -164,7 +166,7 @@ func runBetaBridge()error{
     out=log
     report:=func(s string){logf("%s",s);fmt.Println(s)}
     tmp,e:=os.MkdirTemp(root,".beta-install-");if e!=nil{return e};defer os.RemoveAll(tmp)
-    prefix:=releaseBase+"v"+betaVersion+"/"
+    prefix:=releaseBase+betaDeploymentTag(betaVersion)+"/"
     get:=func(name string,limit int64)([]byte,error){
         if localPackage!=""{return boundedUpdateRead(filepath.Join(localPackage,name),limit)}
         return fetchUpdate(prefix+name,limit)
@@ -207,6 +209,11 @@ func runBetaBridge()error{
         _=cmd.Process.Release()
     }
     return nil
+}
+
+func betaDeploymentTag(id string)string{
+    if strings.Contains(id,"_"){return id}
+    return "v"+id
 }
 
 func main(){

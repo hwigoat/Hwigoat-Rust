@@ -13,6 +13,9 @@ import (
 	"../servicing"
 )
 
+// This value is bound into the signed bridge's embedded launcher.
+var bootstrapDeploymentID = "1.3.0"
+
 func installedRoot() (string, error) {
 	local := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(local) {
@@ -50,7 +53,7 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--verify-launch" {
 		if err == nil {
 			var engine string
-			_, engine, err = servicing.ActiveEngine(root)
+			_, engine, err = servicing.ActiveEngineFrom(root, bootstrapDeploymentID)
 			if err == nil {
 				err = checkIsolatedShell(engine)
 			}

@@ -12,15 +12,15 @@ import (
 )
 
 func TestActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T) {
-	for _, next := range []string{"1.3.1", "261208_1.3.0b"} {
-		t.Run(next, func(t *testing.T) { testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t, next) })
+	for _, pair := range [][2]string{{"1.3.0", "1.3.1"}, {"261208_1.3.0", "261208_1.3.0b"}} {
+		t.Run(pair[1], func(t *testing.T) { testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t, pair[0], pair[1]) })
 	}
 }
-func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next string) {
+func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, baseline, next string) {
 	ctx := context.Background()
 	base := t.TempDir()
 	root := filepath.Join(base, "cef-engines")
-	oldDir := filepath.Join(root, "1.3.0")
+	oldDir := filepath.Join(root, baseline)
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -31,12 +31,12 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 			t.Fatal(err)
 		}
 	}
-	g, err := AcquireInstall(root)
+	g, err := AcquireInstallFrom(root, baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.Close() })
-	if other, err := AcquireInstall(root); err == nil {
+	if other, err := AcquireInstallFrom(root, baseline); err == nil {
 		_ = other.Close()
 		t.Fatal("concurrent activation gate acquired")
 	}
@@ -47,7 +47,7 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 	m.Size, m.SHA256 = int64(len(data)), hex.EncodeToString(digest[:])
 	raw := wire(m)
 	sig := sign(priv, raw, domain)
-	a, err := Verify(raw, sig, key, "1.3.0")
+	a, err := Verify(raw, sig, key, baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +83,8 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 			}
 			probe := func(_ context.Context, path string) error {
 				probes++
-				v, p, err := ActiveEngine(root)
-				if err != nil || v != "1.3.0" || p != oldPath {
+				v, p, err := ActiveEngineFrom(root, baseline)
+				if err != nil || v != baseline || p != oldPath {
 					t.Fatalf("active engine changed too early: %s %s %v", v, p, err)
 				}
 				if path == oldPath {
@@ -113,7 +113,7 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 				if err != nil || checks != 2 || probes != 2 {
 					t.Fatalf("success did not reach commit: %v / %d / %d", err, checks, probes)
 				}
-				v, p, e := ActiveEngine(root)
+				v, p, e := ActiveEngineFrom(root, baseline)
 				if e != nil || v != m.Version || p != filepath.Join(newDir, runtimeExe) {
 					t.Fatalf("wrong activated version: %s %s %v", v, p, e)
 				}
@@ -121,8 +121,8 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 				if err == nil {
 					t.Fatal("accepted failed activation")
 				}
-				v, p, e := ActiveEngine(root)
-				if e != nil || v != "1.3.0" || p != oldPath {
+				v, p, e := ActiveEngineFrom(root, baseline)
+				if e != nil || v != baseline || p != oldPath {
 					t.Fatalf("old launch lost: %s %s %v", v, p, e)
 				}
 				if _, e = os.Lstat(newDir); !os.IsNotExist(e) {
@@ -143,12 +143,12 @@ func testActivateKeepsOldEngineUntilCommitAndPreservesProfile(t *testing.T, next
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
 	}
-	g, err = AcquireInstall(root)
+	g, err = AcquireInstallFrom(root, baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
-	if v, _, err := ActiveEngine(root); v != m.Version || err != nil {
+	if v, _, err := ActiveEngineFrom(root, baseline); v != m.Version || err != nil {
 		t.Fatalf("not durable after releasing the gate: %s %v", v, err)
 	}
 }
