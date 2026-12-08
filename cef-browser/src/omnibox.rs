@@ -109,6 +109,7 @@ mod local {
         pub title: String,
         pub url: String,
         pub bookmark: bool,
+        pub completion: String,
     }
 
     impl Suggestion {
@@ -140,47 +141,70 @@ mod local {
             return Vec::new();
         };
         let query = query.trim();
-        if query.chars().count() < 2 || query.len() > 512 || !bounded(query) {
+        if query.is_empty() || query.len() > 512 || !bounded(query) {
             return Vec::new();
         }
         let query = query.to_lowercase();
+        let host_query = query.strip_prefix("https://").or_else(|| query.strip_prefix("http://")).unwrap_or(&query);
+        let simple_query = host_query.strip_prefix("www.").unwrap_or(host_query);
+        let host_only = !simple_query.is_empty() && !simple_query.contains(['/', '?', '#'])
+            && !simple_query.contains(char::is_whitespace);
+        let short = query.chars().count() == 1;
         let mut hits = Vec::new();
         for (bookmark, entries) in [(true, bookmarks), (false, history)] {
             for (index, entry) in entries.iter().enumerate() {
+                if navigation::sensitive_url(&entry.url) || navigation::auth_url(&entry.url) {
+                    continue;
+                }
+                let Some(mut root) = web_address(&entry.url) else { continue; };
+                if let Some(host) = root.host_str() {
+                    let host = match root.port() {
+                        Some(port) => format!("{host}:{port}"),
+                        None => host.to_owned(),
+                    };
+                    let simple = host.strip_prefix("www.").unwrap_or(&host);
+                    if host_only && (simple.starts_with(simple_query) || host.starts_with(host_query)) {
+                        root.set_path("/");
+                        root.set_query(None);
+                        root.set_fragment(None);
+                        let display = if query.starts_with("www.") {
+                            host.clone()
+                        } else if query.contains("://") {
+                            root.as_str().trim_end_matches('/').to_owned()
+                        } else {
+                            simple.to_owned()
+                        };
+                        let completion = if display.to_lowercase().starts_with(&query) { display } else { String::new() };
+                        hits.push((0, !bookmark, index, Suggestion {
+                            title: simple.to_owned(), url: root.to_string(), bookmark, completion,
+                        }));
+                    }
+                }
+                // A single letter is useful for sites, but not as a title
+                // or arbitrary substring match across the browsing history.
+                if short { continue; }
                 let url = entry.url.to_lowercase();
                 let title = entry.title.to_lowercase();
-                let domain_start = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-                let domain_start = domain_start.strip_prefix("www.").unwrap_or(domain_start);
-                let rank = if domain_start.starts_with(&query) || url.starts_with(&query) {
-                    0
-                } else if title.starts_with(&query) {
-                    1
-                } else if url.contains(&query) || title.contains(&query) {
-                    2
+                let display = entry.url.split_once("://").map_or(entry.url.as_str(), |(_, rest)| rest);
+                let display = display.strip_prefix("www.").unwrap_or(display);
+                let inline = if display.to_lowercase().starts_with(&query) {
+                    display
+                } else if url.starts_with(&query) {
+                    entry.url.as_str()
                 } else {
-                    continue;
+                    ""
                 };
-                if web_address(&entry.url).is_some()
-                    && !navigation::sensitive_url(&entry.url)
-                    && !navigation::auth_url(&entry.url)
-                {
-                    hits.push((!bookmark, rank, index, entry));
-                }
+                let rank = if !inline.is_empty() { 1 } else if title.starts_with(&query) { 2 }
+                    else if url.contains(&query) || title.contains(&query) { 3 } else { continue; };
+                hits.push((rank, !bookmark, index, Suggestion {
+                    title: entry.title.clone(), url: entry.url.clone(), bookmark, completion: inline.to_owned(),
+                }));
             }
         }
-        hits.sort_unstable_by_key(|(history, rank, index, _)| (*rank, *history, *index));
-        let bookmarked: BTreeSet<_> = hits
-            .iter()
-            .filter_map(|(history, _, _, e)| (!*history).then_some(e.url.as_str()))
-            .collect();
+        hits.sort_unstable_by_key(|(rank, history, index, _)| (*rank, *history, *index));
         let mut seen = BTreeSet::new();
-        hits.iter()
-            .filter(|(_, _, _, entry)| seen.insert(entry.url.as_str()))
-            .map(|(_, _, _, entry)| Suggestion {
-                title: entry.title.clone(),
-                url: entry.url.clone(),
-                bookmark: bookmarked.contains(entry.url.as_str()),
-            })
+        hits.into_iter()
+            .filter_map(|(_, _, _, hint)| seen.insert(hint.url.clone()).then_some(hint))
             .take(MAX_SUGGESTIONS)
             .collect()
     }
@@ -309,7 +333,26 @@ mod tests {
                 .all(|el| !el.url.contains("token") && !el.url.starts_with("javascript"))
         );
         assert!(suggestions("Example", None).is_empty());
-        assert!(suggestions("e", Some((&bookmarks, &history))).is_empty());
+        let shortcut = suggestions("e", Some((&bookmarks, &history)));
+        assert_eq!(shortcut.len(), 1);
+        assert_eq!(shortcut[0].url, "https://example.org/");
         assert_eq!(suggestions("개발", Some((&bookmarks, &history))).len(), 1);
+    }
+
+    #[test]
+    fn single_letter_y_completes_previously_visited_youtube_at_its_root() {
+        let history = [
+            e("YouTube watch", "https://www.youtube.com/watch?v=test"),
+            e("YouTube second visit", "https://www.youtube.com/playlist?list=sample"),
+            e("YouTube title only", "https://example.org/article"),
+            e("Sensitive entry", "https://yellow.test/?access_token=private"),
+        ];
+        let hints = suggestions("y", Some((&[], &history)));
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].completion, "youtube.com");
+        assert_eq!(hints[0].url, "https://www.youtube.com/");
+        assert!(suggestions("y", None).is_empty());
+        let path = suggestions("youtube.com/watch", Some((&[], &history)));
+        assert_eq!(path[0].url, history[0].url);
     }
 }

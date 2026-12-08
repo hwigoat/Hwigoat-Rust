@@ -322,7 +322,7 @@ impl Chrome {
                 if let Ok(q)=serde_json::from_str::<Value>(value){
                     if let (Some(seq),Some(query))=(q.get("seq").and_then(Value::as_u64),q.get("query").and_then(Value::as_str)){
                         let p=state.profile.borrow();let rows=crate::omnibox::suggestions(query,p.as_ref().map(|p|(p.saved.bookmarks.as_slice(),p.saved.history.as_slice())));
-                        let rows:Vec<_>=rows.into_iter().map(|r|{let completion=r.url.split_once("://").map_or(r.url.as_str(),|(_,x)|x);let completion=completion.strip_prefix("www.").unwrap_or(completion);let completion=if completion.to_lowercase().starts_with(&query.to_lowercase()){completion}else if r.url.to_lowercase().starts_with(&query.to_lowercase()){r.url.as_str()}else{""};json!({"title":r.title,"url":r.url,"completion":completion})}).collect();
+                        let rows:Vec<_>=rows.into_iter().map(|r|json!({"title":r.title,"url":r.url,"completion":r.completion})).collect();
                         self.js(&format!("window.renderSuggestions?.({seq},{active},{},{})",json!(query),json!(rows)));
                     }
                 }
