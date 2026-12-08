@@ -28,10 +28,10 @@ button{top:100px;width:140px;height:54px} </style>
 <input value=unsaved-draft><button onclick="clicks++">Outside target</button>
 <script>
 const nonce=Math.random().toString(36);
-let clicks=0;
+let clicks=0,resizes=0; addEventListener('resize',()=>resizes++);
 scrollTo(0,400);
 let send=()=>fetch('/report',{method:'POST',body:JSON.stringify({
-  nonce,w:innerWidth,h:innerHeight,scroll:scrollY,
+  nonce,resizes,w:innerWidth,h:innerHeight,scroll:scrollY,
   draft:document.querySelector('input').value,clicks
 })}).catch(()=>{});
 setInterval(send,120);
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="hg-recent-") as tmp, ThreadingHTTPServe
         hidden=log().count("recent-native: hidden")
         wid.keys((0x1B,0,0),(0x1B,0,2))
         wait(app,lambda:log().count("recent-native: hidden")>hidden,"Escape did not dismiss popup")
-        assert all(all(sample[k]==baseline[k] for k in ("nonce","w","h","scroll","draft")) for sample in samples[start:])
+        assert all(all(sample[k]==baseline[k] for k in ("nonce","resizes","w","h","scroll","draft")) for sample in samples[start:])
         assert samples[-1]["clicks"]==1
         print("PASS: real toolbar clicks; preserved viewport, scroll, draft and nonce; outside click delivered once; Escape",flush=True)
         assert wid.message(hwnd,0x0010,0,0) and app.wait(timeout=15)==0

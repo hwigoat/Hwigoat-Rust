@@ -37,10 +37,10 @@ wrap_task! {
 wrap_button_delegate! {
     struct Control { state: Weak<State>, target: Shared<Cell<(TabId,u32)>>, command: Shared<Cell<Command>> }
     impl ViewDelegate {
-        fn preferred_size(&self, _:Option<&mut View>) -> Size { Size{width:64,height:28} }
+        fn preferred_size(&self, _view:Option<&mut View>) -> Size { Size{width:64,height:28} }
     }
     impl ButtonDelegate {
-        fn on_button_pressed(&self, _:Option<&mut Button>) {
+        fn on_button_pressed(&self, _button:Option<&mut Button>) {
             let (tab,id) = self.target.get();
             let mut task = Invoke::new(self.state.clone(),tab,id,self.command.get());
             let _ = post_task(ThreadId::UI,Some(&mut task));
