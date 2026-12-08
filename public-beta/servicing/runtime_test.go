@@ -79,7 +79,7 @@ func TestRuntimeTreeRechecksBytesAndCleansTemporaryTree(t *testing.T) {
 	}
 	forced := errors.New("forced failure after staging")
 	reached := false
-	err := exerciseRuntime(t, append(runtimeBase(), zipEntry{"locales/ko.pak", 0o600}), root,
+	err := exerciseRuntime(t, append(runtimeBase(), zipEntry{"locales/ko.pak", 0o600}, zipEntry{"locales/af_FEMININE.pak", 0o600}, zipEntry{"locales/pt-BR_MASCULINE.pak", 0o600}, zipEntry{"locales/zh-CN_NEUTER.pak", 0o600}), root,
 		func(_ Accepted, tree RuntimeTree) error {
 			reached = true
 			if err := tree.Verify(); err != nil {
@@ -126,6 +126,9 @@ func TestRuntimeRejectsUnsafeOrIncompleteInventory(t *testing.T) {
 		{"../browser.json", 0o600},
 		{"locales/en-us.pak", 0o600}, // duplicates en-US on Windows
 		{"locales/CON.pak", 0o600},
+		{"locales/CON_FEMININE.pak", 0o600},
+		{"locales/ko_UNKNOWN.pak", 0o600},
+		{"locales/ko_FEMININE_NEUTER.pak", 0o600},
 		{"locales/ko.pak", os.ModeSymlink | 0o777},
 		{"HwigoatRustCefUpdatePreview.exe", 0o600},
 		{"libcef.dll:extra", 0o600},

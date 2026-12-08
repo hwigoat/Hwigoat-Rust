@@ -84,6 +84,7 @@ jobs:
           print(pub)
           '@ | python - | ForEach-Object { $env:REAL_CEF_TEST_PUBLIC_KEY = $_ }
           if ($LASTEXITCODE -ne 0 -or !$env:REAL_CEF_TEST_PUBLIC_KEY) { throw 'Disposable signing failed' }
+          Copy-Item verification-fixture/public-beta/servicing/runtime.go public-beta/servicing/
           Copy-Item verification-fixture/public-beta/launcher/real_cef_lab_test.go public-beta/launcher/
           go test -v -count=1 -run '^TestRealInstalledCEFSuccessor$' ./public-beta/launcher
           if ($LASTEXITCODE -ne 0) { throw 'Actual CEF successor installation or relaunch failed' }

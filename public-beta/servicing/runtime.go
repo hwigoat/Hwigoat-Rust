@@ -47,6 +47,16 @@ func runtimeName(name string) bool {
 		return false
 	}
 	stem := strings.TrimSuffix(locale, ".pak")
+	// Chromium ships optional grammatical-gender resource variants.
+	// Strip only its three exact suffixes; the base locale still goes
+	// through the same reserved Windows name and character checks.
+	for _, suffix := range []string{"_FEMININE", "_MASCULINE", "_NEUTER"} {
+		if base, matched := strings.CutSuffix(stem, suffix); matched {
+			stem = base
+			break
+		}
+	}
+
 	if len(stem) < 2 || len(stem) > 30 || strings.HasPrefix(stem, "-") ||
 		strings.HasSuffix(stem, "-") || strings.Contains(stem, "--") {
 		return false
