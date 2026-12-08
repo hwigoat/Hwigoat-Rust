@@ -15,7 +15,6 @@ import tempfile
 import threading
 import time
 import wave
-import winsound
 
 exe, meter, support = (Path(arg).resolve(strict=True) for arg in sys.argv[1:4])
 sys.path.insert(0, str(support))
@@ -118,21 +117,24 @@ def click(hwnd, report):
     raise RuntimeError("Audio fixture mouse target not visible")
 
 with tempfile.TemporaryDirectory(prefix="hwigoat-audio-smoke-") as scratch:
-    path = Path(scratch) / "control.wav"
-    path.write_bytes(wave_bytes)
+    control = sp.Popen([str(meter), "--render-control"], stdout=sp.PIPE, stderr=sp.PIPE, text=True)
     try:
-        winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
-        measure(os.getpid(), "Windows native tone positive control", True)
-        winsound.PlaySound(None, 0)
-        measure(os.getpid(), "Windows native stop negative control", False)
+        line = control.stdout.readline().strip()
+        if line != "READY_RENDER":
+            details = control.communicate(timeout=8)[1].strip()
+            raise RuntimeError(details or "No native render readiness signal")
+        measure(control.pid, "Windows WASAPI direct tone positive control", True)
+        assert control.wait(timeout=8) == 0, control.stderr.read()
+        # The same probe against a live, deliberately silent process must
+        # register no output. Do not test a stale PID after the tone exits.
+        measure(os.getpid(), "Windows silent process negative control", False)
     except (RuntimeError, AssertionError, sp.SubprocessError, json.JSONDecodeError) as error:
         print(f"UNMEASURED: Windows render loopback control failed ({error})", flush=True)
         sys.exit(77)
     finally:
-        try:
-            winsound.PlaySound(None, 0)
-        except RuntimeError:
-            pass
+        if control.poll() is None:
+            control.kill()
+            control.wait(timeout=5)
 
     with ThreadingHTTPServer(("127.0.0.2", 0), Fixture) as server:
         t = threading.Thread(target=server.serve_forever, daemon=True)

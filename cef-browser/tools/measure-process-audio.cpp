@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::FtmBase;
@@ -42,8 +43,64 @@ static void checked(HRESULT result, const char* action) {
     }
 }
 
+// Known render signal using WASAPI directly, independent of winsound and CEF.
+static int render_control() {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    checked(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                            IID_PPV_ARGS(enumerator.GetAddressOf())), "endpoint enumeration");
+    ComPtr<IMMDevice> endpoint;
+    checked(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, endpoint.GetAddressOf()),
+            "default render endpoint");
+    DWORD state = 0;
+    checked(endpoint->GetState(&state), "render endpoint state");
+    if (state != DEVICE_STATE_ACTIVE) return 3;
+    ComPtr<IAudioClient> client;
+    checked(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
+                              reinterpret_cast<void**>(client.GetAddressOf())), "render activate");
+    WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0};
+    checked(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0, &format, nullptr), "render initialize");
+    ComPtr<IAudioRenderClient> render;
+    checked(client->GetService(IID_PPV_ARGS(render.GetAddressOf())), "render service");
+    UINT32 capacity = 0;
+    checked(client->GetBufferSize(&capacity), "render buffer size");
+    unsigned index = 0;
+    auto fill = [&](UINT32 count) {
+        if (!count) return;
+        BYTE* data = nullptr;
+        checked(render->GetBuffer(count, &data), "render buffer");
+        auto* out = reinterpret_cast<short*>(data);
+        for (UINT32 i = 0; i < count; ++i) {
+            const auto v = static_cast<short>(12000 * std::sin(6.283185307179586 * 440 * index++ / 44100));
+            out[2*i] = out[2*i+1] = v;
+            if (index == 44100) index = 0;
+        }
+        checked(render->ReleaseBuffer(count, 0), "release render buffer");
+    };
+    fill(capacity);
+    checked(client->Start(), "start render control");
+    std::puts("READY_RENDER");
+    std::fflush(stdout);
+    const auto deadline = GetTickCount64() + 5500;
+    while (GetTickCount64() < deadline) {
+        UINT32 padding = 0;
+        checked(client->GetCurrentPadding(&padding), "render padding");
+        if (padding > capacity) return 3;
+        fill(capacity - padding);
+        Sleep(8);
+    }
+    checked(client->Stop(), "stop render control");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    if (std::strcmp(argv[1], "--render-control") == 0) {
+        checked(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM init render");
+        const int result = render_control();
+        CoUninitialize();
+        return result;
+    }
     char* end = nullptr;
     const auto pid = std::strtoul(argv[1], &end, 10);
     if (!pid || !end || *end || argv[1][0] == '-') return 2;
