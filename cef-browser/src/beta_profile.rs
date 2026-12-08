@@ -311,13 +311,33 @@ impl Profile {
         self.saved.bookmarks.retain(|entry| entry.url != url);
         self.save();
     }
+    fn session_windows(&self, session: WindowSession) -> Vec<WindowSession> {
+        if self.restore_enabled() && !session.tabs.is_empty() { vec![session] } else { vec![] }
+    }
+
     pub(super) fn set_session(&mut self, session: WindowSession) {
-        self.saved.windows = if self.restore_enabled() && !session.tabs.is_empty() {
-            vec![session]
-        } else {
-            vec![]
-        };
+        self.saved.windows = self.session_windows(session);
         self.save();
+    }
+
+    pub(super) fn commit_session(&mut self, session: WindowSession) -> Result<(), Box<dyn std::error::Error>> {
+        let mut proposed = self.saved.clone();
+        proposed.windows = self.session_windows(session);
+        // Let every queued snapshot finish before the checked commit.
+        // Reopen the writer even on failure or cancellation of close.
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        let pref = self.root.join("browser.json");
+        let result = write_session(&pref, &proposed);
+        if result.is_ok() {
+            self.saved = proposed;
+        }
+        let (tx, worker) = start_writer(pref);
+        self.tx = Some(tx);
+        self.worker = Some(worker);
+        result
     }
     pub(super) fn save(&self) {
         if let Some(tx) = self.tx.as_ref() {

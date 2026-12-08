@@ -160,3 +160,60 @@ def check_mode(mode, tab_count):
 check_mode("caption", 1)
 check_mode("keyboard", 2)
 check_mode("click", 1)
+
+
+def check_write_retry(mode):
+    expected = seed(1)
+    log = root / f"last-tab-write-retry-{mode}.log"
+    log.unlink(missing_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
+    env["LOCALAPPDATA"] = str(root)
+    env["HWIGOAT_CHROME_DIAGNOSTICS"] = str(log)
+    kernel = C.WinDLL("kernel32", use_last_error=True)
+    open_file = bind(kernel, "CreateFileW", W.HANDLE, W.LPCWSTR, W.DWORD, W.DWORD,
+                     C.c_void_p, W.DWORD, W.DWORD, W.HANDLE)
+    close_handle = bind(kernel, "CloseHandle", W.BOOL, W.HANDLE)
+    is_window = bind(u, "IsWindow", W.BOOL, W.HWND)
+    app = sp.Popen([str(exe)], cwd=exe.parent, env=env)
+    lock = None
+    try:
+        hwnd = wid.get_window(app)
+        wid.focus(hwnd, app)
+        wait_for(app, lambda: ready(hwnd), "Installed chrome did not acknowledge render")
+        # Allow readers and writers, but deny replacing the destination until
+        # the handle is closed. This exercises Windows' actual final rename.
+        lock = open_file(str(profile), 0x80000000, 3, None, 3, 0x80, None)
+        if lock in (None, C.c_void_p(-1).value):
+            lock = None
+            raise C.WinError(C.get_last_error())
+        old_bytes = profile.read_bytes()
+        def request_close():
+            if mode == "caption":
+                assert wid.message(hwnd, 0x0010, 0, 0)
+            else:
+                wid.ctrl(hwnd, 0x57)
+        request_close()
+        wait_for(app, lambda: log.exists() and "close blocked: profile save failed" in
+                 log.read_text(encoding="utf-8", errors="replace"), "Failed save did not block close")
+        assert is_window(hwnd) and app.poll() is None, "Window closed despite failed save"
+        assert profile.read_bytes() == old_bytes, "Failed commit changed the saved snapshot"
+        assert close_handle(lock)
+        lock = None
+        request_close()
+        assert app.wait(timeout=18) == 0, "Retry did not close successfully"
+        pages = saved()["windows"]
+        if mode == "caption":
+            assert tab_urls(pages[0]["tabs"]) == tab_urls(expected), "Retry lost the original tab"
+        else:
+            assert pages == [], "Retry resurrected the explicitly closed tab"
+        assert legacy.read_bytes() == legacy_bytes
+        print(f"PASS: {mode} blocks failed final save, preserves bytes, and closes after retry", flush=True)
+    finally:
+        if lock is not None:
+            close_handle(lock)
+        if app.poll() is None:
+            sp.run(["taskkill.exe", "/T", "/F", "/PID", str(app.pid)], timeout=10, check=False)
+            app.wait(timeout=5)
+
+check_write_retry("caption")
+check_write_retry("keyboard")

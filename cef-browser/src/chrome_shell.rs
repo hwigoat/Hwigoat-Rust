@@ -82,6 +82,11 @@ impl Chrome {
         let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_string(),0);
         if post_task(ThreadId::UI,Some(&mut task))==0{self.navigation_failed(state,id,epoch);}
     }
+    pub(super) fn show_save_failure(&self, state: &State) {
+        self.notice.replace("세션을 저장하지 못했어요. 디스크 공간이나 폴더 권한을 확인하고 다시 닫아 주세요.".into());
+        self.sync(state);
+    }
+
     fn navigation_failed(&self,state:&State,id:TabId,epoch:u64){
         if self.nav_epoch.get()!=epoch||self.loading_tab.get()!=Some(id){return;}
         self.loading_tab.set(None);

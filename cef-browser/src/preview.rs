@@ -80,6 +80,7 @@ pub(super) struct State {
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     captions: RefCell<BTreeMap<TabId, String>>,
     initial_pending: Cell<bool>,
+    last_tab_committed: Cell<bool>,
     profile: RefCell<Option<Profile>>,
     private: RefCell<std::collections::BTreeSet<TabId>>,
     panel: NativePanel,
@@ -351,6 +352,7 @@ impl State {
             }
             return;
         }
+        self.last_tab_committed.set(false);
         let id = self.tabs.borrow_mut().create(url);
         if private {
             self.private.borrow_mut().insert(id);
@@ -388,11 +390,7 @@ impl State {
         self.add();
     }
 
-    fn persist_session(&self) {
-        let mut guard = self.profile.borrow_mut();
-        let Some(profile) = guard.as_mut() else {
-            return;
-        };
+    fn session_snapshot(&self) -> WindowSession {
         let tabs = self.tabs.borrow();
         let captions = self.captions.borrow();
         let private = self.private.borrow();
@@ -412,7 +410,31 @@ impl State {
                 title: captions.get(&id).cloned().unwrap_or_default(),
             });
         }
-        profile.set_session(session);
+        session
+    }
+
+    fn persist_session(&self) {
+        if let Some(profile) = self.profile.borrow_mut().as_mut() {
+            profile.set_session(self.session_snapshot());
+        }
+    }
+
+    fn commit_before_close(&self, session: WindowSession) -> bool {
+        let result = {
+            let mut profile = self.profile.borrow_mut();
+            profile.as_mut().map(|p| p.commit_session(session))
+        };
+        if let Some(Err(e)) = result {
+            eprintln!("Could not save session before closing: {e}");
+            chrome_bridge::trace("close blocked: profile save failed");
+            if let Some(chrome) = self.chrome.borrow().as_ref() {
+                chrome.show_save_failure(self);
+            } else if let Some(window) = self.window.borrow().as_ref() {
+                window.set_title(Some(&CefString::from("Hwigoat Rust | 세션 저장 실패")));
+            }
+            return false;
+        }
+        true
     }
 
     fn refresh_download_label(&self) {
@@ -710,6 +732,13 @@ impl State {
             title: self.captions.borrow().get(&id).cloned().unwrap_or_default(),
         });
         let Some(entry) = entry else { return };
+        if next.is_none() {
+            let empty = WindowSession { tabs: Vec::new(), active: 0 };
+            if !self.commit_before_close(empty) {
+                return;
+            }
+            self.last_tab_committed.set(true);
+        }
         self.downloads.borrow_mut().close_owner(id);
         if !self.policy_private(id) && beta_profile::durable_site(&entry.url) {
             if let Some(chrome) = self.chrome.borrow().as_ref() {
@@ -726,10 +755,7 @@ impl State {
         if let Some(next) = next {
             self.select(next);
         } else if let Some(window) = window {
-            // An explicit last-tab close is not a caption close: do not
-            // restore the removed page in the next session. The usual
-            // window teardown closes Chrome and joins the profile writer.
-            self.persist_session();
+            // The empty session was committed before removing the last view.
             window.close();
         }
     }
@@ -857,7 +883,7 @@ impl State {
     }
 
     fn clear(&self) {
-        self.persist_session();
+        // Close admission already checked the final snapshot.
         self.panel.clear();
         self.profile.borrow_mut().take();
         self.with_metrics(|ledger| {
@@ -1452,6 +1478,11 @@ wrap_window_delegate! {
         }
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
             if self.state.has_active_downloads(){return 0;}
+            if !self.state.last_tab_committed.get()
+                && !self.state.commit_before_close(self.state.session_snapshot())
+            {
+                return 0;
+            }
             let views: Vec<_> = self.state.views.borrow().values().cloned().collect();
             let mut ready = true;
             for view in views {
@@ -1613,6 +1644,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         views: RefCell::default(),
         captions: RefCell::default(),
         initial_pending: Cell::new(true),
+        last_tab_committed: Cell::new(false),
         profile: RefCell::new(profile),
         private: RefCell::default(),
         panel: NativePanel::default(),
