@@ -1,0 +1,129 @@
+name: Windows 1.2.5 signed upgrade rehearsal (no publication)
+on:
+  push:
+    branches: [verify/v1.2.5-signed-rehearsal]
+    paths: [.github/workflows/v125-signed-rehearsal.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  rehearsal:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CANDIDATE_SHA: e69de5d9d04ea60b69049d3c4c86dcd32abc99f9
+      CANDIDATE_RUN: '48020704931'
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e69de5d9d04ea60b69049d3c4c86dcd32abc99f9
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wait for exact candidate build and security assessment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN"
+          $until = [DateTime]::UtcNow.AddMinutes(12)
+          do {
+            $r = gh api $base | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $r.head_sha -cne $env:CANDIDATE_SHA -or $r.head_branch -cne 'verify/v1.2.5-ui-polish') { throw 'Unexpected exact candidate run' }
+            if ($r.status -eq 'completed') { break }
+            Start-Sleep -Seconds 15
+          } while ([DateTime]::UtcNow -lt $until)
+          if ($r.status -ne 'completed' -or $r.conclusion -ne 'success') { throw 'Candidate did not pass' }
+          $jobs = (gh api "$base/jobs" | ConvertFrom-Json).jobs
+          foreach ($name in @('build','security_audit')) {
+            if (@($jobs | Where-Object { $_.name -ceq $name -and $_.conclusion -ceq 'success' }).Count -ne 1) { throw "Missing successful $name" }
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-Windows-x64
+          path: dist
+          run-id: '48020704931'
+          github-token: ${{ github.token }}
+      - name: Verify candidate bytes, Windows baseline and the existing updater trust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ((Get-Content -Raw dist/update-public-key.txt).Trim() -cne $env:UPDATE_PUBLIC_KEY) { throw 'Embedded updater trust mismatch' }
+          $candidate = 'Hwigoat_Rust_Setup_v1.2.5_x64.exe'
+          $hash = (Get-FileHash "dist/$candidate").Hash.ToLowerInvariant()
+          if ((Get-Content -Raw dist/SHA256.txt).Trim() -cne "$hash  $candidate") { throw 'Candidate differs from build checksum' }
+          $root = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/hwigoat125-lab").FullName
+          "LAB_ROOT=$root" >> $env:GITHUB_ENV
+          $base = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4'
+          Invoke-WebRequest "$base/update.json" -OutFile "$root/update124.json"
+          Invoke-WebRequest "$base/update.sig" -OutFile "$root/update124.sig"
+          Invoke-WebRequest "$base/Hwigoat_Rust_Setup_v1.2.4_x64.exe" -OutFile "$root/stock.exe"
+          if ((Get-FileHash "$root/stock.exe").Hash -ine 'd2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63' -or
+              (Get-FileHash "$root/update124.json").Hash -ine '15e143f149a427fb50ea00704b2ab7ca4a044ac677ce7c006fbb67114de1a5ed' -or
+              (Get-FileHash "$root/update124.sig").Hash -ine '7d7d98a96625d56c8b28fc8d694891e60e866fb358ec6797ef37f488d6da5052') { throw 'Public baseline pins mismatch' }
+          python -m pip install cryptography
+          if ($LASTEXITCODE -ne 0) { throw 'Signature verifier install failed' }
+      - name: Sign exact new installer with the existing deployment key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import base64, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+          root = Path(os.environ["LAB_ROOT"])
+          key = Ed25519PublicKey.from_public_bytes(base64.b64decode(os.environ["UPDATE_PUBLIC_KEY"],validate=True))
+          key.verify(base64.b64decode((root/"update124.sig").read_bytes(),validate=True),(root/"update124.json").read_bytes())
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'This key is not trusted by stock 1.2.4' }
+          python ci/sign_release.py 1.2.5 dist
+          if ($LASTEXITCODE -ne 0) { throw 'Release signing failed' }
+      - name: Rehearse signed patch over the public baseline and relaunch normally
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:LAB_ROOT
+          $env:LOCALAPPDATA = $root
+          $profileDir = (New-Item -ItemType Directory "$root/HwigoatRust").FullName
+          $profile = Join-Path $profileDir 'session.json'
+          '{"auto_update":false,"auto_release":false,"bookmarks":[{"title":"Rehearsal","url":"https://example.org/"}]}' | Set-Content -LiteralPath $profile -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'enter.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          $p = Start-Process -FilePath "$root/stock.exe" -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000) -or $p.ExitCode -ne 0 -or !(Test-Path $exe) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.4') { throw 'Stock 1.2.4 installation failed' }
+          foreach($w in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })){
+            if (!$w.CloseMainWindow() -or !$w.WaitForExit(15000)) { throw 'Could not close old browser cleanly' }
+          }
+          $before = (Get-FileHash -LiteralPath $profile).Hash
+          $oldHash = (Get-FileHash -LiteralPath $exe).Hash
+          $env:HWIGOAT_AUTOMATIC = '1'
+          $p = Start-Process -FilePath (Resolve-Path 'dist/Hwigoat_Rust_Setup_v1.2.5_x64.exe') -ArgumentList '--automatic' -PassThru
+          if (!$p.WaitForExit(150000) -or $p.ExitCode -ne 0 -or (Get-Content -Raw $ledger).Trim() -ne '1.2.5') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw 'Signed patch did not install'
+          }
+          if ((Get-FileHash -LiteralPath $profile).Hash -cne $before -or (Get-FileHash -LiteralPath "$exe.previous").Hash -cne $oldHash -or (Get-FileHash -LiteralPath $exe).Hash -ceq $oldHash) { throw 'Profile or rollback binary did not match' }
+          Remove-Item Env:HWIGOAT_AUTOMATIC
+          $env:HWIGOAT_LAUNCH_MARK = Join-Path $root 'ready.txt'
+          $p = Start-Process -FilePath $exe -PassThru
+          $until = [DateTime]::UtcNow.AddSeconds(45)
+          while (!(Test-Path $env:HWIGOAT_LAUNCH_MARK) -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 150 }
+          if (!(Test-Path $env:HWIGOAT_LAUNCH_MARK) -or (Get-Content -Raw $env:HWIGOAT_LAUNCH_MARK) -notmatch '(?m)^version=1\.2\.5$') { throw 'New browser did not reach UI ready through existing path' }
+          if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'New browser did not close normally' }
+          $p = Get-Content -Raw $profile | ConvertFrom-Json
+          if ($p.auto_update -ne $false -or !($p.bookmarks | Where-Object { $_.url -ceq 'https://example.org/' })) { throw 'User preference or bookmark lost' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-1.2.5-signed-rehearsed-publication-input
+          path: |
+            dist/Hwigoat_Rust_Setup_v1.2.5_x64.exe
+            dist/update.json
+            dist/update.sig
+          if-no-files-found: error
