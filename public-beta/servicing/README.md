@@ -25,3 +25,12 @@ Definitive absence/draft/withdrawal or a replacement manifest invalidates the
 offer. Transport loss defers install; it does not authorize cached bytes. A
 matching online offer reuses the staged file after checking its hash again.
 This branch contains no product feed implementation, UI, or activation code.
+
+The following stage extracts the signed app and CEF runtime into a private,
+temporary directory, checks the exact file inventory and hashes, and
+revalidates the tree after any consumer-side smoke check. The archive must
+include the staged-runtime provenance record (`archive.json`) produced by
+packaging, not just the compiler SDK metadata. Files outside the allowlist,
+case collisions, special paths and oversized expansions are rejected.
+The fixture uses placeholder bytes; there is no application launch or
+installation transaction on this branch.
