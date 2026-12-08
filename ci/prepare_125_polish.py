@@ -95,4 +95,10 @@ test = replace_once(
     render(tabs=old_tabs)
     # Real browser mouse gestures, mocked native IPC. A click must not start a drag.""",
 )
+# Preserve the selected-tab visual check at the intentionally darker color.
+test = replace_once(
+    test,
+    "assert page.locator('.tab.active').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(32, 32, 32)'",
+    "assert page.locator('.tab.active').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(21, 21, 21)'",
+)
 tests.write_text(test, encoding="utf-8")
