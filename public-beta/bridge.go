@@ -69,6 +69,14 @@ func verifyBetaTree(bundle *zip.Reader,dest string) error{
     return nil
 }
 
+// Only released legacy browser lineages supported by this transition.
+func supportedLegacyBetaVersion(version string)bool{
+    switch version{
+    case "1.2.4","1.2.5","1.2.6": return true
+    default: return false
+    }
+}
+
 type betaChecks struct{
     shell func(string)error
     installed func(string)error
@@ -76,7 +84,7 @@ type betaChecks struct{
 func installVerifiedBeta(local,root string,bundle *zip.Reader,launcher,launcherSHA256 string,checks betaChecks)error{
     if checks.shell==nil||checks.installed==nil{return errors.New("All verification stages required")}
     prior:=recordedVersion(root)
-    if prior!=""&&prior!="1.2.4"&&prior!="1.2.5"{return fmt.Errorf("Unsupported installed version: %s",prior)}
+    if prior!=""&&!supportedLegacyBetaVersion(prior){return fmt.Errorf("Unsupported installed version: %s",prior)}
     base,e:=makeBetaDirs(local,"Programs","Hwigoat Rust");if e!=nil{return e}
     engines,e:=makeBetaDirs(local,"Programs","Hwigoat Rust","cef-engines");if e!=nil{return e}
     dest:=filepath.Join(engines,betaVersion)
@@ -139,8 +147,8 @@ func runBetaBridge()error{
     root,e:=makeBetaDirs(local,"HwigoatRustSetup");if e!=nil{return e}
     unlock,e:=acquireSetupLock(root);if e!=nil{return e};defer unlock()
     prior:=recordedVersion(root)
-    if automatic&&prior!="1.2.4"&&prior!="1.2.5"{return errors.New("Public Beta automatic upgrade requires 1.2.4 or 1.2.5")}
-    if prior!=""&&prior!="1.2.4"&&prior!="1.2.5"{return errors.New("Public Beta will not replace this installed version")}
+    if automatic&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta automatic upgrade requires 1.2.4, 1.2.5, or 1.2.5b (1.2.6)")}
+    if prior!=""&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta will not replace this installed version")}
     if !automatic&&prior==""{
         for _,p:=range installTargets(filepath.Join(local,"Programs","Hwigoat Rust")){
             if exists(p){return errors.New("Unrecognized existing install; refusing overwrite")}
@@ -164,7 +172,7 @@ func runBetaBridge()error{
     report("Checking signed CEF runtime")
     data,e:=get("cef-preview.json",8192);if e!=nil{return e}
     sig,e:=get("cef-preview.sig",1024);if e!=nil{return e}
-    m,e:=verifyManifestType(data,sig,key,"1.2.5",true)
+    m,e:=verifyManifestType(data,sig,key,"1.2.6",true)
     if e!=nil{return e}
     if m.Version!=betaVersion||m.SHA256!=hex.EncodeToString(pin){return errors.New("Public Beta archive does not match the exact signed installer")}
     zipPath:=filepath.Join(tmp,m.File)

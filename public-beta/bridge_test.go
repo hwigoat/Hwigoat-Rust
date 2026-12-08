@@ -14,9 +14,18 @@ import (
     "testing"
 )
 
-// Uses the exact pinned 1.2.4 installation created by the Windows benchmark
+// Uses an exact pinned legacy installation created by the Windows benchmark
 // job and actual CEF distribution. The real bridge verifies Ed25519 metadata
 // signed with a disposable test key and bound to the exact runtime bytes.
+func TestSupportedPublicBetaLegacyVersions(t *testing.T){
+    for _, v:=range []string{"1.2.4","1.2.5","1.2.6"} {
+        if !supportedLegacyBetaVersion(v){t.Errorf("supported version refused: %s",v)}
+    }
+    for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0"} {
+        if supportedLegacyBetaVersion(v){t.Errorf("untested install admitted: %s",v)}
+    }
+}
+
 func TestPublicBetaRealUpgrade(t *testing.T){
     local:=os.Getenv("HWIGOAT_BETA_TEST_LOCAL")
     archive:=os.Getenv("HWIGOAT_BETA_TEST_ZIP")
@@ -25,7 +34,10 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     t.Setenv("LOCALAPPDATA",local)
     t.Setenv("HWIGOAT_AUTOMATIC","1")
     root:=filepath.Join(local,"HwigoatRustSetup")
-    if recordedVersion(root)!="1.2.4"{t.Fatal("Pinned 1.2.4 not installed")}
+    legacyVersion:=os.Getenv("HWIGOAT_BETA_TEST_LEGACY_VERSION")
+    if legacyVersion==""{legacyVersion="1.2.4"}
+    if !supportedLegacyBetaVersion(legacyVersion){t.Fatal("Unsupported legacy fixture version")}
+    if recordedVersion(root)!=legacyVersion{t.Fatal("Pinned legacy version not installed:",legacyVersion)}
     base:=filepath.Join(local,"Programs","Hwigoat Rust")
     old:=filepath.Join(installDir(base),"Hwigoat Rust.exe")
     oldHash,e:=fileHash(old);if e!=nil{t.Fatal(e)}
@@ -56,7 +68,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
         installed:func(string)error{return errors.New("intentional installed-launcher failure")},
     }
     if e=installVerifiedBeta(local,root,&z.Reader,launcher,launcherHash,checks);e==nil{t.Fatal("failure was not rejected")}
-    if recordedVersion(root)!="1.2.4"||verifyHash(old,oldHash)!=nil{t.Fatal("Failed upgrade did not restore the original executable/ledger")}
+    if recordedVersion(root)!=legacyVersion||verifyHash(old,oldHash)!=nil{t.Fatal("Failed upgrade did not restore the original executable/ledger")}
     if _,e=os.Stat(installedFile);!os.IsNotExist(e){t.Fatal("Rollback unexpectedly created installed browser preferences",e)}
     packageDir,e:=os.MkdirTemp(filepath.Dir(archive),"signed-beta-fixture-");if e!=nil{t.Fatal(e)}
     t.Cleanup(func(){_ = os.RemoveAll(packageDir)})
@@ -86,7 +98,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),wrongDigest,0600);e!=nil{t.Fatal(e)}
     if e=os.WriteFile(sigPath,[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(private,wrongDigest))),0600);e!=nil{t.Fatal(e)}
     if log,e:=launch();e==nil||!bytes.Contains(log,[]byte("does not match")){t.Fatalf("archive pin rejection: %v: %s",e,log)}
-    if recordedVersion(root)!="1.2.4"||verifyHash(old,oldHash)!=nil{t.Fatal("Rejected package changed the original installation")}
+    if recordedVersion(root)!=legacyVersion||verifyHash(old,oldHash)!=nil{t.Fatal("Rejected package changed the original installation")}
     if e=os.WriteFile(filepath.Join(packageDir,"cef-preview.json"),metadata,0600);e!=nil{t.Fatal(e)}
     if e=os.WriteFile(sigPath,[]byte(signature),0600);e!=nil{t.Fatal(e)}
     if log,e:=launch();e!=nil{t.Fatalf("Ed25519-signed bridge runtime install: %v: %s",e,log)}
