@@ -62,7 +62,7 @@ function tabAppearance(t){
     const mode=t.private?'private':t.sleep?'sleep':blank?'tab_new':insecure?'insecure':t.low?'tab_low':'globe';
     const iconName=mode==='insecure'?'warning':mode;
     const png=t.favicon;
-    const favicon=!t.sleep&&!blank&&typeof png==='string'&&png.length<=16384&&/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(png)?png:'';
+    const favicon=!t.sleep&&!blank&&typeof png==='string'&&png.length<=16384&&png.length%4===0&&/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(png)?png:'';
     const workflow=t.workflow==='success'||t.workflow==='failure'?t.workflow:'';
     const states=[t.private?'시크릿':'',t.sleep?'로딩 대기':t.low?'메모리 절약':'',insecure?'HTTP · 암호화되지 않음':'',blank?'새 탭':'',workflow==='success'?'GitHub Actions 성공':workflow==='failure'?'GitHub Actions 실패':''].filter(Boolean);
     return {mode:favicon?'favicon':mode,iconName,states,favicon,workflow};
@@ -74,10 +74,16 @@ function describeTab(label,t){
         label.__hwigoatVisual=visual;label.dataset.iconMode=mode;
         const node=document.createElement('span');node.className='tab-site-visual';node.setAttribute('aria-hidden','true');
         if(favicon){
-            const img=document.createElement('img');img.alt='';img.width=16;img.height=16;
-            img.src='data:image/png;base64,'+favicon;
-            img.addEventListener('error',()=>img.replaceWith(icon(iconName)),{once:true});
-            node.append(img);
+            const fallback=icon(iconName);node.append(fallback);
+            const bytes=Uint8Array.from(atob(favicon),c=>c.charCodeAt(0));
+            // Decode bytes locally in memory; the trusted shell's CSP still
+            // rejects every image URL, including data: URLs.
+            createImageBitmap(new Blob([bytes],{type:'image/png'})).then(bitmap=>{
+                const image=document.createElement('canvas');image.width=16;image.height=16;
+                const ctx=image.getContext('2d');
+                if(ctx){ctx.drawImage(bitmap,0,0,16,16);fallback.replaceWith(image);}
+                bitmap.close();
+            }).catch(()=>{});
         }else node.append(icon(iconName));
         if(workflow){
             const mark=document.createElement('span');mark.className='run-mark '+workflow;
@@ -91,7 +97,7 @@ function describeTab(label,t){
 }
 '''+s[end:]
 s=s.replace("</style><body>",'''.tab-site-visual{position:relative;width:16px;height:16px;display:inline-grid;place-items:center;flex:0 0 16px}
-.tab-site-visual img{width:16px;height:16px;object-fit:contain}.run-mark{position:absolute;right:-4px;bottom:-3px;display:grid;place-items:center;width:12px;height:12px;line-height:1;font:700 10px "Segoe UI",sans-serif;color:#fff;background:#15803d;border:1px solid var(--toolbar);border-radius:100%}.run-mark.failure{background:#b91c1c}
+.tab-site-visual canvas{width:16px;height:16px;object-fit:contain}.run-mark{position:absolute;right:-4px;bottom:-3px;display:grid;place-items:center;width:12px;height:12px;line-height:1;font:700 10px "Segoe UI",sans-serif;color:#fff;background:#15803d;border:1px solid var(--toolbar);border-radius:100%}.run-mark.failure{background:#b91c1c}
 </style><body>''',1).replace("1.2.5b","1.2.5C")
 ui.write_text(s,encoding="utf-8")
 update("test_ui.py",[("1.2.5b","1.2.5C",(root/"test_ui.py").read_text(encoding="utf-8").count("1.2.5b"))])
@@ -130,12 +136,12 @@ s=s[:i]+'''    from io import BytesIO
     b=BytesIO();Image.new('RGBA',(16,16),(241,43,201,255)).save(b,format='PNG')
     png=base64.b64encode(b.getvalue()).decode()
     render(tabs=[dict(old_tabs[0],url='https://chatgpt.com/',favicon=png),old_tabs[1]])
-    assert page.locator('#tabs .tab-site-visual img').first.evaluate('e=>e.decode().then(()=>e.naturalWidth)')==16
+    assert page.locator('#tabs .tab-site-visual canvas').first.evaluate('e=>Array.from(e.getContext("2d").getImageData(8,8,1,1).data)')==[241,43,201,255]
     for status,mark in [('success','✓'),('failure','×'),('','')]:
         render(tabs=[dict(old_tabs[0],url='https://github.com/o/r/actions/runs/42',favicon=png,workflow=status),old_tabs[1]])
         assert page.locator('#tabs .run-mark').all_text_contents() == ([mark] if mark else [])
     render(tabs=[dict(old_tabs[0],favicon='https://host.invalid/private.png'),old_tabs[1]])
-    assert page.locator('#tabs img').count()==0
+    assert page.locator('#tabs .tab-site-visual canvas').count()==0
     render(tabs=old_tabs)
     # Exact run summary only; fixture transport is intercepted in Chromium.
     status_script=(Path(__file__).parent/'project/src/actions_run_status.js').read_text(encoding='utf-8')
