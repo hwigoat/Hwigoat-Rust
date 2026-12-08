@@ -96,6 +96,6 @@ mod tests{
         let h=html();assert!(h.contains("connect-src 'self'"));assert!(h.contains("window.ipc=Object.freeze"));
         assert!(h.contains("default-src 'none'"));assert!(h.contains("frame-src 'none'"));
         assert!(h.contains("ui_rendered"));assert!(!h.contains("window.hwigoatChromeSend"));
-        assert!(h.contains("--frame:#0b0b0d"));assert!(h.contains("-webkit-app-region:drag"));
+        assert!(h.contains("--frame:#000000;--toolbar:#0a0a0a;--field:#121212;"));assert!(h.contains("-webkit-app-region:drag"));
     }
 }

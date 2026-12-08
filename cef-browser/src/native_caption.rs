@@ -11,7 +11,7 @@ const BAR_WIDTH:i32=3*BUTTON_WIDTH;
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum CaptionAction { Minimize, ToggleMaximize, Close }
 
-fn background(light:bool)->u32 { if light{0xFFDEE5F0}else{0xFF0B0B0D} }
+fn background(light:bool)->u32 { if light{0xFFDEE5F0}else{0xFF000000} }
 fn foreground(light:bool)->u32 { if light{0xFF202124}else{0xFFF0F0F2} }
 fn label(action:CaptionAction,maximized:bool)->(&'static str,&'static str){
     match action{

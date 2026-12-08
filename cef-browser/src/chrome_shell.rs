@@ -31,7 +31,7 @@ impl Chrome {
         let panel=panel_create(Some(&mut delegate))?;
         panel.set_to_fill_layout();
         let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
-        let color=if light{0xFFDEE5F0}else{0xFF0B0B0D};
+        let color=if light{0xFFDEE5F0}else{0xFF000000};
         panel.set_background_color(color);
         window.set_background_color(color);
         // A distinct in-memory request context, not a site or private-tab context.
@@ -173,7 +173,7 @@ impl Chrome {
         let content=state.content.borrow().clone();
         if let (Some(window),Some(content))=(window,content){
             let light=snap["light"].as_bool()==Some(true);
-            let color=if light{0xFFDEE5F0}else{0xFF0B0B0D};
+            let color=if light{0xFFDEE5F0}else{0xFF000000};
             if self.panel.background_color()!=color{self.panel.set_background_color(color);}
             if window.background_color()!=color{window.set_background_color(color);}
             let chrome_full=(blank||panel)&&!full;

@@ -1,8 +1,9 @@
-/* CEF-only chrome: keep the WebView2 source and its theme unchanged. */
+/* Match the released 1.2.5 dark palette; do not override light mode. */
 body:not(.light){
-  --frame:#0b0b0d;--toolbar:#171719;--field:#0e0e10;
-  --panel:#151517;--line:#29292d;--hover:#29292d;
-  --text:#f0f0f2;--muted:#aaaab3;--accent:#9bbcff;
+  --frame:#000000;--toolbar:#0a0a0a;--field:#121212;
+  --panel:#080808;--line:#303030;--hover:#202020;
+  --text:#fafafa;--muted:#b4b4b4;--accent:#f5f5f5;
+  --tab-active:#151515;--tab-idle:#030303;
 }
 /* Reserve caption buttons independently of tab count and responsive widths. */
 body.cef-integrated .strip{position:relative;border-top:0;padding:4px 138px 0 8px}
@@ -14,3 +15,5 @@ body.cef-integrated .strip button{-webkit-app-region:no-drag}
 body.cef-integrated.cef-fullscreen #dragArea{-webkit-app-region:no-drag}
 body.cef-integrated #cefPreviewHome input{border:1px solid var(--line);border-radius:24px;padding:12px 16px;color:var(--text);background:var(--field);min-width:0}
 body.cef-integrated #cefPreviewHome button{padding:0 18px;border-radius:20px;background:var(--toolbar)}
+#tabs .select[data-icon-mode="insecure"]>svg{color:#e7ad55}
+body.light #tabs .select[data-icon-mode="insecure"]>svg{color:#854600}

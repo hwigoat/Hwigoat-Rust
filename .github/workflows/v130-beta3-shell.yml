@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
-    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade]
+    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity]
 permissions:
   contents: read
 concurrency:
@@ -79,7 +79,7 @@ jobs:
             go test -v -tags cefota -ldflags '-X main.cefPublisherSubject=CI-not-a-real-publisher' -count=1 ./...
             if ($LASTEXITCODE -ne 0) { throw 'CEF update packaging or native video smoke failed' }
           } finally { Pop-Location }
-          node --test cef-browser/tools/test-pip-action.cjs cef-browser/tools/test-fixture-probe.cjs cef-browser/tools/test-download-order.cjs
+          node --test cef-browser/tools/test-pip-action.cjs cef-browser/tools/test-fixture-probe.cjs cef-browser/tools/test-download-order.cjs cef-browser/tools/test-tab-appearance.cjs
           if ($LASTEXITCODE -ne 0) { throw 'CEF PiP action and fixture tests failed' }
       - name: Check preview helper cannot update without credentials
         run: |
@@ -112,13 +112,17 @@ jobs:
           name: Beta3-shell-startup-diagnostics
           path: shell-diagnostics/
           if-no-files-found: warn
+      - name: Verify shipped dark palette and unchanged light mode in CEF
+        run: |
+          python cef-browser/tools/smoke-dark-palette.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'CEF rendered palette check failed' }
       - name: Windows fullscreen fixture and native window restoration
         run: |
           python cef-browser/tools/smoke-fullscreen.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'Native video fullscreen check failed' }
       - name: Windows native PiP window diagnostic
         id: native-pip
-        continue-on-error: ${{ github.ref != 'refs/heads/develop/1.3.0-public-beta-upgrade' }}
+        continue-on-error: ${{ github.ref == 'refs/heads/develop/1.3.0-beta3-shell' }}
         run: |
           & ./cef-browser/tools/smoke-windows.ps1 -Executable (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path -VerifyPip
       - name: Record native PiP diagnostic outcome
