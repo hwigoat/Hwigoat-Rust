@@ -4,6 +4,7 @@ on:
     branches: [verify/v1.3.0-installed-servicing]
     paths:
       - public-beta/servicing/**
+      - public-beta/launcher/**
       - .github/workflows/v130-installed-servicing-verifier.yml
 permissions:
   contents: read
@@ -26,3 +27,6 @@ jobs:
           cache: false
       - name: Verify dedicated signed successor envelope with disposable fixtures
         run: go test -v ./public-beta/servicing
+      - name: Exercise the Windows compatibility launcher with disposable engines
+        if: runner.os == 'Windows'
+        run: go test -v ./public-beta/launcher

@@ -107,19 +107,30 @@ func commitActive(root, v string) error {
 // must hold it while the normal browser is open as well as during activation.
 // Always close it before the launcher exits; OS closes it on process death.
 type InstallGate struct {
-	root   string
-	handle *os.File
+	root      string
+	handle    *os.File
+	exclusive bool
 }
 
 func AcquireInstall(root string) (*InstallGate, error) {
+	return acquireGate(root, true)
+}
+
+// AcquireLaunch permits concurrent normal shortcut launches to keep their
+// existing behavior, but those browsers collectively exclude activation.
+func AcquireLaunch(root string) (*InstallGate, error) {
+	return acquireGate(root, false)
+}
+
+func acquireGate(root string, exclusive bool) (*InstallGate, error) {
 	if err := checkEngineRoot(root); err != nil {
 		return nil, err
 	}
-	f, err := takeInstallLock(filepath.Join(root, ".cef-servicing-lock"))
+	f, err := takeInstallLock(filepath.Join(root, ".cef-servicing-lock"), exclusive)
 	if err != nil {
 		return nil, err
 	}
-	return &InstallGate{root: root, handle: f}, nil
+	return &InstallGate{root: root, handle: f, exclusive: exclusive}, nil
 }
 
 func (g *InstallGate) Close() error {
@@ -136,7 +147,7 @@ func (g *InstallGate) Close() error {
 // Probe must run an isolated profile, wait for readiness and exit synchronously.
 // The old engine remains active on every failure before the pointer commit.
 func (g *InstallGate) Activate(ctx context.Context, s *Staged, lookup FreshLookup, key ed25519.PublicKey, probe func(context.Context, string) error) error {
-	if g == nil || g.handle == nil || s == nil || lookup == nil || probe == nil {
+	if g == nil || g.handle == nil || !g.exclusive || s == nil || lookup == nil || probe == nil {
 		return errors.New("installed updater not ready to activate")
 	}
 	current, _, err := ActiveEngine(g.root)

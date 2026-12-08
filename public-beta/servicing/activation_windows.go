@@ -7,14 +7,16 @@ import (
 	"unsafe"
 )
 
-func takeInstallLock(path string) (*os.File, error) {
+func takeInstallLock(path string, exclusive bool) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	// No share modes: another copy of the launcher or updater cannot enter
-	// until this handle is closed, including on process death.
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_ALWAYS, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	access, share := uint32(syscall.GENERIC_READ), uint32(syscall.FILE_SHARE_READ)
+	if exclusive {
+		access, share = syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0
+	}
+	h, err := syscall.CreateFile(name, access, share, nil, syscall.OPEN_ALWAYS, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
 	}

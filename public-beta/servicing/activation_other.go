@@ -10,7 +10,7 @@ import (
 
 // The product is Windows-only. Equivalent disposable verifier semantics on
 // Linux keep invariants exercised without choosing a second deployment target.
-func takeInstallLock(path string) (*os.File, error) {
+func takeInstallLock(path string, exclusive bool) (*os.File, error) {
 	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
@@ -20,7 +20,11 @@ func takeInstallLock(path string) (*os.File, error) {
 		_ = syscall.Close(fd)
 		return nil, errors.New("invalid servicing lock")
 	}
-	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	mode := syscall.LOCK_SH
+	if exclusive {
+		mode = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(fd, mode|syscall.LOCK_NB); err != nil {
 		_ = syscall.Close(fd)
 		return nil, err
 	}
