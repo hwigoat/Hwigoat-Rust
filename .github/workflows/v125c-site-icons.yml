@@ -1,0 +1,278 @@
+name: Windows 1.2.5C site icons and signed in-place rehearsal
+on:
+  push:
+    branches: [verify/v1.2.5C-site-icons, release/v1.2.5C-authorized]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 32
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract source
+        run: |
+          if (!(Test-Path hwigoat-source.zip)) { throw 'Upload the current hwigoat-source.zip to the repository root.' }
+          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare exact 1.2.5 source plus popup revision
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
+          python ci/prepare_103.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Source preparation failed' }
+          python ci/prepare_104.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.4 source preparation failed' }
+          python ci/prepare_105.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.5 source preparation failed' }
+          python ci/prepare_106.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.6 source preparation failed' }
+          python ci/prepare_107.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.7 source preparation failed' }
+          python ci/prepare_108.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.8 source preparation failed' }
+          python ci/prepare_110.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.0 source preparation failed' }
+          python ci/prepare_111.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.1 source preparation failed' }
+          python ci/prepare_112.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.2 source preparation failed' }
+          python ci/prepare_120.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
+          python ci/prepare_121.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.1 source preparation failed' }
+          python ci/prepare_122.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
+          python ci/prepare_123.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.3 source preparation failed' }
+          python ci/prepare_124.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.4 source preparation failed' }
+          python ci/prepare_125.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 source preparation failed' }
+          python ci/prepare_125_polish.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 polish source preparation failed' }
+          python ci/prepare_125_popup.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Download popup source preparation failed' }
+          python ci/prepare_125c.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Site icon source preparation failed' }
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py
+          if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
+          python work/make_brand.py
+          if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+      - name: Chromium UI regression and mouse gesture tests
+        working-directory: work
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          python test_ui.py
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed' }
+      - name: Rust tests and optimized binary
+        working-directory: work/project
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Target setup failed' }
+          rustfmt +stable --edition 2021 --emit stdout src/main.rs | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Rust syntax preflight failed' }
+          Invoke-WebRequest 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.5/Cargo.lock' -OutFile Cargo.lock
+          if ((Get-FileHash Cargo.lock).Hash -ine '081e307adc17134410b33300b5e7bb486ab51cdf9cf3514c156672dc47d5909f') { throw 'Published dependency lockfile mismatch' }
+          $lock=(Get-Content -Raw Cargo.lock)
+          $old='(?m)(^name = "hwigoat-rust"\r?\nversion = ")1\.2\.5(")'
+          if ([regex]::Matches($lock,$old).Count -ne 1) { throw 'Root lockfile entry is not stock 1.2.5' }
+          $lock -replace $old,'${1}1.2.6${2}' | Set-Content -LiteralPath Cargo.lock -Encoding utf8NoBOM -NoNewline
+          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Package precompiled installer
+        id: package
+        working-directory: work
+        env:
+          GO111MODULE: 'off'
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Installer tests failed' }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Installer vet failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $v = [regex]::Match((Get-Content project/Cargo.toml -Raw),'(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          if (!$v) { throw 'Invalid package version' }
+          if (!(Select-String -Path setup.go -SimpleMatch ('const version = "' + $v + '"'))) { throw 'Installer version mismatch' }
+          $name = "Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe"
+          if ($env:UPDATE_PUBLIC_KEY) { if ([Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Invalid update public key' } }
+          go build -trimpath -ldflags "-s -w -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY" -o "dist/$name" .
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          Copy-Item project/Cargo.lock dist/Cargo.lock
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/update-public-key.txt'), [string]$env:UPDATE_PUBLIC_KEY, [System.Text.Encoding]::ASCII)
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii dist/SHA256.txt
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Verify candidate bytes, Windows baseline and the existing updater trust
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ((Get-Content -Raw work/dist/update-public-key.txt).Trim() -cne $env:UPDATE_PUBLIC_KEY) { throw 'Embedded updater trust mismatch' }
+          $candidate = 'Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          $hash = (Get-FileHash "work/dist/$candidate").Hash.ToLowerInvariant()
+          if ((Get-Content -Raw work/dist/SHA256.txt).Trim() -cne "$hash  $candidate") { throw 'Candidate differs from build checksum' }
+          $root = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/hwigoat125b-lab").FullName
+          "LAB_ROOT=$root" >> $env:GITHUB_ENV
+          $base = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.6'
+          Invoke-WebRequest "$base/update.json" -OutFile "$root/update125.json"
+          Invoke-WebRequest "$base/update.sig" -OutFile "$root/update125.sig"
+          Invoke-WebRequest "$base/Hwigoat_Rust_Setup_v1.2.6_x64.exe" -OutFile "$root/stock.exe"
+          if ((Get-FileHash "$root/stock.exe").Hash -ine '3027dba86464e7602ebf7a3c7539bd294585908321647689bb14897b8429bb75' -or
+              (Get-FileHash "$root/update125.json").Hash -ine 'fa36013e5274541cac6f139c5425b28d7734f532c9f9b34fa78b932a2e010125' -or
+              (Get-FileHash "$root/update125.sig").Hash -ine 'f135775bf115d222bdad1b1af9e77062db11ccf51f8142af312be5d6749da670') { throw 'Public baseline pins mismatch' }
+          python -m pip install cryptography
+          if ($LASTEXITCODE -ne 0) { throw 'Signature verifier install failed' }
+      - name: Sign exact new installer with the existing deployment key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import base64, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+          root = Path(os.environ["LAB_ROOT"])
+          key = Ed25519PublicKey.from_public_bytes(base64.b64decode(os.environ["UPDATE_PUBLIC_KEY"],validate=True))
+          key.verify(base64.b64decode((root/"update125.sig").read_bytes(),validate=True),(root/"update125.json").read_bytes())
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'This key is not trusted by stock 1.2.5b' }
+          python ci/sign_release.py 261208_1.2.6b work/dist
+          if ($LASTEXITCODE -ne 0) { throw 'Release signing failed' }
+      - name: Rehearse signed patch over the public baseline and relaunch normally
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:LAB_ROOT
+          $env:LOCALAPPDATA = $root
+          $profileDir = (New-Item -ItemType Directory "$root/HwigoatRust").FullName
+          $profile = Join-Path $profileDir 'session.json'
+          '{"auto_update":false,"auto_release":false,"bookmarks":[{"title":"Rehearsal","url":"https://example.org/"}]}' | Set-Content -LiteralPath $profile -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'enter.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          $p = Start-Process -FilePath "$root/stock.exe" -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000) -or $p.ExitCode -ne 0 -or !(Test-Path $exe) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.6') { throw 'Stock 1.2.5b installation failed' }
+          foreach($w in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })){
+            if (!$w.CloseMainWindow() -or !$w.WaitForExit(15000)) { throw 'Could not close old browser cleanly' }
+          }
+          $before = (Get-FileHash -LiteralPath $profile).Hash
+          $oldHash = (Get-FileHash -LiteralPath $exe).Hash
+          # Exercise the exact old installer agent's signed pending/restart path.
+          $agent = Join-Path $root 'HwigoatRustSetup/update-agent-1.2.6.exe'
+          $pending = (New-Item -ItemType Directory -Path "$root/HwigoatRustSetup/pending-update").FullName
+          Copy-Item work/dist/update.json,work/dist/update.sig,work/dist/Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe $pending
+          $p = Start-Process -FilePath $agent -ArgumentList '--upgrade-restart',([string]$p.Id),'261208_1.2.6b','125-3' -PassThru
+          if (!$p.WaitForExit(150000) -or $p.ExitCode -ne 0 -or (Get-Content -Raw $ledger).Trim() -cne '261208_1.2.6b') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            Get-Content (Join-Path $root 'HwigoatRustSetup/upgrade-state.json') -ErrorAction Continue
+            throw 'Stock 1.2.5b agent rejected or did not apply the signed dated patch'
+          }
+          if (Test-Path $pending) { throw 'Successful update did not clear the verified queue' }
+          if ((Get-FileHash -LiteralPath "$exe.previous").Hash -cne $oldHash -or (Get-FileHash -LiteralPath $exe).Hash -ceq $oldHash) { throw 'Profile or rollback binary did not match' }
+          foreach($w in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })){
+            if (!$w.CloseMainWindow() -or !$w.WaitForExit(15000)) { throw 'Reopened browser could not close cleanly' }
+          }
+          $env:HWIGOAT_LAUNCH_MARK = Join-Path $root 'ready.txt'
+          $p = Start-Process -FilePath $exe -PassThru
+          $until = [DateTime]::UtcNow.AddSeconds(45)
+          while (!(Test-Path $env:HWIGOAT_LAUNCH_MARK) -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 150 }
+          if (!(Test-Path $env:HWIGOAT_LAUNCH_MARK) -or (Get-Content -Raw $env:HWIGOAT_LAUNCH_MARK) -notmatch '(?m)^version=1\.2\.6$') { throw 'New browser did not reach UI ready through existing path' }
+          if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'New browser did not close normally' }
+          $p = Get-Content -Raw $profile | ConvertFrom-Json
+          if ($p.auto_update -ne $false -or !($p.bookmarks | Where-Object { $_.url -ceq 'https://example.org/' })) { throw 'User preference or bookmark lost' }
+      - uses: actions/checkout@v4
+        with:
+          ref: c1d3595caff613612ddbbacf43768498609fb0e0
+          path: native-test-support
+          persist-credentials: false
+      - name: Click the actual download button over an unchanged active webpage
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:HWIGOAT_LAUNCH_MARK -ErrorAction SilentlyContinue
+          $env:LOCALAPPDATA = $env:LAB_ROOT
+          $exe = Join-Path $env:LAB_ROOT 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          $profile = Join-Path $env:LAB_ROOT 'HwigoatRust/session.json'
+          python ci/smoke_125_popup.py $exe $profile (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native overlay check failed' }
+      - name: Verify real Windows site icon and actual GitHub Actions status
+        run: |
+          $env:LOCALAPPDATA = $env:LAB_ROOT
+          $exe = Join-Path $env:LAB_ROOT 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          python ci/smoke_125c_icons.py $exe (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native site icon or Actions status failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-125c-signed-rehearsed
+          path: |
+            work/dist/Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe
+            work/dist/Cargo.lock
+            work/dist/SHA256.txt
+            work/dist/update.json
+            work/dist/update.sig
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/release/v1.2.5C-authorized'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-125c-signed-rehearsed
+          path: dist
+      - name: Publish verified installer and signed update
+        run: |
+          set -euo pipefail
+          python -m pip install cryptography
+          python ci/publish_125c.py dist "$GITHUB_SHA"
+      - name: Confirm public updater listing and exact signed bytes
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            if curl -fsS --max-time 15 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases?per_page=30" > published.json &&
+               jq -e 'any(.[]; .tag_name=="v261208_1.2.6b" and (.draft|not) and .prerelease and ([.assets[].name] | index("update.sig") and index("update.json") and index("Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe")))' published.json; then
+              break
+            fi
+            if [ "$i" = 10 ]; then exit 1; fi
+            sleep 5
+          done
+          for asset in Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe update.json update.sig; do
+            curl -fLsS --retry 3 --max-time 45 "https://github.com/$GITHUB_REPOSITORY/releases/download/v261208_1.2.6b/$asset" -o "public-$asset"
+            cmp "public-$asset" "dist/$asset"
+          done
+          echo "Verified the public installer bytes, signed metadata, and stock-compatible release listing." >> "$GITHUB_STEP_SUMMARY"
