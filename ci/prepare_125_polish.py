@@ -101,4 +101,24 @@ test = replace_once(
     "assert page.locator('.tab.active').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(32, 32, 32)'",
     "assert page.locator('.tab.active').evaluate('e=>getComputedStyle(e).backgroundColor')=='rgb(21, 21, 21)'",
 )
+# The 1.2.5 settings redesign removed the old toolbar feedback button.
+# The installer's mandatory WebView2 probe must check controls that exist.
+rust = root / "project/src/main.rs"
+source = rust.read_text(encoding="utf-8")
+source = replace_once(
+    source,
+    "document.getElementById('feedbackButton') && document.getElementById('windowControls')",
+    "document.getElementById('downloadButton') && document.getElementById('settingsNav') && document.getElementById('windowControls')",
+)
+rust.write_text(source, encoding="utf-8")
+# Run the exact native probe predicate against the generated browser chrome.
+test = replace_once(
+    test,
+    "    assert not page.locator('#quick').is_visible()",
+    """    probe_source=(Path(__file__).parent/'project/src/main.rs').read_text(encoding='utf-8')
+    marker='evaluate_script_with_callback("Boolean(window.__hwigoatReadyAck'
+    native_probe='Boolean(window.__hwigoatReadyAck'+probe_source.split(marker,1)[1].split('",move',1)[0]
+    assert page.evaluate(native_probe), 'Mandatory native installer UI probe rejects the generated toolbar'
+    assert not page.locator('#quick').is_visible()""",
+)
 tests.write_text(test, encoding="utf-8")
