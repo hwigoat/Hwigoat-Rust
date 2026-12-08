@@ -1,7 +1,7 @@
 name: Windows 1.2.5b popup and signed in-place rehearsal
 on:
   push:
-    branches: [verify/v1.2.5b-download-popup]
+    branches: [verify/v1.2.5b-download-popup, release/v1.2.5b-authorized]
 permissions:
   contents: read
 jobs:
@@ -218,3 +218,46 @@ jobs:
             work/dist/update.json
             work/dist/update.sig
           if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/release/v1.2.5b-authorized'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-125b-signed-rehearsed
+          path: dist
+      - name: Publish verified installer and signed update
+        run: |
+          set -euo pipefail
+          python -m pip install cryptography
+          python ci/publish_125b.py dist "$GITHUB_SHA"
+      - name: Confirm public updater listing and exact signed bytes
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            if curl -fsS --max-time 15 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases?per_page=30" > published.json &&
+               jq -e 'any(.[]; .tag_name=="v1.2.6" and (.draft|not) and .prerelease and ([.assets[].name] | index("update.sig") and index("update.json") and index("Hwigoat_Rust_Setup_v1.2.6_x64.exe")))' published.json; then
+              break
+            fi
+            if [ "$i" = 10 ]; then exit 1; fi
+            sleep 5
+          done
+          for asset in Hwigoat_Rust_Setup_v1.2.6_x64.exe update.json update.sig; do
+            curl -fLsS --retry 3 --max-time 45 "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.2.6/$asset" -o "public-$asset"
+            cmp "public-$asset" "dist/$asset"
+          done
+          echo "Verified the public installer bytes, signed metadata, and stock-compatible release listing." >> "$GITHUB_STEP_SUMMARY"

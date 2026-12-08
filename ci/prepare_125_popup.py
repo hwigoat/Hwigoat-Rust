@@ -110,6 +110,7 @@ edit("project/src/ui.html", [
 ])
 
 edit("test_ui.py", [
+    ("    assert page.locator('#downloadPreview').bounding_box()['height']==264\n", ""),
     ("    page.screenshot(path=str(Path(__file__).parent/'downloads-preview.png'))", '''    pop=page.locator('#downloadPreview')
     box=pop.bounding_box()
     assert box['y']==96 and box['width']==440 and box['height']==248, box
@@ -129,21 +130,62 @@ tests = root / "test_ui.py"
 source = tests.read_text(encoding="utf-8")
 tests.write_text(source.replace("1.2.5 RC", "1.2.5b"), encoding="utf-8")
 
-# Compatible with the existing three-component ledger; a fourth component is
-# an optional positive revision, not an alias for the corresponding base.
-edit("update.go", [
-    ("func parseVersion(s string)([3]uint64,bool){\n var v [3]uint64", "func parseVersion(s string)([4]uint64,bool){\n var v [4]uint64"),
-    (" if len(p)!=3{return v,false}", " if len(p)!=3&&len(p)!=4{return v,false}"),
-    ("v[i]=n}\n return v,true\n}\nfunc newer", "v[i]=n}\n if len(p)==4&&v[3]==0{return v,false}\n return v,true\n}\nfunc newer"),
-])
+# Parse old numeric IDs, optional numeric revisions, and dated deployment
+# IDs. Core version wins before date/suffix: an older app cannot become a
+# "newer" update just by putting a newer date on it.
+update_go=root/"update.go"
+source=update_go.read_text(encoding="utf-8")
+start=source.index("func parseVersion(")
+end=source.index("func newer(",start)
+source=source[:start]+"""func parseVersion(s string)([6]uint64,bool){
+ var v [6]uint64
+ if date,tail,dated:=strings.Cut(s,"_");dated{
+   if len(date)!=6||len(tail)==0{return v,false}
+   for _,d:=range date{if d<'0'||d>'9'{return v,false}}
+   if _,e:=time.Parse("20060102","20"+date);e!=nil{return v,false}
+   v[3],_=strconv.ParseUint(date,10,32)
+   s=tail
+   if strings.HasSuffix(s,"b"){v[5]=1;s=strings.TrimSuffix(s,"b")}
+ }
+ p:=strings.Split(s,".")
+ if len(p)!=3&&len(p)!=4{return v,false}
+ if v[5]!=0&&len(p)!=3{return v,false}
+ for i,x:=range p{
+   n,e:=strconv.ParseUint(x,10,32)
+   if e!=nil||strconv.FormatUint(n,10)!=x{return v,false}
+   if i<3{v[i]=n}else{if n==0{return v,false};v[4]=n}
+ }
+ return v,true
+}
+func releaseTagVersion(tag string)(string,bool){
+ id:=strings.TrimPrefix(tag,"v")
+ if id==tag&&!strings.Contains(id,"_"){return "",false}
+ _,ok:=parseVersion(id)
+ return id,ok
+}
+"""+source[end:]
+orig='sort.SliceStable(releases,func(i,j int)bool{return newer(strings.TrimPrefix(releases[i].Tag_name,"v"),strings.TrimPrefix(releases[j].Tag_name,"v"))})'
+assert source.count(orig)==1
+source=source.replace(orig,'''sort.SliceStable(releases,func(i,j int)bool{
+  a,aok:=releaseTagVersion(releases[i].Tag_name);b,bok:=releaseTagVersion(releases[j].Tag_name)
+  if aok!=bok{return aok};return aok&&newer(a,b)
+ })''')
+orig='v:=strings.TrimPrefix(r.Tag_name,"v")\n  if r.Draft||r.Tag_name!="v"+v||!newer(v,floor){continue}'
+assert source.count(orig)==1
+source=source.replace(orig,'v,ok:=releaseTagVersion(r.Tag_name)\n  if r.Draft||!ok||!newer(v,floor){continue}')
+update_go.write_text(source,encoding="utf-8")
+
 update_tests=root/"update_test.go"
 with update_tests.open("a",encoding="utf-8") as f:
     f.write("""
 func TestNumericRevisionOrdering(t *testing.T){
- for _, v := range []string{"1.2.6.0","1.2.6.00","1.2.6.01","1.2.6.1.2","1.2.6b","1.2.6.-1","1.2.6.4294967296"} {
+ if id,ok:=releaseTagVersion("261208_1.3.0b");!ok||id!="261208_1.3.0b"{t.Fatal("dated release discovery")}
+ if _,ok:=releaseTagVersion("1.2.6");ok{t.Fatal("legacy numeric tags remain prefixed")}
+
+ for _, v := range []string{"1.2.6.0","1.2.6.00","1.2.6.01","1.2.6.1.2","1.2.6b","1.2.6.-1","1.2.6.4294967296","261332_1.3.0","261208_1.3.0bb","261208_1.3.0.1b","26-208_1.3.0"} {
    if _,ok:=parseVersion(v);ok{t.Errorf("accepted ambiguous or invalid revision: %s",v)}
  }
- for _, pair:=range [][2]string{{"1.2.6.1","1.2.6"},{"1.2.6.10","1.2.6.2"},{"1.2.7","1.2.6.999"},{"1.2.6","1.2.5.999"}}{
+ for _, pair:=range [][2]string{{"1.2.6.1","1.2.6"},{"1.2.6.10","1.2.6.2"},{"1.2.7","1.2.6.999"},{"1.2.6","1.2.5.999"},{"261208_1.3.0","1.2.6"},{"261208_1.3.0b","261208_1.3.0"},{"261209_1.3.0","261208_1.3.0b"},{"261208_1.3.1","261231_1.3.0b"}}{
    if !newer(pair[0],pair[1])||newer(pair[1],pair[0])||newer(pair[0],pair[0]){t.Errorf("bad ordering: %v",pair)}
  }
  pub,priv,e:=ed25519.GenerateKey(nil);if e!=nil{t.Fatal(e)}
@@ -153,5 +195,9 @@ func TestNumericRevisionOrdering(t *testing.T){
  if _,e=verifyManifest(data,sig,pub,"1.2.6");e!=nil{t.Fatal(e)}
  if _,e=verifyManifest(data,sig,pub,"1.2.6.1");e==nil{t.Fatal("accepted replay")}
  if _,e=verifyManifest(data,sig,pub,"1.2.7");e==nil{t.Fatal("accepted downgrade")}
+ m.Version="261208_1.3.0b";m.File=installerName(m.Version);data,_=json.Marshal(m)
+ sig=[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv,data)))
+ if _,e=verifyManifest(data,sig,pub,"261208_1.3.0");e!=nil{t.Fatal(e)}
+ if _,e=verifyManifest(data,sig,pub,"261209_1.3.0");e==nil{t.Fatal("accepted stale dated revision")}
 }
 """)
