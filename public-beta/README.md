@@ -78,3 +78,19 @@ download actions including local completed-folder reveal, Korean IME
 composition, and the existing Windows fullscreen/PiP checks. A disabled UI
 control or a muted video fixture does not satisfy these gates. The published
 Windows updater must remain on 1.2.4 until the functional and signing gates pass.
+
+## Recovery gate
+
+The transition bridge is not a repair installer. It refuses a recorded
+1.3.0 and a mismatched leftover engine tree. Do not ask users to delete
+their profile, launcher, version ledger, or engine folder to force install.
+
+Before distribution, qualify an explicit, signed manual same-version repair
+or an equivalent tested recovery. Do not allow same-version or lower-version
+packages through normal automatic update. Require the exact authenticated
+archive, an inactive installed browser, isolated health checks before a swap,
+and no profile or version-ledger changes during repair. Exercise a committed
+1.3.0 with a missing runtime executable and a retained 1.2.4 with a damaged
+leftover engine tree. Verify the existing shortcut after recovery, exact
+original profile bytes, and rollback after a forced recovery failure. An
+ordinary transition rollback is not evidence for either recovery case.

@@ -28,7 +28,7 @@ func enginePath()(string,error){
     if !valid{return "",fmt.Errorf("This launcher must be installed through the official Public Beta installer")}
     path:=filepath.Join(base,"cef-engines",engineVersion,"HwigoatRustCef.exe")
     info,e:=os.Lstat(path)
-    if e!=nil||!info.Mode().IsRegular(){return "",fmt.Errorf("Verified CEF engine is missing; use the official installer")}
+    if e!=nil||!info.Mode().IsRegular(){return "",fmt.Errorf("CEF 엔진 파일이 없거나 손상되었습니다. 이 전환 설치 관리자는 같은 버전을 복구할 수 없습니다. 브라우저 프로필을 삭제하지 마세요.")}
     return path,nil
 }
 
