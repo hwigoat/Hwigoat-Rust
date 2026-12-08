@@ -522,6 +522,7 @@ function renderDownloads(s){
     const box=$('downloadList');const ids=new Set(rows.map(r=>String(r.id)));
     for(const [id,node] of downloadNodes){if(!ids.has(id)){node.root.remove();downloadNodes.delete(id);}}
     $('downloadEmpty').hidden=rows.length!==0;
+    let next=box.firstChild;
     for(const r of rows){
         const id=String(r.id);let n=downloadNodes.get(id);
         if(!n){
@@ -534,8 +535,12 @@ function renderDownloads(s){
             for(const [a,label] of [['pause','일시정지'],['resume','재개'],['cancel','취소'],['reveal','폴더에서 보기']]){
                 const b=button(label,()=>send('download_'+a,'',Number(id)));controls[a]=b;actions.append(b);
             }
-            const glyph=document.createElement('div');glyph.className='download-glyph';glyph.append(icon('download'));const details=document.createElement('div');details.className='download-details';details.append(head,progress,actions);root.append(glyph,details);n={root,title,status,progress,controls};downloadNodes.set(id,n);box.append(root);
+            const glyph=document.createElement('div');glyph.className='download-glyph';glyph.append(icon('download'));const details=document.createElement('div');details.className='download-details';details.append(head,progress,actions);root.append(glyph,details);n={root,title,status,progress,controls};downloadNodes.set(id,n);
         }
+        // Move only rows that are out of order; a byte-count update must not
+        // detach a focused control or move a row that's already in place.
+        if(n.root!==next)box.insertBefore(n.root,next);
+        next=n.root.nextSibling;
         const name=r.name||'Download';if(n.title.textContent!==name){n.title.textContent=name;n.title.title=name;}
         const known=r.total>0;const pc=known?Math.max(0,Math.min(100,r.received/r.total*100)):0;
         const status={downloading:'다운로드 중',paused:'일시정지',interrupted:'중단됨',complete:'완료',cancelled:'취소됨'}[r.status]||'확인 중';

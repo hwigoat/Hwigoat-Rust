@@ -75,7 +75,7 @@ jobs:
             go test -v -tags cefota -ldflags '-X main.cefPublisherSubject=CI-not-a-real-publisher' -count=1 ./...
             if ($LASTEXITCODE -ne 0) { throw 'CEF update packaging or native video smoke failed' }
           } finally { Pop-Location }
-          node --test cef-browser/tools/test-pip-action.cjs cef-browser/tools/test-fixture-probe.cjs
+          node --test cef-browser/tools/test-pip-action.cjs cef-browser/tools/test-fixture-probe.cjs cef-browser/tools/test-download-order.cjs
           if ($LASTEXITCODE -ne 0) { throw 'CEF PiP action and fixture tests failed' }
       - name: Check preview helper cannot update without credentials
         run: |
