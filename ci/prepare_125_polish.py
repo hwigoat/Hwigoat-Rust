@@ -114,11 +114,12 @@ rust.write_text(source, encoding="utf-8")
 # Run the exact native probe predicate against the generated browser chrome.
 test = replace_once(
     test,
-    "    assert not page.locator('#quick').is_visible()",
+    "    assert not page.locator('#quick').is_visible()\n    assert page.locator('.toolbar').bounding_box()",
     """    probe_source=(Path(__file__).parent/'project/src/main.rs').read_text(encoding='utf-8')
     marker='evaluate_script_with_callback("Boolean(window.__hwigoatReadyAck'
     native_probe='Boolean(window.__hwigoatReadyAck'+probe_source.split(marker,1)[1].split('",move',1)[0]
     assert page.evaluate(native_probe), 'Mandatory native installer UI probe rejects the generated toolbar'
-    assert not page.locator('#quick').is_visible()""",
+    assert not page.locator('#quick').is_visible()
+    assert page.locator('.toolbar').bounding_box()""",
 )
 tests.write_text(test, encoding="utf-8")
