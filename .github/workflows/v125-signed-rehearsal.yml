@@ -14,13 +14,13 @@ jobs:
       run:
         shell: pwsh
     env:
-      CANDIDATE_SHA: e69de5d9d04ea60b69049d3c4c86dcd32abc99f9
-      CANDIDATE_RUN: '48020704931'
+      CANDIDATE_SHA: c23ccb04c18e569f557bf8cbf8d74968eee7babf
+      CANDIDATE_RUN: '48023289447'
       UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e69de5d9d04ea60b69049d3c4c86dcd32abc99f9
+          ref: c23ccb04c18e569f557bf8cbf8d74968eee7babf
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -47,7 +47,7 @@ jobs:
         with:
           name: Hwigoat-Rust-Windows-x64
           path: dist
-          run-id: '48020704931'
+          run-id: '48023289447'
           github-token: ${{ github.token }}
       - name: Verify candidate bytes, Windows baseline and the existing updater trust
         run: |
