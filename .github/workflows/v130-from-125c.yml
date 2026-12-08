@@ -1,0 +1,138 @@
+name: Windows 1.3.0 dated upgrade from 1.2.5C (verification only)
+on:
+  push:
+    branches: [verify/v1.3.0-from-125c]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      LEGACY_VERSION: '261208_1.2.6b'
+      LEGACY_SIZE: '8694272'
+      LEGACY_SHA256: ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea
+      BOOTSTRAP_DEPLOYMENT: '261208_1.3.0' 
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Wait for the exact successful CEF Windows build and native smoke
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $api = 'repos/hwigoat/Hwigoat-Rust/actions/runs/48063547953'
+          $run = gh api $api | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne '3f5175c650bfea2d3887692de575891483579ba9' -or $run.head_branch -cne 'verify/v1.3.0-recent-download-overlay') { throw 'Unexpected CEF source' }
+          $ok = $false
+          for ($i=0; $i -lt 48; $i++) {
+            $jobs = (gh api "$api/jobs" | ConvertFrom-Json).jobs
+            if ($LASTEXITCODE -ne 0) { throw 'CEF verification status lookup failed' }
+            $job = @($jobs | Where-Object { $_.name -eq 'beta2-windows' })
+            if ($job.Count -eq 1 -and $job[0].status -eq 'completed') {
+              if ($job[0].conclusion -ne 'success') { throw 'Exact CEF Windows smoke did not pass' }
+              $ok = $true
+              break
+            }
+            Start-Sleep -Seconds 30
+          }
+          if (!$ok) { throw 'Exact CEF Windows smoke not finished within 24 minutes' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hwigoat-Rust-1.3.0-Beta3-shell-Windows-x64-verification-only
+          path: bench-cef
+          run-id: '48063547953'
+          github-token: ${{ github.token }}
+      - name: Verify Windows candidate inventory
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cef = (Resolve-Path 'bench-cef').Path
+          $checks = Get-Content -LiteralPath (Join-Path $cef 'SHA256SUMS.txt')
+          if (!$checks) { throw 'Missing candidate inventory' }
+          foreach ($line in $checks) {
+            if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid inventory entry' }
+            $hash = $matches[1]
+            $file = [IO.Path]::GetFullPath((Join-Path $cef $matches[2]))
+            if (!$file.StartsWith(($cef + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $hash) { throw "CEF artifact file hash failed: $file" }
+          }
+      - name: Install hash-pinned public baseline into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $asset = "Hwigoat_Rust_Setup_v${env:LEGACY_VERSION}_x64.exe"
+          $installer = Join-Path $root $asset
+          $url = "https://github.com/hwigoat/Hwigoat-Rust/releases/download/v${env:LEGACY_VERSION}/$asset"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne [int64]$env:LEGACY_SIZE -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:LEGACY_SHA256) {
+            throw 'Public RC installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne $env:LEGACY_VERSION) {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned RC failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
+          }
+      - name: Verify migration, rollback, and restart with disposable signed package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GO111MODULE = 'off'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          if ((Get-Content -Raw (Join-Path $root 'HwigoatRustSetup/installed-version.txt')).Trim() -ne $env:LEGACY_VERSION) { throw 'Exact RC install is unavailable' }
+          $bundle = (Resolve-Path 'bench-cef').Path
+          foreach($name in @('README.md','PIP-TEST.txt','SHA256SUMS.txt','UNSIGNED.txt')) {
+            Remove-Item -LiteralPath (Join-Path $bundle $name) -Force
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'public-beta-runtime-test.zip'
+          Compress-Archive -Path "$bundle/*" -DestinationPath $zip -CompressionLevel Optimal
+          if ((Get-Item $zip).Length -gt 384MB) { throw 'CEF runtime exceeds the verified streaming limit' }
+          $launcher = Join-Path $env:RUNNER_TEMP 'Hwigoat Rust.exe'
+          go version
+          if ($LASTEXITCODE -ne 0) { throw 'Go toolchain unavailable' }
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.bootstrapDeploymentID=$env:BOOTSTRAP_DEPLOYMENT" -o $launcher ./public-beta/launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Public Beta launcher compile failed' }
+          ./auto-patch/prepare-ci.ps1
+          python public-beta/prepare.py patch-work $launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Public Beta bridge scaffold failed' }
+          $env:HWIGOAT_BETA_TEST_LEGACY_VERSION = $env:LEGACY_VERSION
+          $env:HWIGOAT_BETA_TEST_DEPLOYMENT_ID = $env:BOOTSTRAP_DEPLOYMENT
+          $env:HWIGOAT_BETA_TEST_LOCAL = $root
+          $env:HWIGOAT_BETA_TEST_ZIP = $zip
+          $env:HWIGOAT_BETA_TEST_LAUNCHER = $launcher
+          Push-Location patch-work
+          try {
+            go test -tags cefota -run '^Test(PublicBetaRealUpgrade|SupportedPublicBetaLegacyVersions|DatedBootstrapIdentity)$' -v -count=1 .
+            if ($LASTEXITCODE -ne 0) { throw 'Exact legacy upgrade or rollback verification failed' }
+            go build -tags cefota -trimpath -ldflags "-s -w -X main.betaVersion=$env:BOOTSTRAP_DEPLOYMENT" -o (Join-Path $env:GITHUB_WORKSPACE 'beta-bridge-unsigned.exe') .
+            if ($LASTEXITCODE -ne 0) { throw 'Public Beta bridge compile failed' }
+          } finally { Pop-Location }
+          if ((Get-Item beta-bridge-unsigned.exe).Length -gt 128MB) { throw 'The 1.2.4 updater cannot accept the bridge' }
+          "PASS: ${env:LEGACY_VERSION} executable path, rollback, version ledger and legacy metadata migration; disposable signer only." >> $env:GITHUB_STEP_SUMMARY

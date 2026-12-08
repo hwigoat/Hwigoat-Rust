@@ -27,10 +27,10 @@ func TestDatedBootstrapIdentity(t *testing.T){
 }
 
 func TestSupportedPublicBetaLegacyVersions(t *testing.T){
-    for _, v:=range []string{"1.2.4","1.2.5","1.2.6"} {
+    for _, v:=range []string{"1.2.4","1.2.5","1.2.6","261208_1.2.6b"} {
         if !supportedLegacyBetaVersion(v){t.Errorf("supported version refused: %s",v)}
     }
-    for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0"} {
+    for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0","261208_1.2.6","261209_1.2.6b","v261208_1.2.6b"} {
         if supportedLegacyBetaVersion(v){t.Errorf("untested install admitted: %s",v)}
     }
 }
