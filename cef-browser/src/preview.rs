@@ -284,22 +284,25 @@ impl State {
         let Some(id) = self.active_tab() else { return };
         let Some(browser) = self.active_browser() else { return; };
         let Some(host) = browser.host() else { return; };
-        let browser_id = browser.identifier();
+        self.start_pip(MAIN_WINDOW, id, &host, browser.identifier());
+    }
+
+    fn start_pip(self: &Shared<Self>, source_window: WindowId, id: TabId, host: &BrowserHost, browser_id: i32) {
         let mut sessions = self.pip_controllers.borrow_mut();
         if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(id) {
-            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host, browser_id) else {
+            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, host, browser_id) else {
                 drop(sessions);
-                self.pip_status(MAIN_WINDOW, id, "Video PIP unavailable", None);
+                self.pip_status(source_window, id, "Video PIP unavailable", None);
                 return;
             };
             slot.insert(controller);
         }
         if let Some(controller) = sessions.get(&id)
-            && controller.start(&host, MAIN_WINDOW, browser_id)
+            && controller.start(host, source_window, browser_id)
         {
             // Keep the source tab while a UI-triggered request is pending.
             drop(sessions);
-            self.pip_status(MAIN_WINDOW, id, "Changing video PIP...", None);
+            self.pip_status(source_window, id, "Changing video PIP...", None);
             self.tabs.borrow_mut().set_hold(id, pip::PENDING_HOLD, true);
         }
     }
@@ -1248,6 +1251,16 @@ impl State {
     fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
         let Some(id)=self.window_active(window) else{return;};
         if window==MAIN_WINDOW {self.act(action);return;}
+        if matches!(action, Action::Pip) {
+            if self.fixture_origin.is_some() || !self.pip_source_active(window, id) { return; }
+            let view = self.views.borrow().get(&id).cloned();
+            let Some(browser) = view.and_then(|v| v.browser()) else { return; };
+            let Some(host) = browser.host() else { return; };
+            let browser_id = browser.identifier();
+            if !self.pip_source_active(window, id) { return; }
+            self.start_pip(window, id, &host, browser_id);
+            return;
+        }
         if matches!(action,Action::FocusAddress){
             let address=self.window_routes.borrow().get(&window).map(|r|r.address.clone());
             if let Some(address)=address{
@@ -2262,6 +2275,7 @@ wrap_window_delegate! {
                 window.set_accelerator(103,b'W' as i32,0,1,0,1);
                 window.set_accelerator(104,9,0,1,0,1);
                 window.set_accelerator(114,9,1,1,0,1);
+                window.set_accelerator(105,b'P' as i32,1,1,0,1); // Ctrl+Shift+P
                 window.set_accelerator(113,b'M' as i32,1,1,0,1); // Ctrl+Shift+M
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
@@ -2289,6 +2303,7 @@ wrap_window_delegate! {
         }
         fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
             if command_id==113{if _window.is_some(){self.state.mute_active_window_tab(self.wid);}return 1;}
+            if command_id==105{if _window.is_some(){self.state.route_window(self.wid,Action::Pip);}return 1;}
             let action=match command_id{101=>Action::FocusAddress,102=>Action::Add,103=>Action::Close,104=>Action::NextTab,114=>Action::PreviousTab,_=>return 0};
             self.state.route_window(self.wid,action);
             1
