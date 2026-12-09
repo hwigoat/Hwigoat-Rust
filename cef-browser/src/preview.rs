@@ -1055,6 +1055,10 @@ impl State {
                         .and_then(Profile::home)
                         .map(str::to_owned);
                     let safe = home.as_deref().unwrap_or(BLANK_TAB);
+                    if let Some(id)=self.active_tab() && self.defer_empty_content(id) {
+                        if let Some(url)=web_address(safe){self.navigate_committed(url);}else{self.page_panel(None);}
+                        return;
+                    }
                     if let Some(frame) = self.active_browser().and_then(|b| b.main_frame()) {
                         self.page_panel(None);
                         frame.load_url(Some(&CefString::from(safe)));
