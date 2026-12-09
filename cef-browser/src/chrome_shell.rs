@@ -176,7 +176,7 @@ impl Chrome {
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
         snap["work_status"]=json!(state.work_status());
-        snap["work_names"]=json!(if private{vec![]}else{state.work_names()});
+        snap["work_names"]=json!(if private||full||!panel{vec![]}else{state.work_names()});
         let window=state.window.borrow().clone();
         let content=state.content.borrow().clone();
         if let (Some(window),Some(content))=(window,content){
