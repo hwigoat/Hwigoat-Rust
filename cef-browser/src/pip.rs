@@ -1,4 +1,4 @@
-use super::preview::State;
+use super::preview::{State, WindowId};
 use crate::{Hold, TabId};
 use cef::*;
 use serde_json::Value as Json;
@@ -29,10 +29,10 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost) -> Option<Self> {
+    pub(super) fn new(state: Weak<State>, tab: TabId, source_window: WindowId, host: &BrowserHost) -> Option<Self> {
         let pending = Shared::new(Cell::new(None));
         let cleanup = Shared::new(RefCell::new(None));
-        let mut observer = ResultObserver::new(state, tab, pending.clone(), cleanup.clone());
+        let mut observer = ResultObserver::new(state, tab, source_window, pending.clone(), cleanup.clone());
         let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
         Some(Self {
             pending,
@@ -142,6 +142,7 @@ wrap_dev_tools_message_observer! {
     struct ResultObserver {
         state: Weak<State>,
         tab: TabId,
+        _source_window: WindowId,
         pending: Shared<Cell<Option<Pending>>>,
         cleanup: Shared<RefCell<Option<Shared<()>>>>,
     }
