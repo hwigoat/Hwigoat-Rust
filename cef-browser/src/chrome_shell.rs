@@ -160,7 +160,7 @@ impl Chrome {
             json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident&&t.url.as_str()!=BLANK_TAB,"muted":muted,"playing":false,"audio_unsupported":audio.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
         }).collect();
         let data=profile.as_ref().filter(|_|!private);
-        let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
+        let shortcuts=data.map(|p|p.saved.shortcuts.as_slice()).unwrap_or_default();
         let downloads=state.downloads.borrow();
         let dl:Vec<_>=if private||!(panel&&self.section.get()=="downloads"){vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
             let status=match d.status{"Complete"=>"complete","Canceled"=>"cancelled","Interrupted"=>"interrupted","Paused"=>"paused",_=>"downloading"};
