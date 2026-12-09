@@ -662,6 +662,10 @@ impl State {
         }
         if let Some(section) = section {
             self.panel.paint(self, section);
+        } else {
+            // The close button may still be executing its CEF delegate.
+            let mut task=ReleaseClosedPanel::new(Shared::downgrade(self));
+            let _=post_task(ThreadId::UI,Some(&mut task));
         }
         if let Some(window) = self.window.borrow().as_ref() {
             window.layout();
@@ -2205,6 +2209,17 @@ wrap_window_delegate! {
     }
 }
 
+wrap_task! {
+    struct ReleaseClosedPanel { state:std::rc::Weak<State> }
+    impl Task {
+        fn execute(&self){
+            let Some(state)=self.state.upgrade()else{return;};
+            if state.chrome.borrow().is_none() && state.panel.section.get().is_none(){
+                state.panel.release_details();
+            }
+        }
+    }
+}
 wrap_task! {
     struct ChromeWindowSync { state:std::rc::Weak<State> }
     impl Task {
