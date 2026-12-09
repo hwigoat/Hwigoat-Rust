@@ -64,12 +64,20 @@ impl NativePanel {
             super::append_button(state, toolbar, "설정", Action::Panel(Section::Settings));
         }
         let mut delegate =
-            super::ToolbarButton::new(state.clone(), Action::Panel(Section::Downloads));
+            super::ToolbarButton::new(state.clone(), if fixture {Action::Panel(Section::Downloads)} else {Action::ToggleRecentDownloads});
         let button = label_button_create(Some(&mut delegate), Some(&CefString::from("다운로드")));
         if let Some(button) = button {
             append(toolbar, &button);
             self.download_button.replace(Some(button));
         }
+    }
+
+    pub(super) fn download_anchor(&self)->Option<(Option<i32>,i32)> {
+        let button=self.download_button.borrow().clone()?;
+        let size=button.size();
+        let mut point=Point{x:size.width,y:size.height};
+        if button.convert_point_to_window(Some(&mut point))==0{return None;}
+        Some((Some(point.x),point.y+8))
     }
 
     pub(super) fn paint(&self, state: &Rc<State>, section: Section) {
