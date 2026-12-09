@@ -1033,7 +1033,9 @@ impl State {
             let mut delegate=ContentDelegate::new();
             let Some(view)=browser_view_create(Some(&mut client),Some(&CefString::from(url.as_str())),Some(&BrowserSettings::default()),None,None,Some(&mut delegate))else{return false;};
             view.set_visible(0);
-            body.add_child_view(Some(&mut View::from(&view)));
+            let mut child=View::from(&view);
+            body.add_child_view(Some(&mut child));
+            if let Some(layout)=body.get_layout().and_then(|l|l.as_box_layout()){layout.set_flex_for_view(Some(&mut child),1);}
             self.views.borrow_mut().insert(id,view);
             self.tabs.borrow_mut().mark_resident(id,true);
         }
@@ -1063,7 +1065,9 @@ impl State {
                 let mut delegate=ContentDelegate::new();
                 let Some(view)=browser_view_create(Some(&mut client),Some(&CefString::from(url.as_str())),Some(&BrowserSettings::default()),None,None,Some(&mut delegate)) else{return;};
                 self.views.borrow_mut().insert(id,view.clone());
-                body.add_child_view(Some(&mut View::from(&view)));
+                let mut child=View::from(&view);
+                body.add_child_view(Some(&mut child));
+                if let Some(layout)=body.get_layout().and_then(|l|l.as_box_layout()){layout.set_flex_for_view(Some(&mut child),1);}
                 self.tabs.borrow_mut().mark_resident(id,true);
                 view.set_visible(1);
                 body.layout();
@@ -1107,6 +1111,7 @@ impl State {
         self.detached.borrow_mut().insert(id,window.clone());
         source.remove_child_view(Some(&mut child));
         body.add_child_view(Some(&mut child));
+        if let Some(layout)=body.get_layout().and_then(|l|l.as_box_layout()){layout.set_flex_for_view(Some(&mut child),1);}
         let mut target = View::from(&body);
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut target))==0) {
             if self.return_detached(id,wid) {window.close();}
@@ -1985,7 +1990,7 @@ wrap_window_delegate! {
                 let (Some(bar),Some(body),Some(strip))=(panel_create(None),panel_create(None),panel_create(None)) else{return;};
                 strip.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,..Default::default()}));
                 let Some(row)=bar.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,between_child_spacing:4,..Default::default()})) else{return;};
-                body.set_to_fill_layout();
+                body.set_to_box_layout(Some(&BoxLayoutSettings{cross_axis_alignment:AxisAlignment::STRETCH,..Default::default()}));
                 let mut delegate=WindowAddress::new(self.state.clone(),self.wid);
                 let Some(address)=textfield_create(Some(&mut delegate)) else{return;};
                 address.set_placeholder_text(Some(&CefString::from("주소 입력 또는 검색")));
