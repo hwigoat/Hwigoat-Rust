@@ -1096,6 +1096,17 @@ impl State {
         if let Some(host)=self.audio_host(wid,id){host.set_audio_muted(i32::from(host.is_audio_muted()==0));}
         self.sync_chrome();
     }
+    // Native-only temporary keyboard access; never activate or create a view.
+    fn mute_active_window_tab(&self,wid:WindowId){
+        if self.fixture_origin.is_some() || (wid==MAIN_WINDOW && self.chrome.borrow().is_some()){return;}
+        let Some(id)=self.window_active(wid)else{return;};
+        let Some(host)=self.audio_host(wid,id)else{return;};
+        let muted=host.is_audio_muted()!=0;
+        if self.window_active(wid)!=Some(id){return;}
+        // Resolve the current owner and host again before issuing the command.
+        let Some(current)=self.audio_host(wid,id)else{return;};
+        current.set_audio_muted(i32::from(!muted));
+    }
     fn redraw_window_tabs(self:&Shared<Self>,wid:WindowId){
         let Some((strip,members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.strip.clone(),r.tabs.clone(),r.active))else{return;};
         strip.remove_all_child_views();
@@ -2145,6 +2156,7 @@ wrap_window_delegate! {
                 bar.add_child_view(Some(&mut View::from(&plus)));
                 window.set_accelerator(102,b'T' as i32,0,1,0,1);
                 window.set_accelerator(103,b'W' as i32,0,1,0,1);
+                window.set_accelerator(113,b'M' as i32,1,1,0,1); // Ctrl+Shift+M
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&return_button)));
@@ -2170,6 +2182,7 @@ wrap_window_delegate! {
             }
         }
         fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
+            if command_id==113{if _window.is_some(){self.state.mute_active_window_tab(self.wid);}return 1;}
             let action=match command_id{102=>Action::Add,103=>Action::Close,_=>return 0};
             self.state.route_window(self.wid,action);
             1
@@ -2302,6 +2315,7 @@ wrap_window_delegate! {
             window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
             window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
             window.set_accelerator(112, b'T' as i32, 1, 1, 0, 1); // Ctrl+Shift+T
+            if native_chrome {window.set_accelerator(113,b'M' as i32,1,1,0,1);} // Ctrl+Shift+M
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();
@@ -2310,6 +2324,10 @@ wrap_window_delegate! {
             }
         }
         fn on_accelerator(&self, _window: Option<&mut Window>, command_id: i32) -> i32 {
+            if command_id==113{
+                if _window.is_some() && self.state.fixture_origin.is_none() && self.state.chrome.borrow().is_none(){self.state.mute_active_window_tab(MAIN_WINDOW);return 1;}
+                return 0;
+            }
             if command_id==111 && self.state.dismiss_recent_downloads() {return 1;}
             let action = match command_id {
                 101 => Action::FocusAddress,
