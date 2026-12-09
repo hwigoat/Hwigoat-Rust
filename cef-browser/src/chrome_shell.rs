@@ -175,6 +175,8 @@ impl Chrome {
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
+        snap["work_status"]=json!(state.work_status());
+        snap["work_names"]=json!(if private{vec![]}else{state.work_names()});
         let window=state.window.borrow().clone();
         let content=state.content.borrow().clone();
         if let (Some(window),Some(content))=(window,content){
@@ -216,6 +218,7 @@ impl Chrome {
         let active=state.active_tab().unwrap_or(0);
         let target=if id==0{active}else{id};
         match action{
+            "open_work"=>{state.open_work(value);},
             "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
