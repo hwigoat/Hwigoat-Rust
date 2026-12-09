@@ -20,6 +20,7 @@ enum Phase {
 struct Pending {
     id: i32,
     phase: Phase,
+    source_window: WindowId,
 }
 
 pub(super) struct Controller {
@@ -29,10 +30,10 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    pub(super) fn new(state: Weak<State>, tab: TabId, source_window: WindowId, host: &BrowserHost) -> Option<Self> {
+    pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost) -> Option<Self> {
         let pending = Shared::new(Cell::new(None));
         let cleanup = Shared::new(RefCell::new(None));
-        let mut observer = ResultObserver::new(state, tab, source_window, pending.clone(), cleanup.clone());
+        let mut observer = ResultObserver::new(state, tab, pending.clone(), cleanup.clone());
         let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
         Some(Self {
             pending,
@@ -50,10 +51,10 @@ impl Controller {
         self.pending.get().is_none() && self.cleanup.borrow().as_ref().is_some_and(|current| Shared::ptr_eq(current, ticket))
     }
 
-    pub(super) fn start(&self, host: &BrowserHost) -> bool {
+    pub(super) fn start(&self, host: &BrowserHost, source_window: WindowId) -> bool {
         self.cleanup.borrow_mut().take();
         self.pending.get().is_none()
-            && send(host, &self.pending, Phase::Frame, "Page.getFrameTree", None)
+            && send(host, &self.pending, Phase::Frame, source_window, "Page.getFrameTree", None)
     }
 }
 
@@ -61,16 +62,17 @@ fn send(
     host: &BrowserHost,
     pending: &Cell<Option<Pending>>,
     phase: Phase,
+    source_window: WindowId,
     method: &str,
     params: Option<&mut DictionaryValue>,
 ) -> bool {
     let id = host.execute_dev_tools_method(0, Some(&CefString::from(method)), params);
     let accepted = id > 0;
-    pending.set(accepted.then_some(Pending { id, phase }));
+    pending.set(accepted.then_some(Pending { id, phase, source_window }));
     accepted
 }
 
-fn prepare_world(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Json) -> bool {
+fn prepare_world(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Json, source_window: WindowId) -> bool {
     let Some(frame) = body.pointer("/frameTree/frame/id").and_then(Json::as_str) else {
         return false;
     };
@@ -89,12 +91,13 @@ fn prepare_world(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Jso
         host,
         pending,
         Phase::World,
+        source_window,
         "Page.createIsolatedWorld",
         Some(&mut params),
     )
 }
 
-fn toggle_pip(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Json) -> bool {
+fn toggle_pip(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Json, source_window: WindowId) -> bool {
     let Some(id) = body
         .get("executionContextId")
         .and_then(Json::as_i64)
@@ -123,6 +126,7 @@ fn toggle_pip(host: &BrowserHost, pending: &Cell<Option<Pending>>, body: &Json) 
         host,
         pending,
         Phase::Toggle,
+        source_window,
         "Runtime.evaluate",
         Some(&mut params),
     )
@@ -142,7 +146,6 @@ wrap_dev_tools_message_observer! {
     struct ResultObserver {
         state: Weak<State>,
         tab: TabId,
-        _source_window: WindowId,
         pending: Shared<Cell<Option<Pending>>>,
         cleanup: Shared<RefCell<Option<Shared<()>>>>,
     }
@@ -165,8 +168,8 @@ wrap_dev_tools_message_observer! {
                 return;
             };
             match work.phase {
-                Phase::Frame if prepare_world(&host, &self.pending, &body) => {}
-                Phase::World if toggle_pip(&host, &self.pending, &body) => {}
+                Phase::Frame if prepare_world(&host, &self.pending, &body, work.source_window) => {}
+                Phase::World if toggle_pip(&host, &self.pending, &body, work.source_window) => {}
                 Phase::Toggle => {
                     let (message, opened) = status(&body);
                     state.pip_status(self.tab, message, opened);
