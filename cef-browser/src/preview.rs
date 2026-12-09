@@ -627,7 +627,7 @@ impl State {
         true
     }
 
-    fn refresh_download_label(&self) {
+    fn refresh_download_label(self: &Shared<Self>) {
         self.panel.refresh_downloads(self);
         self.sync_chrome();
     }
