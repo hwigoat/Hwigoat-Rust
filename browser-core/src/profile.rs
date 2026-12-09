@@ -87,7 +87,11 @@ pub fn sanitize_saved(s: &mut Saved) {
 pub fn write_session(path: &Path, saved: &Saved) -> Result<(), Box<dyn std::error::Error>> {
     let mut clean = saved.clone();
     sanitize_saved(&mut clean);
-    let bytes = serde_json::to_vec(&clean)?;
+    write_clean_session(path, &clean)
+}
+
+fn write_clean_session(path: &Path, clean: &Saved) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = serde_json::to_vec(clean)?;
     if bytes.len() as u64 > SESSION_LIMIT {
         return Err("Session exceeds safe size limit".into());
     }
@@ -143,7 +147,8 @@ pub fn start_writer(path: PathBuf) -> (mpsc::Sender<Saved>, thread::JoinHandle<(
             while let Ok(newer) = rx.try_recv() {
                 latest = newer;
             }
-            if let Err(e) = write_session(&path, &latest) {
+            sanitize_saved(&mut latest);
+            if let Err(e) = write_clean_session(&path, &latest) {
                 let _ = fs::write(
                     path.with_extension("error.log"),
                     format!("Session save failed: {e}"),
