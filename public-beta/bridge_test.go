@@ -27,10 +27,10 @@ func TestDatedBootstrapIdentity(t *testing.T){
 }
 
 func TestSupportedPublicBetaLegacyVersions(t *testing.T){
-    for _, v:=range []string{"1.2.4","1.2.5","1.2.6","261208_1.2.6b"} {
+    for _, v:=range []string{"1.2.4","1.2.5","1.2.6","261208_1.2.6b","261209_1.2.6b"} {
         if !supportedLegacyBetaVersion(v){t.Errorf("supported version refused: %s",v)}
     }
-    for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0","261208_1.2.6","261209_1.2.6b","v261208_1.2.6b"} {
+    for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0","261208_1.2.6","v261208_1.2.6b"} {
         if supportedLegacyBetaVersion(v){t.Errorf("untested install admitted: %s",v)}
     }
 }
@@ -84,6 +84,7 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     }
     if e=installVerifiedBeta(local,root,&z.Reader,launcher,launcherHash,checks);e==nil{t.Fatal("failure was not rejected")}
     if recordedVersion(root)!=legacyVersion||verifyHash(old,oldHash)!=nil{t.Fatal("Failed upgrade did not restore the original executable/ledger")}
+    if restored,e:=os.ReadFile(session);e!=nil||!bytes.Equal(restored,legacy){t.Fatal("Rollback changed legacy data",e)}
     if _,e=os.Stat(installedFile);!os.IsNotExist(e){t.Fatal("Rollback unexpectedly created installed browser preferences",e)}
     packageDir,e:=os.MkdirTemp(filepath.Dir(archive),"signed-beta-fixture-");if e!=nil{t.Fatal(e)}
     t.Cleanup(func(){_ = os.RemoveAll(packageDir)})
@@ -118,6 +119,8 @@ func TestPublicBetaRealUpgrade(t *testing.T){
     if e=os.WriteFile(sigPath,[]byte(signature),0600);e!=nil{t.Fatal(e)}
     if log,e:=launch();e!=nil{t.Fatalf("Ed25519-signed bridge runtime install: %v: %s",e,log)}
     if recordedVersion(root)!=betaVersion||verifyHash(old+".previous",oldHash)!=nil{t.Fatal("Missing successful ledger or legacy recovery binary")}
+    if log,e:=launch();e==nil{t.Fatalf("Duplicate bridge accepted: %s",log)}
+    if recordedVersion(root)!=betaVersion{t.Fatal("Duplicate changed ledger")}
     if !newer(betaVersion,legacyVersion){t.Fatal("Dated ledger does not compare above legacy floor")}
     goHealth:=exec.Command(old,"--verify-launch")
     if log,e:=goHealth.CombinedOutput();e!=nil{t.Fatalf("Existing shortcut selected wrong bootstrap runtime: %v: %s",e,log)}
