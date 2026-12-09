@@ -20,6 +20,9 @@ pub(super) struct NativePanel {
     pub(super) section: Cell<Option<Section>>,
     pub(super) root: RefCell<Option<Panel>>,
     download_button: RefCell<Option<LabelButton>>,
+    download_rows: RefCell<Option<Panel>>,
+    download_row_views: RefCell<BTreeMap<u32, Panel>>,
+    download_empty: RefCell<Option<LabelButton>>,
     download_labels: RefCell<BTreeMap<u32, LabelButton>>,
     reveal_buttons: RefCell<BTreeMap<u32, (LabelButton, bool, bool)>>,
     update_label: RefCell<Option<LabelButton>>,
@@ -89,6 +92,9 @@ impl NativePanel {
         let Some(root) = self.root.borrow().clone() else {
             return;
         };
+        self.download_rows.borrow_mut().take();
+        self.download_row_views.borrow_mut().clear();
+        self.download_empty.borrow_mut().take();
         self.download_labels.borrow_mut().clear();
         self.reveal_buttons.borrow_mut().clear();
         self.update_label.borrow_mut().take();
@@ -261,37 +267,61 @@ impl NativePanel {
             }
             Section::Downloads => {
                 heading(state,&rows, "이 앱 실행 중 받은 파일 · 다운로드");
-                let downloads = state.downloads.borrow();
-                if downloads.entries.is_empty() {
-                    heading(state,&rows, "아직 받은 파일이 없습니다.");
-                }
-                for (&id, entry) in downloads.entries.iter().rev().take(20) {
-                    if let Some(label) = line(state,&download_text(entry)) {
-                        append(&rows, &label);
-                        self.download_labels.borrow_mut().insert(id, label);
-                    }
-                    let mut delegate=super::ToolbarButton::new(state.clone(),Action::RevealNativeDownload(id));
-                    if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from("폴더에서 보기"))) {
-                        state.style_native_button(&button,None);
-                        let complete=entry.status=="Complete";
-                        let available=entry.revealable();
-                        button.set_enabled(i32::from(available && state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab))));
-                        append(&rows,&button);
-                        self.reveal_buttons.borrow_mut().insert(id,(button,complete,available));
-                    }
-                    for (label, op) in [
-                        ("일시 정지", Operation::Pause),
-                        ("계속", Operation::Resume),
-                        ("취소", Operation::Cancel),
-                    ] {
-                        if entry.supports(op) {
-                            super::append_button(state, &rows, label, Action::Download(id, op));
-                        }
-                    }
+                if let Some(list)=panel_create(None) {
+                    list.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:0,cross_axis_alignment:AxisAlignment::START,between_child_spacing:5,..Default::default()}));
+                    rows.add_child_view(Some(&mut View::from(&list)));
+                    self.download_rows.replace(Some(list));
+                    self.sync_download_rows(state);
                 }
             }
         }
         root.layout();
+    }
+
+    // Reconcile only the visible IDs. Existing row controls retain identity and focus.
+    fn sync_download_rows(&self,state:&Rc<State>) {
+        let Some(list)=self.download_rows.borrow().clone() else{return;};
+        let records=state.downloads.borrow();
+        let ids:Vec<u32>=records.entries.keys().rev().take(20).copied().collect();
+        let stale:Vec<u32>=self.download_row_views.borrow().keys().filter(|id|!ids.contains(id)).copied().collect();
+        let mut changed=false;
+        for id in stale {
+            if let Some(row)=self.download_row_views.borrow_mut().remove(&id){list.remove_child_view(Some(&mut View::from(&row)));changed=true;}
+            self.download_labels.borrow_mut().remove(&id);
+            self.reveal_buttons.borrow_mut().remove(&id);
+        }
+        if ids.is_empty(){
+            if self.download_empty.borrow().is_none(){
+                if let Some(label)=line(state,"아직 받은 파일이 없습니다."){append(&list,&label);self.download_empty.replace(Some(label));changed=true;}
+            }
+        }else if let Some(label)=self.download_empty.borrow_mut().take(){
+            list.remove_child_view(Some(&mut View::from(&label)));changed=true;
+        }
+        let mut index=0;
+        for id in ids {
+            if self.download_row_views.borrow().contains_key(&id){index+=1;continue;}
+            let Some(entry)=records.entries.get(&id)else{continue;};
+            let Some(row)=panel_create(None)else{continue;};
+            row.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:0,cross_axis_alignment:AxisAlignment::START,between_child_spacing:5,..Default::default()}));
+            if let Some(label)=line(state,&download_text(entry)){append(&row,&label);self.download_labels.borrow_mut().insert(id,label);}
+            let mut delegate=super::ToolbarButton::new(state.clone(),Action::RevealNativeDownload(id));
+            if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from("폴더에서 보기"))){
+                state.style_native_button(&button,None);
+                let complete=entry.status=="Complete";
+                let available=entry.revealable();
+                button.set_enabled(i32::from(available && state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab))));
+                append(&row,&button);
+                self.reveal_buttons.borrow_mut().insert(id,(button,complete,available));
+            }
+            for (label,op) in [("일시 정지",Operation::Pause),("계속",Operation::Resume),("취소",Operation::Cancel)]{
+                if entry.supports(op){super::append_button(state,&row,label,Action::Download(id,op));}
+            }
+            list.add_child_view_at(Some(&mut View::from(&row)),index);
+            self.download_row_views.borrow_mut().insert(id,row);
+            index+=1;
+            changed=true;
+        }
+        if changed{list.layout();if let Some(root)=self.root.borrow().as_ref(){root.layout();}}
     }
 
     pub(super) fn disable_reveal(&self,id:u32) {
@@ -301,7 +331,11 @@ impl NativePanel {
         }
     }
 
-    pub(super) fn refresh_downloads(&self, state: &State) {
+    pub(super) fn refresh_downloads(&self, state: &Rc<State>) {
+        if self.section.get()==Some(Section::Downloads) && state.chrome.borrow().is_none()
+            && state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab)) {
+            self.sync_download_rows(state);
+        }
         let records = state.downloads.borrow();
         if let Some(button) = self.download_button.borrow().as_ref() {
             let active = records.entries.values().filter(|item| item.active).count();
@@ -347,6 +381,9 @@ impl NativePanel {
     }
 
     pub(super) fn clear(&self) {
+        self.download_rows.borrow_mut().take();
+        self.download_row_views.borrow_mut().clear();
+        self.download_empty.borrow_mut().take();
         self.download_labels.borrow_mut().clear();
         self.reveal_buttons.borrow_mut().clear();
         self.download_button.borrow_mut().take();
