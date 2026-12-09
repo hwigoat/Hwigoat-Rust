@@ -121,6 +121,7 @@ struct State {
     update_timer: Cell<bool>,
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
+    native_tabs: RefCell<BTreeMap<TabId,(LabelButton,LabelButton)>>,
     address: RefCell<Option<Textfield>>,
     fullscreen_chrome: RefCell<Vec<Panel>>,
     fullscreen_notice: RefCell<Option<Panel>>,
@@ -1088,23 +1089,46 @@ impl State {
                 })
                 .collect()
         };
-        strip.remove_all_child_views();
-        for (id, label, title) in buttons {
-            let mut delegate = ToolbarButton::new(self.clone(), Action::Select(id));
-            if let Some(button) =
-                label_button_create(Some(&mut delegate), Some(&CefString::from(label.as_str())))
-            {
-                button.set_tooltip_text(Some(&CefString::from(title.as_str())));
-                button.set_maximum_size(Some(&Size {
-                    width: 112,
-                    height: 36,
-                }));
-                strip.add_child_view(Some(&mut View::from(&button)));
-                if self.fixture_origin.is_none() {
-                    append_button(self,&strip,"×",Action::CloseTab(id));
-                }
+        let stale:Vec<_>=self.native_tabs.borrow().keys().copied().filter(|id|!buttons.iter().any(|(key,_,_)|key==id)).collect();
+        for id in stale {
+            if let Some((button,close))=self.native_tabs.borrow_mut().remove(&id){
+                strip.remove_child_view(Some(&mut View::from(&button)));
+                strip.remove_child_view(Some(&mut View::from(&close)));
             }
         }
+        for (id,label,title) in buttons {
+            if !self.native_tabs.borrow().contains_key(&id) {
+                let mut delegate=ToolbarButton::new(self.clone(),Action::Select(id));
+                let mut closer=ToolbarButton::new(self.clone(),Action::CloseTab(id));
+                let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from(label.as_str()))) else{continue;};
+                let Some(close)=label_button_create(Some(&mut closer),Some(&CefString::from("×"))) else{continue;};
+                button.set_maximum_size(Some(&Size{width:112,height:36}));
+                strip.add_child_view(Some(&mut View::from(&button)));
+                if self.fixture_origin.is_none(){strip.add_child_view(Some(&mut View::from(&close)));}
+                self.native_tabs.borrow_mut().insert(id,(button,close));
+            }
+            if let Some((button,close))=self.native_tabs.borrow().get(&id){
+                button.set_text(Some(&CefString::from(label.as_str())));
+                button.set_tooltip_text(Some(&CefString::from(title.as_str())));
+                close.set_accessible_name(Some(&CefString::from(format!("{title} 닫기").as_str())));
+            }
+            self.sync_tab_visual(id);
+        }
+    }
+
+    fn sync_tab_visual(&self,id:TabId){
+        if self.chrome.borrow().is_some(){self.sync_chrome();return;}
+        let Some((button,_))=self.native_tabs.borrow().get(&id).cloned() else{return;};
+        let visuals=self.visuals.borrow();
+        let visual=visuals.get(id);
+        let mut image=visual.and_then(|v|v.native_image.clone());
+        button.set_image(ButtonState::NORMAL,image.as_mut());
+        let status=match visual.map(|v|v.workflow){Some("success")=>(" ✓","GitHub Actions 성공"),Some("failure")=>(" ×","GitHub Actions 실패"),_=>("","")};
+        let label=CefString::from(&button.text()).to_string();
+        let base=label.trim_end_matches(" ✓").trim_end_matches(" ×");
+        button.set_text(Some(&CefString::from(format!("{base}{}",status.0).as_str())));
+        let title=self.captions.borrow().get(&id).cloned().or_else(||self.tabs.borrow().get(id).map(|t|t.url.host_str().unwrap_or("새 탭").to_owned())).unwrap_or_default();
+        button.set_accessible_name(Some(&CefString::from(format!("{title} {base} {}",status.1).as_str())));
     }
 
     fn install_chrome(self:&Shared<Self>,window:&Window){
@@ -1160,6 +1184,7 @@ impl State {
         self.window.borrow_mut().take();
         self.address.borrow_mut().take();
         self.content.borrow_mut().take();
+        self.native_tabs.borrow_mut().clear();
         self.strip.borrow_mut().take();
         self.fullscreen_chrome.borrow_mut().clear();
         self.fullscreen_notice.borrow_mut().take();
@@ -1516,7 +1541,7 @@ wrap_load_handler! {
         fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_transition:TransitionType){
             if let Some(state)=self.state.upgrade()&&frame.is_some_and(|f|f.is_main()!=0){
                 state.visuals.borrow_mut().navigate(self.id);
-                state.sync_chrome();
+                state.sync_tab_visual(self.id);
             }
         }
         fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_error_code:Errorcode,_error_text:Option<&CefString>,_failed_url:Option<&CefString>){
@@ -1562,7 +1587,7 @@ wrap_display_handler! {
             let blank=url.as_str()==BLANK_TAB;
             self.state.tabs.borrow_mut().update_url(self.id, url);
             if let Some(c)=self.state.chrome.borrow().as_ref(){c.committed(self.id,blank);}
-            self.state.sync_chrome();
+            self.state.sync_tab_visual(self.id);
             if changed {tab_visual::check_workflow(&self.state,self.id);}
             if changed && let Ok(sessions) = self.state.pip_controllers.try_borrow()
                 && let Some(controller) = sessions.get(&self.id)
@@ -2103,6 +2128,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         update_timer: Cell::new(false),
         content: RefCell::default(),
         strip: RefCell::default(),
+        native_tabs: RefCell::default(),
         address: RefCell::default(),
         fullscreen_chrome: RefCell::default(),
         fullscreen_notice: RefCell::default(),
