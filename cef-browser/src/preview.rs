@@ -100,6 +100,9 @@ const MAIN_WINDOW: WindowId = 1;
 struct WindowRoute {
     tabs: Vec<TabId>,
     strip: Panel,
+    close_notice: Panel,
+    close_notice_text: LabelButton,
+    close_notice_target: Option<TabId>,
     active: TabId,
     body: Panel,
     address: Textfield,
@@ -1016,6 +1019,7 @@ impl State {
         let Some(window)=self.detached.borrow().get(&id).cloned()else{return;};
         // No pending close state or CEF close request until cancellation is observable.
         if self.views.borrow().contains_key(&id) || self.tabs.borrow().get(id).is_none_or(|t|t.resident){
+            self.show_secondary_close_notice(wid,id);
             window.set_title(Some(&CefString::from("Hwigoat Rust | 라이브 탭 닫기 보호 중")));
             return;
         }
@@ -1043,6 +1047,39 @@ impl State {
         self.persist_session();
         self.sync_chrome();
         window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
+    }
+
+    fn show_secondary_close_notice(&self,wid:WindowId,id:TabId){
+        let controls={
+            let mut routes=self.window_routes.borrow_mut();
+            let Some(r)=routes.get_mut(&wid)else{return;};
+            if !r.tabs.contains(&id){return;}
+            r.close_notice_target=Some(id);
+            (r.close_notice.clone(),r.close_notice_text.clone())
+        };
+        let title=self.captions.borrow().get(&id).map(|s|s.chars().take(24).collect::<String>()).unwrap_or_else(||"탭".into());
+        controls.1.set_text(Some(&CefString::from(format!("‘{title}’ 닫기 보호: 페이지를 유지합니다.").as_str())));
+        controls.0.set_visible(1);
+        if let Some(window)=self.detached.borrow().get(&id).cloned(){window.layout();}
+    }
+
+    fn dismiss_secondary_close_notice(&self,wid:WindowId){
+        let panel={
+            let mut routes=self.window_routes.borrow_mut();
+            let Some(r)=routes.get_mut(&wid)else{return;};
+            r.close_notice_target=None;
+            r.close_notice.clone()
+        };
+        panel.set_visible(0);
+    }
+
+    fn return_notice_tab(self:&Shared<Self>,wid:WindowId){
+        let target=self.window_routes.borrow().get(&wid).and_then(|r|r.close_notice_target);
+        let Some(id)=target else{return;};
+        // Never silently return a different tab after a selection change.
+        if !self.select_window_tab(wid,id){return;}
+        self.request_return(wid);
+        if !self.detached.borrow().contains_key(&id){self.dismiss_secondary_close_notice(wid);}
     }
 
     fn redraw_window_tabs(self:&Shared<Self>,wid:WindowId){
@@ -1203,6 +1240,7 @@ impl State {
     }
 
     fn remove_window_member(&self,wid:WindowId,id:TabId){
+        if self.window_routes.borrow().get(&wid).is_some_and(|r|r.close_notice_target==Some(id)){self.dismiss_secondary_close_notice(wid);}
         if let Some(r)=self.window_routes.borrow_mut().get_mut(&wid){
             r.tabs.retain(|&member|member!=id);
             if let Some(&next)=r.tabs.first(){r.active=next;}
@@ -2018,6 +2056,16 @@ wrap_client! {
 }
 
 wrap_button_delegate! {
+    struct SecondaryCloseNoticeButton { state: Shared<State>, wid: WindowId, return_tab: bool }
+    impl ViewDelegate {}
+    impl ButtonDelegate {
+        fn on_button_pressed(&self,_button:Option<&mut Button>){
+            if self.return_tab{self.state.return_notice_tab(self.wid);}
+            else{self.state.dismiss_secondary_close_notice(self.wid);}
+        }
+    }
+}
+wrap_button_delegate! {
     struct WindowCommand { state: Shared<State>, wid: WindowId, action: Action }
     impl ViewDelegate {}
     impl ButtonDelegate {
@@ -2086,11 +2134,23 @@ wrap_window_delegate! {
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&return_button)));
+                let Some(close_notice)=panel_create(None)else{return;};
+                close_notice.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,between_child_spacing:8,..Default::default()}));
+                let Some(close_notice_text)=label_button_create(None,Some(&CefString::from("라이브 탭 닫기 보호")))else{return;};
+                close_notice_text.set_focusable(0);
+                close_notice.add_child_view(Some(&mut View::from(&close_notice_text)));
+                for (label,return_tab) in [("이 탭을 원래 창으로 반환",true),("안내 닫기",false)]{
+                    let mut d=SecondaryCloseNoticeButton::new(self.state.clone(),self.wid,return_tab);
+                    let Some(button)=label_button_create(Some(&mut d),Some(&CefString::from(label)))else{return;};
+                    close_notice.add_child_view(Some(&mut View::from(&button)));
+                }
+                close_notice.set_visible(0);
                 window.add_child_view(Some(&mut View::from(&strip)));
                 window.add_child_view(Some(&mut View::from(&bar)));
+                window.add_child_view(Some(&mut View::from(&close_notice)));
                 let mut bv=View::from(&body);
                 window.add_child_view(Some(&mut bv));layout.set_flex_for_view(Some(&mut bv),1);
-                self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{tabs:vec![self.id],strip,active:self.id,body,address});
+                self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{tabs:vec![self.id],strip,close_notice,close_notice_text,close_notice_target:None,active:self.id,body,address});
                 self.state.live_windows.borrow_mut().insert(self.wid);
                 window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
             }
