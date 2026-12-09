@@ -1757,7 +1757,7 @@ wrap_window_delegate! {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         // Normal browser: one integrated tab/title bar. Isolated fixtures
         // keep their existing native frame and benchmark controls.
-        fn is_frameless(&self,_window:Option<&mut Window>)->i32{i32::from(self.state.fixture_origin.is_none())}
+        fn is_frameless(&self,_window:Option<&mut Window>)->i32{i32::from(self.state.fixture_origin.is_none() && !std::env::var_os("HWIGOAT_DEV_NATIVE_CHROME").is_some_and(|v| v == "1"))}
         fn can_resize(&self,_window:Option<&mut Window>)->i32{1}
         fn can_maximize(&self,_window:Option<&mut Window>)->i32{1}
         fn can_minimize(&self,_window:Option<&mut Window>)->i32{1}
@@ -1784,7 +1784,16 @@ wrap_window_delegate! {
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
             self.state.live_windows.borrow_mut().insert(MAIN_WINDOW);
-            if self.state.fixture_origin.is_none(){self.state.install_chrome(window);return;}
+            // Developer-only, process-local comparison path. Default HTML chrome
+            // and its isolated context remain unchanged. Never enable for fixtures.
+            let native_chrome = self.state.fixture_origin.is_none()
+                && std::env::var_os("HWIGOAT_DEV_NATIVE_CHROME").is_some_and(|v| v == "1");
+            if self.state.fixture_origin.is_none() && !native_chrome {
+                self.state.install_chrome(window);return;
+            }
+            if native_chrome {
+                chrome_bridge::trace("dev native chrome: skipping dedicated chrome BrowserView/context");
+            }
             let (Some(strip),Some(toolbar),Some(content),Some(management)) = (panel_create(None),panel_create(None),panel_create(None),panel_create(None)) else { return };
             let Some(layout) = window.set_to_box_layout(Some(&BoxLayoutSettings { cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default() })) else { return };
             let row = BoxLayoutSettings { horizontal: 1, between_child_spacing: 4, inside_border_horizontal_spacing: 8, inside_border_vertical_spacing: 4, ..Default::default() };
