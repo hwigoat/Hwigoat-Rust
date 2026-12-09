@@ -76,6 +76,7 @@ pub(super) struct Profile {
     pub(super) root: PathBuf,
     pub(super) saved: Saved,
     kind: ProfileKind,
+    work_path: Option<PathBuf>,
     tx: Option<mpsc::Sender<Saved>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -249,6 +250,7 @@ impl Profile {
             root,
             saved,
             kind,
+            work_path: None,
             tx: Some(tx),
             worker: Some(worker),
         })
@@ -345,6 +347,37 @@ impl Profile {
         self.saved.bookmarks.retain(|entry| entry.url != url);
         self.save();
     }
+    // A new execution never replaces another execution's recovery file.
+    pub(super) fn checkpoint_work(&mut self, windows:Vec<WindowSession>)->Result<(),Box<dyn std::error::Error>>{
+        if !self.restore_enabled() || windows.is_empty(){return Ok(());}
+        if windows.iter().map(|w|w.tabs.len()).sum::<usize>()>MAX_TABS ||
+            windows.iter().any(|w|w.tabs.is_empty()||w.active>=w.tabs.len()||w.tabs.iter().any(|e|!durable_site(&e.url))){return Err("Invalid work checkpoint".into());}
+        safe_directory(&self.root)?;
+        let dir=self.root.join("session-work");
+        safe_directory(&dir)?;
+        let path=if let Some(path)=self.work_path.clone(){path}else{
+            // Bound retained executions; never evict an older recovery file silently.
+            if fs::read_dir(&dir)?.take(32).count()>=32{return Err("Work checkpoint limit reached".into());}
+            let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            dir.join(format!("work-{}-{stamp}.json",std::process::id()))
+        };
+        if let Ok(meta)=fs::symlink_metadata(&path){if is_link(&meta)||!meta.is_file()||self.work_path.is_none(){return Err("Invalid work checkpoint path".into());}}
+        let mut snapshot=Saved::default();
+        snapshot.windows=windows;
+        snapshot.extras.insert("cef_restore_tabs".into(),true.into());
+        // Use the same bounded atomic session writer as the primary profile.
+        write_session(&path,&snapshot)?;
+        self.work_path=Some(path);
+        Ok(())
+    }
+
+    pub(super) fn work_checkpoint_count(&self)->usize{
+        let dir=self.root.join("session-work");
+        if fs::symlink_metadata(&dir).ok().is_none_or(|m|is_link(&m)||!m.is_dir()){return 0;}
+        fs::read_dir(dir).ok().into_iter().flatten().filter_map(Result::ok)
+            .filter(|e|e.file_name().to_string_lossy().starts_with("work-")&&e.path().extension().is_some_and(|x|x=="json")&&e.file_type().is_ok_and(|t|t.is_file())).count()
+    }
+
     pub(super) fn restore_windows(&self)->Vec<WindowSession>{
         if self.restore_enabled(){self.saved.windows.clone()}else{vec![]}
     }
