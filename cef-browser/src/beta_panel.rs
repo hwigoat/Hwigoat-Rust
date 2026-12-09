@@ -370,7 +370,13 @@ impl NativePanel {
     pub(super) fn refresh_update(&self, state: &State) {
         let update = state.update.borrow();
         if let Some(label) = self.update_label.borrow().as_ref() {
-            label.set_text(Some(&CefString::from(update.snapshot().status.as_str())));
+            let snapshot = update.snapshot();
+            let status = if state.profile.borrow().as_ref().is_some_and(super::beta_profile::Profile::is_preview) {
+                snapshot.status.as_str()
+            } else {
+                "이 프로필에서는 개발판 업데이트를 사용할 수 없습니다."
+            };
+            label.set_text(Some(&CefString::from(format!("자동 패치 상태 · {status}").as_str())));
         }
         if let Some(button) = self.restart_button.borrow().as_ref() {
             button.set_enabled(i32::from(update.snapshot().can_restart()));
