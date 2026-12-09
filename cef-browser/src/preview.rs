@@ -528,7 +528,8 @@ impl State {
         let restored=self.profile.borrow().as_ref().map(Profile::restore_windows).unwrap_or_default();
         if !restored.is_empty(){
             self.session_restore_guard.set(true);
-            let supported=self.home==BLANK_TAB && restored.iter().map(|w|w.tabs.len()).sum::<usize>()<=MAX_TABS
+            let total_tabs=restored.iter().map(|w|w.tabs.len()).sum::<usize>();
+            let supported=self.home==BLANK_TAB && total_tabs<=MAX_TABS
                 && !restored[0].tabs.is_empty()
                 && restored.iter().all(|w|w.active<w.tabs.len() && w.tabs.iter().all(|e|beta_profile::durable_site(&e.url)&&web_address(&e.url).is_some()));
             if supported {
@@ -571,6 +572,9 @@ impl State {
                 }
             }
             self.report_session_preserved();
+            if total_tabs>MAX_TABS {
+                self.work_notice.replace(format!("세션 자동 복원 보류 - 전체 {total_tabs}탭, 상한 {MAX_TABS}탭 초과 · 원본 보존"));
+            }
         }
         self.add();
         self.work_ready.set(true);
