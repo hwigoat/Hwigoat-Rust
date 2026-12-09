@@ -1915,8 +1915,10 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_load_start(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_transition:TransitionType){
             if let Some(state)=self.state.upgrade()&&frame.is_some_and(|f|f.is_main()!=0){
-                state.visuals.borrow_mut().navigate(self.id);
-                state.sync_tab_visual(self.id);
+                if state.tabs.borrow().get(self.id).is_some(){
+                    state.visuals.borrow_mut().navigate(self.id);
+                    state.sync_tab_visual(self.id);
+                }
             }
         }
         fn on_load_error(&self,_browser:Option<&mut Browser>,frame:Option<&mut Frame>,_error_code:Errorcode,_error_text:Option<&CefString>,_failed_url:Option<&CefString>){
@@ -1978,7 +1980,8 @@ wrap_display_handler! {
             if let Some(title) = title {
                 let text: String = title.to_string().chars().filter(|c| !c.is_control())
                     .take(160).collect();
-                if !text.is_empty() && self.state.fixture_origin.is_none() {
+                if !text.is_empty() && self.state.fixture_origin.is_none()
+                    && self.state.tabs.borrow().get(self.id).is_some() {
                     self.state.captions.borrow_mut().insert(self.id, text);
                     self.state.redraw_strip();
                 }
