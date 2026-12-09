@@ -273,7 +273,7 @@ impl State {
         };
         let mut sessions = self.pip_controllers.borrow_mut();
         if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(id) {
-            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host) else {
+            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, MAIN_WINDOW, &host) else {
                 self.pip_status(id, "Video PIP unavailable", None);
                 return;
             };
