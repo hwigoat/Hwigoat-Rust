@@ -88,10 +88,8 @@ impl NativePanel {
         Some((Some(point.x),point.y+8))
     }
 
-    pub(super) fn paint(&self, state: &Rc<State>, section: Section) {
-        let Some(root) = self.root.borrow().clone() else {
-            return;
-        };
+    pub(super) fn release_details(&self) {
+        let root=self.root.borrow().clone();
         self.download_rows.borrow_mut().take();
         self.download_row_views.borrow_mut().clear();
         self.download_empty.borrow_mut().take();
@@ -100,7 +98,14 @@ impl NativePanel {
         self.update_label.borrow_mut().take();
         self.restart_button.borrow_mut().take();
         self.visible_links.borrow_mut().clear();
-        root.remove_all_child_views();
+        if let Some(root)=root { root.remove_all_child_views(); }
+    }
+
+    pub(super) fn paint(&self, state: &Rc<State>, section: Section) {
+        let Some(root) = self.root.borrow().clone() else {
+            return;
+        };
+        self.release_details();
 
         let Some(scroll) = scroll_view_create(None) else {
             return;
