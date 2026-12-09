@@ -83,6 +83,7 @@ pub(super) struct State {
     chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
     tabs: RefCell<Tabs>,
     views: RefCell<BTreeMap<TabId, BrowserView>>,
+    detached: RefCell<BTreeMap<TabId, Window>>,
     captions: RefCell<BTreeMap<TabId, String>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
@@ -615,6 +616,7 @@ impl State {
     }
 
     fn select(self: &Shared<Self>, id: TabId) {
+        if self.detached.borrow().contains_key(&id) { return; }
         if self.panel.section.get().is_some() {
             self.page_panel(None);
         }
@@ -688,6 +690,7 @@ impl State {
         // Hide the outgoing pane first; switching never creates a new window
         // and does not unload or reload an already resident CEF view.
         for (key, view) in &views {
+            if self.detached.borrow().contains_key(key) { continue; }
             if !hwigoat_browser_core::tabs::display_content(*key == id, false)
                 && view.is_visible() != 0
             {
@@ -722,18 +725,76 @@ impl State {
         tab_visual::check_workflow(self,id);
     }
 
+    // Keep the original client, tab ID and request context. The secondary
+    // window borrows the live view; closing it returns the tab to the strip.
+    fn detach_tab(self: &Shared<Self>, id: TabId) -> bool {
+        if self.fixture_origin.is_some() || self.policy_private(id)
+            || self.page_fullscreen.get().is_some() || self.manual_fullscreen.get()
+            || self.detached.borrow().contains_key(&id) { return false; }
+        let Some(view) = self.views.borrow().get(&id).cloned() else { return false; };
+        if view.browser().is_none() { return false; }
+        let Some(next) = self.tabs.borrow().iter().map(|(key,_)|key)
+            .find(|key|*key!=id && !self.detached.borrow().contains_key(key)) else { return false; };
+        let mut delegate = DetachedWindow::new(self.clone(), id);
+        let Some(window) = window_create_top_level(Some(&mut delegate)) else { return false; };
+        let Some(source) = self.content.borrow().clone() else { window.close(); return false; };
+        let mut child = View::from(&view);
+        let mut source_view = View::from(&source);
+        if view.parent_view().is_none_or(|p|p.is_same(Some(&mut source_view))==0) {
+            window.close(); return false;
+        }
+        self.detached.borrow_mut().insert(id,window.clone());
+        source.remove_child_view(Some(&mut child));
+        window.add_child_view(Some(&mut child));
+        let mut target = View::from(&window);
+        if view.parent_view().is_none_or(|p|p.is_same(Some(&mut target))==0) {
+            window.close(); return false;
+        }
+        if self.active_tab()==Some(id) { self.select(next); } else { self.sync_chrome(); }
+        view.set_visible(1);
+        window.show();
+        window.layout();
+        view.request_focus();
+        true
+    }
+
+    fn return_detached(self: &Shared<Self>, id: TabId, window: &Window) -> bool {
+        if !self.detached.borrow().contains_key(&id) { return true; }
+        let Some(source)=self.content.borrow().clone() else { return false; };
+        let Some(view)=self.views.borrow().get(&id).cloned() else { return false; };
+        let mut child=View::from(&view);
+        let mut target=View::from(window);
+        if view.parent_view().is_some_and(|p|p.is_same(Some(&mut target))!=0) {
+            window.remove_child_view(Some(&mut child));
+        }
+        let mut parent=View::from(&source);
+        if view.parent_view().is_none() { source.add_child_view(Some(&mut child)); }
+        if view.parent_view().is_none_or(|p|p.is_same(Some(&mut parent))==0) {
+            if view.parent_view().is_none() { window.add_child_view(Some(&mut child)); }
+            return false;
+        }
+        if let Some(layout)=source.get_layout().and_then(|l|l.as_box_layout()) {
+            layout.set_flex_for_view(Some(&mut child),1);
+        }
+        view.set_visible(0);
+        self.detached.borrow_mut().remove(&id);
+        self.select(id);
+        true
+    }
+
     fn close_active(self: &Shared<Self>) {
         if let Some(id)=self.active_tab(){self.close_tab(id);}
     }
     fn close_tab(self: &Shared<Self>, id: TabId) {
+        if self.detached.borrow().contains_key(&id) { return; }
         let active = self.active_tab();
         let next = if active == Some(id) {
-            self.tabs.borrow().adjacent_to(id)
+            self.tabs.borrow().iter().map(|(key,_)|key).find(|key|*key!=id && !self.detached.borrow().contains_key(key))
         } else {
             active
         };
         let window = self.window.borrow().clone();
-        if self.downloads.borrow().active_for(id)
+        if (next.is_none() && !self.detached.borrow().is_empty()) || self.downloads.borrow().active_for(id)
             || (next.is_none() && self.has_active_downloads())
         {
             return;
@@ -1093,7 +1154,7 @@ impl State {
                 }
             }
             Action::NextTab => {
-                let next = {let tabs=self.tabs.borrow();let ids:Vec<_>=tabs.iter().map(|(id,_)|id).collect();
+                let next = {let tabs=self.tabs.borrow();let ids:Vec<_>=tabs.iter().map(|(id,_)|id).filter(|id|!self.detached.borrow().contains_key(id)).collect();
                     tabs.active().and_then(|id|ids.iter().position(|&i|i==id)).and_then(|i|ids.get((i+1)%ids.len()).copied())
                 };
                 if let Some(id) = next {
@@ -1431,6 +1492,26 @@ wrap_client! {
     }
 }
 
+wrap_window_delegate! {
+    struct DetachedWindow { state: Shared<State>, id: TabId }
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: 1000, height: 700 } }
+    }
+    impl PanelDelegate {}
+    impl WindowDelegate {
+        fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
+        fn on_window_created(&self, window: Option<&mut Window>) {
+            if let Some(window)=window {
+                window.set_to_fill_layout();
+                window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
+            }
+        }
+        fn can_close(&self, window: Option<&mut Window>) -> i32 {
+            i32::from(window.is_some_and(|w|self.state.return_detached(self.id,w)))
+        }
+    }
+}
+
 wrap_task! {
     struct ChromeWindowSync { state:std::rc::Weak<State> }
     impl Task {
@@ -1572,7 +1653,7 @@ wrap_window_delegate! {
             1
         }
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
-            if self.state.has_active_downloads(){return 0;}
+            if !self.state.detached.borrow().is_empty() || self.state.has_active_downloads(){return 0;}
             if !self.state.last_tab_committed.get()
                 && !self.state.commit_before_close(self.state.session_snapshot())
             {
@@ -1737,6 +1818,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         chrome: RefCell::default(),
         tabs: RefCell::default(),
         views: RefCell::default(),
+        detached: RefCell::default(),
         captions: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
