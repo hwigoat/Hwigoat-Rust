@@ -57,29 +57,60 @@ pub struct WindowSession {
     pub active: usize,
 }
 
-pub fn durable_entry(e: &Entry) -> Option<Entry> {
+enum EntryPolicy {
+    Keep,
+    Remove,
+    Replace(Entry),
+}
+
+fn entry_policy(e: &Entry) -> EntryPolicy {
     if !allowed(&e.url) {
-        return None;
+        return EntryPolicy::Remove;
     }
     if !sensitive_url(&e.url) {
-        return Some(e.clone());
+        return EntryPolicy::Keep;
     }
-    let mut u = url::Url::parse(&e.url).ok()?;
+    let Ok(mut u) = url::Url::parse(&e.url) else {
+        return EntryPolicy::Remove;
+    };
     u.set_path("/");
     u.set_query(None);
     u.set_fragment(None);
-    Some(Entry {
-        title: u.host_str()?.to_owned(),
+    let Some(host) = u.host_str() else {
+        return EntryPolicy::Remove;
+    };
+    EntryPolicy::Replace(Entry {
+        title: host.to_owned(),
         url: u.to_string(),
     })
 }
+
+pub fn durable_entry(e: &Entry) -> Option<Entry> {
+    match entry_policy(e) {
+        EntryPolicy::Keep => Some(e.clone()),
+        EntryPolicy::Remove => None,
+        EntryPolicy::Replace(entry) => Some(entry),
+    }
+}
+
+fn sanitize_tabs(tabs: &mut Vec<Entry>) {
+    tabs.retain_mut(|entry| match entry_policy(entry) {
+        EntryPolicy::Keep => true,
+        EntryPolicy::Remove => false,
+        EntryPolicy::Replace(clean) => {
+            *entry = clean;
+            true
+        }
+    });
+}
+
 pub fn sanitize_saved(s: &mut Saved) {
     for entries in [&mut s.history, &mut s.bookmarks, &mut s.shortcuts] {
         entries.retain(|e| allowed(&e.url) && !sensitive_url(&e.url));
     }
-    s.tabs = s.tabs.iter().filter_map(durable_entry).collect();
+    sanitize_tabs(&mut s.tabs);
     for w in &mut s.windows {
-        w.tabs = w.tabs.iter().filter_map(durable_entry).collect();
+        sanitize_tabs(&mut w.tabs);
         w.active = w.active.min(w.tabs.len().saturating_sub(1));
     }
     s.active = s.active.min(s.tabs.len().saturating_sub(1));
