@@ -171,7 +171,7 @@ impl Chrome {
         let mut snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":false,"maximized":state.window.borrow().as_ref().is_some_and(|w|w.is_maximized()!=0),"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":state.recent_tab.get().is_some(),"native_download_preview":true,"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
-            "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
+            "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
