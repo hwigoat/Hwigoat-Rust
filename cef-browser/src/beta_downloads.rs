@@ -35,6 +35,9 @@ pub(super) struct Downloads {
 }
 
 impl Download {
+    pub(super) fn revealable(&self) -> bool {
+        self.status == "Complete" && self.completed_path.as_ref().is_some_and(|p| local_drive_path(p) && p.is_file())
+    }
     pub(super) fn supports(&self, op: Operation) -> bool {
         self.callback.is_some() && match op {
             Operation::Pause => self.active && !self.paused,
