@@ -25,7 +25,7 @@ pub(super) struct OmniboxView {
 }
 
 impl OmniboxView {
-    pub(super) fn install(&self, state: &Shared<State>, window: &Window) {
+    fn install(&self, state: &Shared<State>, window: &Window) {
         let Some(panel) = panel_create(None) else {
             return;
         };
@@ -54,6 +54,7 @@ impl OmniboxView {
         if let Some(overlay) =
             window.add_overlay_view(Some(&mut View::from(&panel)), DockingMode::CUSTOM, 0)
         {
+            overlay.set_visible(0);
             self.rows.replace(rows);
             self.overlay.replace(Some(overlay));
         }
@@ -94,10 +95,26 @@ impl OmniboxView {
         true
     }
 
-    pub(super) fn show(&self, tab: TabId, results: Vec<Suggestion>, input: &Textfield) {
+    pub(super) fn show(&self, state: &Shared<State>, tab: TabId, results: Vec<Suggestion>, input: &Textfield) {
         if results.is_empty() {
             self.dismiss();
             return;
+        }
+        // Only the native production address bar owns this overlay.
+        // Do not allocate Views until a nonempty suggestion list is needed.
+        if state.fixture_origin.is_some() || state.chrome.borrow().is_some() {
+            self.dismiss();
+            return;
+        }
+        if self.overlay.borrow().is_none() {
+            let Some(window) = state.window.borrow().clone() else { return; };
+            self.install(state, &window);
+            if self.overlay.borrow().is_none() {
+                self.dismiss();
+                // Permit retry on the next edit, without changing submit gating.
+                self.last_edit.borrow_mut().clear();
+                return;
+            }
         }
         if self.owner.get() != Some(tab) || self.results.borrow().as_slice() != results.as_slice() {
             self.owner.set(Some(tab));
