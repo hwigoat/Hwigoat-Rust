@@ -21,7 +21,7 @@ pub(super) struct NativePanel {
     pub(super) root: RefCell<Option<Panel>>,
     download_button: RefCell<Option<LabelButton>>,
     download_labels: RefCell<BTreeMap<u32, LabelButton>>,
-    reveal_buttons: RefCell<BTreeMap<u32, LabelButton>>,
+    reveal_buttons: RefCell<BTreeMap<u32, (LabelButton, bool, bool)>>,
     update_label: RefCell<Option<LabelButton>>,
     restart_button: RefCell<Option<LabelButton>>,
     clear_armed: Cell<bool>,
@@ -273,9 +273,11 @@ impl NativePanel {
                     let mut delegate=super::ToolbarButton::new(state.clone(),Action::RevealNativeDownload(id));
                     if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from("폴더에서 보기"))) {
                         state.style_native_button(&button,None);
-                        button.set_enabled(i32::from(entry.revealable() && state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab))));
+                        let complete=entry.status=="Complete";
+                        let available=entry.revealable();
+                        button.set_enabled(i32::from(available && state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab))));
                         append(&rows,&button);
-                        self.reveal_buttons.borrow_mut().insert(id,button);
+                        self.reveal_buttons.borrow_mut().insert(id,(button,complete,available));
                     }
                     for (label, op) in [
                         ("일시 정지", Operation::Pause),
@@ -292,6 +294,13 @@ impl NativePanel {
         root.layout();
     }
 
+    pub(super) fn disable_reveal(&self,id:u32) {
+        if let Some((button,_,available))=self.reveal_buttons.borrow_mut().get_mut(&id) {
+            *available=false;
+            button.set_enabled(0);
+        }
+    }
+
     pub(super) fn refresh_downloads(&self, state: &State) {
         let records = state.downloads.borrow();
         if let Some(button) = self.download_button.borrow().as_ref() {
@@ -304,9 +313,13 @@ impl NativePanel {
             button.set_text(Some(&CefString::from(text.as_str())));
         }
         let allowed=state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab));
-        for (id, button) in self.reveal_buttons.borrow().iter() {
-            let enabled=allowed && records.entries.get(id).is_some_and(|d|d.revealable());
-            button.set_enabled(i32::from(enabled));
+        for (id, (button, was_complete, available)) in self.reveal_buttons.borrow_mut().iter_mut() {
+            let entry=records.entries.get(id);
+            let complete=entry.is_some_and(|d|d.status=="Complete");
+            if complete && !*was_complete { *available=entry.is_some_and(|d|d.revealable()); }
+            if !complete { *available=false; }
+            *was_complete=complete;
+            button.set_enabled(i32::from(allowed && *available));
         }
         for (id, label) in self.download_labels.borrow().iter() {
             if let Some(item) = records.entries.get(id) {
