@@ -115,6 +115,10 @@ impl NativePanel {
         match section {
             Section::Settings => {
                 heading(state,&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
+                heading(state,&rows,&state.work_status());
+                let names=state.work_names();
+                state.work_choices.replace(names.clone());
+                for (i,name) in names.iter().enumerate(){super::append_button(state,&rows,&format!("작업본 다시 열기: {name}"),Action::OpenWork(i));}
                 let (light, restore, startup, home) = state.profile.borrow().as_ref().map_or(
                     (true, false, false, String::new()),
                     |p| {
