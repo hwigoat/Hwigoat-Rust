@@ -1,0 +1,52 @@
+name: Windows manual download resume (verification only)
+on:
+  push:
+    branches: [verify/v1.3.0-download-manual-resume]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  manual-resume:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop test dependencies
+        run: python -m pip install pillow pywinauto
+      - name: Verify and extract the exact existing CEF artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/48068085972" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $version.head_sha -cne '969668568208894ca4605293f982a2eed060c4a0') { throw 'Unexpected CEF revision' }
+          $zip = Join-Path $env:RUNNER_TEMP 'pinned-cef-candidate.zip'
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16171314954/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"} -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ine '72d734221275c61a0f787f46676ac02098234b0f5a9e8d0cfa3949a88932598c') { throw 'CEF artifact archive checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath bench-cef
+      - name: Verify pinned CEF package and run physical download acceptance
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cef = (Resolve-Path 'bench-cef').Path
+          foreach ($line in Get-Content (Join-Path $cef 'SHA256SUMS.txt')) {
+            if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid packaged hash line' }
+            $hash = $matches[1]
+            $rel = $matches[2]
+            $file = [IO.Path]::GetFullPath((Join-Path $cef $rel))
+            if (!$file.StartsWith(($cef + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $hash) { throw "Beta 3 artifact file hash failed: $rel" }
+          }
+          python cef-browser/tools/smoke-download-manual-resume.py (Join-Path $cef 'HwigoatRustCef.exe') download-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'Manual download acceptance failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-manual-download-evidence
+          path: download-evidence/
+          if-no-files-found: warn
