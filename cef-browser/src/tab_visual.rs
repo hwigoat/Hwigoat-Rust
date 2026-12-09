@@ -113,13 +113,22 @@ wrap_download_image_callback! {
             if w<1||h<1||w>EDGE as i32||h>EDGE as i32||!(33..=MAX_BYTES).contains(&bin.size()){return;}
             let mut data=vec![0;bin.size()];
             if bin.data(Some(&mut data),0)!=data.len()||!data.starts_with(b"\x89PNG\r\n\x1a\n"){return;}
-            let icon=encoded(&data);
+            // The UI mode is fixed for this execution. Native Views consume
+            // the CEF Image directly; only HTML chrome needs base64 PNG.
+            // Keep the same size, signature, document and epoch validation.
+            let native=state.chrome.borrow().is_none();
             {
                 let mut visuals=state.visuals.borrow_mut();
                 let Some(v)=visuals.0.get_mut(&self.tab).filter(|v|v.epoch==self.epoch&&v.requested.as_deref()==Some(&self.icon)) else{return;};
-                if icon==v.favicon{return;}
-                v.favicon=icon;
-                if state.chrome.borrow().is_none(){v.native_image=Some(image.clone());}
+                if native {
+                    v.favicon=String::new();
+                    v.native_image=Some(image.clone());
+                } else {
+                    let icon=encoded(&data);
+                    if icon==v.favicon{return;}
+                    v.favicon=icon;
+                    v.native_image=None;
+                }
             }
             chrome_bridge::trace("tab-visual: decoded favicon available");
             state.sync_tab_visual(self.tab);
