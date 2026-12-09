@@ -25,10 +25,7 @@ wrap_task! {
     impl Task {
         fn execute(&self) {
             if let Some(state) = self.state.upgrade() {
-                let chrome = state.chrome.borrow().clone();
-                if let Some(chrome) = chrome {
-                    chrome.recent_action(&state,self.tab,self.id,self.command.name());
-                }
+                state.recent_action(self.tab,self.id,self.command.name());
             }
         }
     }
@@ -155,11 +152,11 @@ impl RecentDownloads {
         }
     }
 
-    pub(super) fn show(&self,state:&State,window:&Window,tab:TabId,light:bool,anchor_y:i32)->bool {
+    pub(super) fn show(&self,state:&State,window:&Window,tab:TabId,light:bool,anchor_y:i32,anchor_x:Option<i32>)->bool {
         if self.overlay.is_valid()==0 || window.is_minimized()!=0 { return false; }
         let size=window.size();
         let Some(mut r)=bounds(size.width,size.height,anchor_y) else { return false; };
-        r.x=size.width-r.width-MARGIN;
+        r.x=anchor_x.map(|x|(x-r.width).clamp(MARGIN,(size.width-r.width-MARGIN).max(MARGIN))).unwrap_or(size.width-r.width-MARGIN);
         self.target.set((tab,0));
         if self.light.replace(Some(light))!=Some(light) {
             self.panel.set_background_color(if light{0xfff4f5f7}else{0xff151515});
