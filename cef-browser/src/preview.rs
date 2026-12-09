@@ -41,18 +41,43 @@ use std::{
 // Match the 1.2.4 logical capacity. Restored tabs acquire a CEF view
 // only when selected, independently of this metadata limit.
 const MAX_TABS: usize = 80;
-// Match create_tab's admission limit before touching the recovery stack.
-fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Url> {
-    if open_count >= MAX_TABS {
-        return None;
-    }
-    let entry = closed.last()?;
-    if !beta_profile::durable_site(&entry.url) { return None; }
-    let url = web_address(&entry.url)?;
-    closed.pop();
-    Some(url)
+// Runtime-only identities; never serialize these into the shared profile Entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClosedTabId(u64);
+
+#[derive(Default)]
+struct ClosedTabs {
+    next_id: u64,
+    entries: Vec<(ClosedTabId, Entry)>,
 }
 
+impl ClosedTabs {
+    fn push(&mut self, entry: Entry) {
+        let Some(next) = self.next_id.checked_add(1) else { return; };
+        self.next_id = next;
+        if self.entries.len() == 32 { self.entries.remove(0); }
+        self.entries.push((ClosedTabId(next), entry));
+    }
+
+    fn peek_latest(&self, open_count: usize) -> Option<(ClosedTabId, url::Url)> {
+        if open_count >= MAX_TABS { return None; }
+        let (id, entry) = self.entries.last()?;
+        if !beta_profile::durable_site(&entry.url) { return None; }
+        Some((*id, web_address(&entry.url)?))
+    }
+
+    fn consume(&mut self, id: ClosedTabId) -> Option<Entry> {
+        let index = self.entries.iter().position(|(key, _)| *key == id)?;
+        Some(self.entries.remove(index).1)
+    }
+}
+
+// Preserve the existing immediate-consumption behavior until restore is transactional.
+fn take_closed_url(closed: &mut ClosedTabs, open_count: usize) -> Option<url::Url> {
+    let (id, url) = closed.peek_latest(open_count)?;
+    closed.consume(id)?;
+    Some(url)
+}
 
 const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 
@@ -121,7 +146,7 @@ struct State {
     next_window_id: Cell<WindowId>,
     live_windows: RefCell<std::collections::BTreeSet<WindowId>>,
     captions: RefCell<BTreeMap<TabId, String>>,
-    closed_tabs: RefCell<Vec<Entry>>,
+    closed_tabs: RefCell<ClosedTabs>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
     session_restore_guard: Cell<bool>,
@@ -1386,7 +1411,6 @@ impl State {
         self.downloads.borrow_mut().close_owner(id);
         if !self.policy_private(id) && beta_profile::durable_site(&entry.url) {
             let mut closed=self.closed_tabs.borrow_mut();
-            if closed.len()==32 {closed.remove(0);}
             closed.push(entry);
         }
         if active == Some(id) {
