@@ -1,5 +1,5 @@
 //! Trusted, embedded chrome. The ordinary LabClient never handles these messages.
-use super::{Action, ContentDelegate, DownloadOperation, Entry, Section, Shared, State, TabId, chrome_bridge, native_caption::NativeCaption, recent_downloads::RecentDownloads};
+use super::{Action, ContentDelegate, DownloadOperation, Entry, Section, Shared, State, TabId, chrome_bridge, native_caption::NativeCaption};
 use cef::*;
 use serde_json::{Value,json};
 use std::{cell::{Cell,RefCell},rc::Weak};
@@ -12,9 +12,6 @@ pub(super) struct Chrome {
     height: Shared<Cell<i32>>,
     section: Cell<&'static str>,
     drawer: Cell<i32>,
-    recent: Cell<bool>,
-    recent_tab: Cell<TabId>,
-    recent_panel: RefCell<Option<RecentDownloads>>,
     ready: Cell<bool>,
     rendered: Cell<bool>,
     focus_pending: Cell<bool>,
@@ -46,7 +43,7 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),recent_tab:Cell::new(0),recent_panel:RefCell::new(None),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
     }
     pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
         let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
@@ -65,7 +62,7 @@ impl Chrome {
         if let Some(f)=self.frame(){f.execute_java_script(Some(&CefString::from(source)),None,0);}
     }
     pub(super) fn focus(&self){
-        if self.recent.replace(false) && let Some(p)=self.recent_panel.borrow().as_ref(){p.hide();}
+        ACTIVE_SHELL.with(|slot|{if let Some(state)=slot.borrow().upgrade(){state.hide_recent();}});
         if !self.rendered.get(){self.focus_pending.set(true);return;}
         self.focus_pending.set(false);
         self.view.request_focus();
@@ -78,7 +75,7 @@ impl Chrome {
         self.nav_epoch.set(epoch);
         self.loading_tab.set(Some(id));
         self.focus_pending.set(false);
-        self.drawer.set(0);self.recent.set(false);
+        self.drawer.set(0);state.hide_recent();
         state.panel.section.set(None);
         if !state.ensure_content_view(id) {
             self.navigation_failed(state,id,epoch);
@@ -128,28 +125,18 @@ impl Chrome {
     }
     pub(super) fn row(&self)->Panel{self.panel.clone()}
     pub(super) fn set_panel(&self,state:&State,section:Option<Section>){
-        self.drawer.set(0);self.recent.set(false);
+        self.drawer.set(0);state.hide_recent();
         self.section.set(match section{Some(Section::Downloads)=>"downloads",Some(Section::History)|Some(Section::Bookmarks)=>"library",_=>"appearance"});
         state.panel.section.set(section);
         self.sync(state);
         if section.is_some(){self.view.request_focus();}
     }
     fn show_page(&self,state:&State,page:&'static str,id:&str){
-        self.drawer.set(0);self.recent.set(false);self.section.set(page);
+        self.drawer.set(0);state.hide_recent();self.section.set(page);
         state.panel.section.set(Some(Section::Settings));
         self.sync(state);
         self.view.request_focus();
         self.js(&format!("window.focusSection?.({})",json!(id)));
-    }
-    pub(super) fn dismiss_recent(&self,state:&State)->bool {
-        if !self.recent.replace(false) {return false;}
-        self.sync(state);
-        true
-    }
-    pub(super) fn recent_action(&self,state:&Shared<State>,tab:TabId,id:u32,action:&str) {
-        if self.recent.get() && self.recent_tab.get()==tab && state.active_tab()==Some(tab) {
-            self.message(state,&json!({"action":action,"id":id}).to_string());
-        }
     }
     pub(super) fn sync(&self,state:&State){
         if self.syncing.replace(true){return;}
@@ -165,7 +152,7 @@ impl Chrome {
         let profile=state.profile.borrow();
         let panel=state.panel.section.get().is_some();
         let full=state.manual_fullscreen.get()||state.page_fullscreen.get().is_some();
-        if panel || full || self.recent_tab.get()!=active { self.recent.set(false); }
+        if panel || full || state.recent_tab.get()!=Some(active) { state.hide_recent(); }
         let visuals=state.visuals.borrow();
         let rows:Vec<Value>=tabs.iter().filter(|(id,_)|!state.detached.borrow().contains_key(id)).map(|(id,t)|{
             let host=views.get(&id).and_then(|v|v.browser()).and_then(|b|b.host());
@@ -183,7 +170,7 @@ impl Chrome {
         let h=88+if shortcuts.is_empty(){0}else{30}+self.drawer.get();
         let mut snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":false,"maximized":state.window.borrow().as_ref().is_some_and(|w|w.is_maximized()!=0),"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
-            "download_preview":self.recent.get(),"native_download_preview":true,"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
+            "download_preview":state.recent_tab.get().is_some(),"native_download_preview":true,"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
@@ -208,13 +195,8 @@ impl Chrome {
                 self.panel.invalidate_layout();window.layout();
             }
             if let Some(caption)=self.caption.borrow().as_ref(){caption.sync(&window,light,full);}
-            if let Some(recent)=self.recent_panel.borrow().as_ref(){
-                if !self.recent.get() || !recent.show(state,&window,active,light,88) {
-                    recent.hide();
-                    self.recent.set(false);
-                    snap["download_preview"]=json!(false);
-                }
-            }
+            state.refresh_recent();
+            snap["download_preview"]=json!(state.recent_tab.get().is_some());
         }
         if self.ready.get(){
             let s=snap.to_string();
@@ -328,20 +310,8 @@ impl Chrome {
                     }
                 }
             },
-            "download_preview"=>{
-                self.drawer.set(0);
-                if !self.recent.replace(false) {
-                    if self.recent_panel.borrow().is_none() {
-                        let window=state.window.borrow().clone();
-                        if let Some(w)=window {
-                            self.recent_panel.replace(RecentDownloads::install(state,&w));
-                        }
-                    }
-                    self.recent_tab.set(active);
-                    self.recent.set(self.recent_panel.borrow().is_some());
-                }
-            },
-            "download_preview_close"=>self.recent.set(false),
+            "download_preview"=>{self.drawer.set(0);state.toggle_recent();},
+            "download_preview_close"=>{state.hide_recent();},
             "mute_tab"=>if let Some(host)=state.views.borrow().get(&target).and_then(|v|v.browser()).and_then(|b|b.host()){host.set_audio_muted(i32::from(host.is_audio_muted()==0));},
             "zoom_in"|"zoom_out"|"zoom_reset"=>if let Some(host)=state.active_browser().and_then(|b|b.host()){let z=host.zoom_level();host.set_zoom_level(match action{"zoom_in"=>(z+0.5).min(5.0),"zoom_out"=>(z-0.5).max(-5.0),_=>0.0});},
             "delete_bookmark"|"delete_history"|"clear_history"|"delete_shortcut" if !state.policy_private(active)=>{
