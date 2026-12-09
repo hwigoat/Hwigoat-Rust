@@ -1009,6 +1009,42 @@ impl State {
         }
     }
 
+    fn close_window_tab(self:&Shared<Self>,wid:WindowId,id:TabId){
+        if wid==MAIN_WINDOW || !self.live_windows.borrow().contains(&wid) || self.policy_private(id){return;}
+        let Some((members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.tabs.clone(),r.active))else{return;};
+        let Some(index)=members.iter().position(|&member|member==id)else{return;};
+        let Some(window)=self.detached.borrow().get(&id).cloned()else{return;};
+        // No pending close state or CEF close request until cancellation is observable.
+        if self.views.borrow().contains_key(&id) || self.tabs.borrow().get(id).is_none_or(|t|t.resident){
+            window.set_title(Some(&CefString::from("Hwigoat Rust | 라이브 탭 닫기 보호 중")));
+            return;
+        }
+        if self.downloads.borrow().active_for(id) || self.pip_controllers.borrow().contains_key(&id){return;}
+        // Keep the existing window-X protection and a valid active owner.
+        if members.len()==1{
+            window.set_title(Some(&CefString::from("Hwigoat Rust | 마지막 탭은 원래 창으로 반환하세요")));
+            return;
+        }
+        if active==id{
+            let next=members.get(index+1).or_else(||index.checked_sub(1).and_then(|i|members.get(i))).copied();
+            let Some(next)=next else{return;};
+            // Select first: if the next view cannot be created, keep the old tab.
+            if !self.select_window_tab(wid,next){return;}
+        }
+        // Logical-only close is synchronous; no browser callback is outstanding.
+        self.detached.borrow_mut().remove(&id);
+        if let Some(route)=self.window_routes.borrow_mut().get_mut(&wid){route.tabs.retain(|&member|member!=id);}
+        self.downloads.borrow_mut().close_owner(id);
+        self.visuals.borrow_mut().remove(id);
+        self.tabs.borrow_mut().close(id);
+        self.captions.borrow_mut().remove(&id);
+        self.work_tabs.borrow_mut().remove(&id);
+        self.redraw_window_tabs(wid);
+        self.persist_session();
+        self.sync_chrome();
+        window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
+    }
+
     fn redraw_window_tabs(self:&Shared<Self>,wid:WindowId){
         let Some((strip,members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.strip.clone(),r.tabs.clone(),r.active))else{return;};
         strip.remove_all_child_views();
@@ -1018,6 +1054,12 @@ impl State {
             let mut d=WindowCommand::new(self.clone(),wid,Action::Select(id));
             if let Some(button)=label_button_create(Some(&mut d),Some(&CefString::from(label.as_str()))){
                 button.set_accessible_name(Some(&CefString::from(label.as_str())));
+                strip.add_child_view(Some(&mut View::from(&button)));
+            }
+            let mut close=WindowCommand::new(self.clone(),wid,Action::CloseTab(id));
+            if let Some(button)=label_button_create(Some(&mut close),Some(&CefString::from("×"))){
+                button.set_accessible_name(Some(&CefString::from(format!("탭 닫기: {label}").as_str())));
+                button.set_tooltip_text(Some(&CefString::from("탭 닫기 (Ctrl+W)")));
                 strip.add_child_view(Some(&mut View::from(&button)));
             }
         }
@@ -1079,6 +1121,8 @@ impl State {
         let Some(id)=self.window_active(window) else{return;};
         if window==MAIN_WINDOW {self.act(action);return;}
         if matches!(action,Action::Add){self.add_window_tab(window);return;}
+        if matches!(action,Action::Close){self.close_window_tab(window,id);return;}
+        if let Action::CloseTab(target)=action{self.close_window_tab(window,target);return;}
         if let Action::Select(id)=action{self.select_window_tab(window,id);return;}
         let Some((body,address))=self.window_routes.borrow().get(&window).map(|r|(r.body.clone(),r.address.clone())) else{return;};
         if matches!(action,Action::Navigate) {
@@ -2038,6 +2082,7 @@ wrap_window_delegate! {
                 plus.set_tooltip_text(Some(&CefString::from("새 탭 (Ctrl+T)")));
                 bar.add_child_view(Some(&mut View::from(&plus)));
                 window.set_accelerator(102,b'T' as i32,0,1,0,1);
+                window.set_accelerator(103,b'W' as i32,0,1,0,1);
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&return_button)));
@@ -2051,8 +2096,8 @@ wrap_window_delegate! {
             }
         }
         fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
-            if command_id!=102{return 0;}
-            self.state.route_window(self.wid,Action::Add);
+            let action=match command_id{102=>Action::Add,103=>Action::Close,_=>return 0};
+            self.state.route_window(self.wid,action);
             1
         }
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
