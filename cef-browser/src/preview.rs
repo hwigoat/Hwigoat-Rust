@@ -60,6 +60,7 @@ const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 enum Action {
     Add,
     RestoreClosed,
+    ToggleRecentDownloads,
     Close,
     Pip,
     TrimFixtures,
@@ -102,6 +103,8 @@ struct WindowRoute {
 }
 struct State {
     chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
+    recent_panel: RefCell<Option<recent_downloads::RecentDownloads>>,
+    recent_tab: Cell<Option<TabId>>,
     tabs: RefCell<Tabs>,
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     detached: RefCell<BTreeMap<TabId, Window>>,
@@ -141,11 +144,54 @@ struct State {
 }
 
 impl State {
-    fn dismiss_recent_downloads(&self)->bool{
-        let chrome=self.chrome.borrow().clone();
-        chrome.is_some_and(|c|c.dismiss_recent(self))
+    fn hide_recent(&self)->bool {
+        let was=self.recent_tab.take().is_some();
+        if let Some(panel)=self.recent_panel.borrow().as_ref(){panel.hide();}
+        was
     }
-    fn sync_chrome(&self){let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}}
+    fn dismiss_recent_downloads(&self)->bool{
+        let was=self.hide_recent();
+        if was {self.sync_chrome();}
+        was
+    }
+    fn toggle_recent(self:&Shared<Self>){
+        if self.hide_recent(){return;}
+        let Some(tab)=self.window_active(MAIN_WINDOW) else{return;};
+        if self.panel.section.get().is_some() || self.manual_fullscreen.get() || self.page_fullscreen.get().is_some(){return;}
+        let Some(window)=self.window.borrow().clone() else{return;};
+        if self.recent_panel.borrow().is_none(){
+            self.recent_panel.replace(recent_downloads::RecentDownloads::install(self,&window));
+        }
+        if self.recent_panel.borrow().is_some(){self.recent_tab.set(Some(tab));}
+        self.refresh_recent();
+    }
+    fn refresh_recent(&self){
+        let Some(tab)=self.recent_tab.get() else{return;};
+        if self.window_active(MAIN_WINDOW)!=Some(tab)||self.panel.section.get().is_some()||self.manual_fullscreen.get()||self.page_fullscreen.get().is_some(){self.hide_recent();return;}
+        let Some(window)=self.window.borrow().clone() else{self.hide_recent();return;};
+        let light=self.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
+        let anchor=if self.chrome.borrow().is_some(){Some((None,88))}else{self.panel.download_anchor()};
+        let shown=anchor.is_some_and(|(x,y)|self.recent_panel.borrow().as_ref().is_some_and(|panel|panel.show(self,&window,tab,light,y,x)));
+        if !shown{self.hide_recent();}
+    }
+    fn recent_action(self:&Shared<Self>,tab:TabId,id:u32,action:&str){
+        if self.recent_tab.get()!=Some(tab)||self.window_active(MAIN_WINDOW)!=Some(tab){return;}
+        match action{
+            "download_preview_close"=>{self.dismiss_recent_downloads();},
+            "open_downloads"=>{self.hide_recent();self.page_panel(Some(Section::Downloads));},
+            _ if self.policy_private(tab)=>{},
+            "download_pause"|"download_resume"|"download_cancel"=>{
+                let op=match action{"download_pause"=>DownloadOperation::Pause,"download_resume"=>DownloadOperation::Resume,_=>DownloadOperation::Cancel};
+                self.act(Action::Download(id,op));
+            },
+            "download_reveal"=>{
+                let path=self.downloads.borrow().entries.get(&id).and_then(|d|d.completed_path.clone());
+                if let Some(path)=path{if beta_downloads::reveal_completed_download(&path).is_err(){chrome_bridge::trace("recent-native: reveal failed");}}
+            },
+            _=>{}
+        }
+    }
+    fn sync_chrome(&self){self.refresh_recent();let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}}
     pub(super) fn active_tab(&self) -> Option<TabId> {
         self.tabs.borrow().active()
     }
@@ -508,6 +554,7 @@ impl State {
     }
 
     fn page_panel(self: &Shared<Self>, section: Option<Section>) {
+        self.hide_recent();
         self.omnibox.dismiss();
         if section.is_some() {
             self.exit_page_fullscreen();
@@ -531,6 +578,7 @@ impl State {
     }
 
     fn repaint_panel(self: &Shared<Self>) {
+        self.refresh_recent();
         if self.chrome.borrow().is_some(){self.sync_chrome();return;}
         if let Some(section) = self.panel.section.get() {
             self.panel.paint(self, section);
@@ -722,6 +770,7 @@ impl State {
 
     fn select(self: &Shared<Self>, id: TabId) {
         if self.detached.borrow().contains_key(&id) { return; }
+        if self.active_tab()!=Some(id){self.hide_recent();}
         if self.panel.section.get().is_some() {
             self.page_panel(None);
         }
@@ -1172,6 +1221,8 @@ impl State {
 
     fn clear(&self) {
         // Close admission already checked the final snapshot.
+        self.hide_recent();
+        self.recent_panel.borrow_mut().take();
         self.panel.clear();
         self.profile.borrow_mut().take();
         self.with_metrics(|ledger| {
@@ -1194,6 +1245,7 @@ impl State {
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::ToggleRecentDownloads=>{self.toggle_recent();self.sync_chrome();},
             Action::RestoreClosed => {
                 let Some(id) = self.active_tab() else { return };
                 if self.policy_private(id) { return; }
@@ -2109,6 +2161,8 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
     });
     let state = Shared::new(State {
         chrome: RefCell::default(),
+        recent_panel: RefCell::default(),
+        recent_tab: Cell::new(None),
         tabs: RefCell::default(),
         views: RefCell::default(),
         detached: RefCell::default(),
