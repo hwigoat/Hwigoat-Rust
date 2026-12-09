@@ -78,7 +78,7 @@ fn encoded(bytes:&[u8])->String{
 }
 
 pub(super) fn receive(state:&Shared<State>,tab:TabId,browser:&Browser,urls:&mut CefStringList){
-    if state.fixture_origin.is_some(){return;}
+    if state.fixture_origin.is_some()||state.tabs.borrow().get(tab).is_none(){return;}
     let Some(current)=address(browser) else{return;};
     let Some(page)=crate::content_address(&current) else{return;};
     if !matches!(page.scheme(),"http"|"https")||page.as_str()==crate::BLANK_TAB{return;}
@@ -86,6 +86,7 @@ pub(super) fn receive(state:&Shared<State>,tab:TabId,browser:&Browser,urls:&mut 
     let Some(host)=browser.host() else{return;};
     let icon=icon.to_string();
     let epoch={
+        if state.tabs.borrow().get(tab).is_none(){return;}
         let mut visuals=state.visuals.borrow_mut();
         let v=visuals.0.entry(tab).or_default();
         if v.attempts>=4||v.requested.as_deref()==Some(icon.as_str()){return;}
@@ -117,6 +118,7 @@ wrap_download_image_callback! {
             // the CEF Image directly; only HTML chrome needs base64 PNG.
             // Keep the same size, signature, document and epoch validation.
             let native=state.chrome.borrow().is_none();
+            if state.tabs.borrow().get(self.tab).is_none(){return;}
             {
                 let mut visuals=state.visuals.borrow_mut();
                 let Some(v)=visuals.0.get_mut(&self.tab).filter(|v|v.epoch==self.epoch&&v.requested.as_deref()==Some(&self.icon)) else{return;};
