@@ -81,6 +81,12 @@ impl Chrome {
         self.focus_pending.set(false);
         self.drawer.set(0);self.recent.set(false);
         state.panel.section.set(None);
+        // The normal empty tab is shell-only until the first navigation.
+        if !state.ensure_content_view(id) {
+            self.navigation_failed(state,id,epoch);
+            return;
+        }
+        if let Some(view)=state.views.borrow().get(&id).cloned(){view.set_visible(1);}
         self.sync(state); // reveal the actual content BrowserView BEFORE loading
         let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_string(),0);
         if post_task(ThreadId::UI,Some(&mut task))==0{self.navigation_failed(state,id,epoch);}
