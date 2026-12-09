@@ -237,6 +237,15 @@ impl State {
         self.tabs.borrow().active()
     }
 
+    pub(super) fn pip_source_active(&self, window: WindowId, id: TabId) -> bool {
+        if window == MAIN_WINDOW {
+            return self.active_tab() == Some(id);
+        }
+        self.window_active(window) == Some(id)
+            && self.tabs.borrow().get(id).is_some()
+            && self.window_routes.borrow().get(&window).is_some_and(|r| r.tabs.contains(&id))
+    }
+
     pub(super) fn pip_status(&self, id: TabId, status: &str, active: Option<bool>) {
         self.tabs
             .borrow_mut()
