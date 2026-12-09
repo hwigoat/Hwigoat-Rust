@@ -324,6 +324,11 @@ impl State {
     }
 
     fn navigate_committed(self: &Shared<Self>, url: url::Url) {
+        if let Some(id) = self.active_tab() && self.defer_empty_content(id) {
+            let chrome = self.chrome.borrow().clone();
+            if let Some(chrome) = chrome { chrome.begin_navigation(self, url); }
+            return;
+        }
         let Some(browser) = self.active_browser() else {
             return;
         };
@@ -615,27 +620,12 @@ impl State {
         frame.execute_java_script(Some(&script), None, 0);
     }
 
-    fn select(self: &Shared<Self>, id: TabId) {
-        if self.detached.borrow().contains_key(&id) { return; }
-        if self.panel.section.get().is_some() {
-            self.page_panel(None);
+    fn ensure_content_view(self: &Shared<Self>, id: TabId) -> bool {
+        if self.views.borrow().contains_key(&id) {
+            return true;
         }
-        let already_active = self.active_tab() == Some(id);
-        if !already_active {
-            self.exit_page_fullscreen();
-        }
-        let Some(need_view) = self
-            .tabs
-            .borrow_mut()
-            .activate(id, self.started.elapsed().as_millis() as u64)
-        else {
-            return;
-        };
-        if !already_active {
-            self.with_metrics(|ledger| ledger.start(id, need_view));
-        }
-        let content = self.content.borrow().clone();
-        if need_view && let Some(content) = content.as_ref() {
+        let Some(content) = self.content.borrow().clone() else { return false; };
+        {
             let url = self
                 .tabs
                 .borrow()
@@ -649,7 +639,7 @@ impl State {
                     request_context_create_context(Some(&RequestContextSettings::default()), None);
                 if context.is_none() {
                     self.set_address("Could not create private site context");
-                    return;
+                    return false;
                 }
                 context
             } else {
@@ -678,9 +668,42 @@ impl State {
                 self.failed.set(true);
                 self.set_address("CEF view creation failed");
                 self.with_metrics(|ledger| ledger.stop_if_tab(id, "view_failed"));
-                return;
+                return false;
             }
         }
+        true
+    }
+
+    fn defer_empty_content(&self, id: TabId) -> bool {
+        self.chrome.borrow().is_some()
+            && !self.policy_private(id)
+            && self.smoke_marker.borrow().is_none()
+            && self.metrics.borrow().is_none()
+            && self.tabs.borrow().get(id).is_some_and(|tab| tab.url.as_str() == BLANK_TAB)
+            && !self.views.borrow().contains_key(&id)
+    }
+
+    fn select(self: &Shared<Self>, id: TabId) {
+        if self.detached.borrow().contains_key(&id) { return; }
+        if self.panel.section.get().is_some() {
+            self.page_panel(None);
+        }
+        let already_active = self.active_tab() == Some(id);
+        if !already_active {
+            self.exit_page_fullscreen();
+        }
+        let Some(need_view) = self
+            .tabs
+            .borrow_mut()
+            .activate(id, self.started.elapsed().as_millis() as u64)
+        else {
+            return;
+        };
+        if !already_active {
+            self.with_metrics(|ledger| ledger.start(id, need_view));
+        }
+        let content = self.content.borrow().clone();
+        if need_view && !self.defer_empty_content(id) && !self.ensure_content_view(id) { return; }
         let views: Vec<_> = self
             .views
             .borrow()
@@ -705,6 +728,9 @@ impl State {
                 panel.layout();
             }
             view.request_focus();
+        }
+        if self.defer_empty_content(id) {
+            if let Some(chrome)=self.chrome.borrow().as_ref(){chrome.focus();}
         }
         if !already_active
             && !need_view
@@ -731,14 +757,16 @@ impl State {
         if self.fixture_origin.is_some() || self.policy_private(id)
             || self.page_fullscreen.get().is_some() || self.manual_fullscreen.get()
             || self.detached.borrow().contains_key(&id) { return false; }
-        let Some(view) = self.views.borrow().get(&id).cloned() else { return false; };
-        if view.browser().is_none() { return false; }
+        if self.tabs.borrow().get(id).is_none() { return false; }
+        let view = self.views.borrow().get(&id).cloned();
+        if view.as_ref().is_some_and(|v|v.browser().is_none()) { return false; }
         let Some(next) = self.tabs.borrow().iter().map(|(key,_)|key)
             .find(|key|*key!=id && !self.detached.borrow().contains_key(key)) else { return false; };
         let mut delegate = DetachedWindow::new(self.clone(), id);
         let Some(window) = window_create_top_level(Some(&mut delegate)) else { return false; };
         let Some(source) = self.content.borrow().clone() else { window.close(); return false; };
-        let mut child = View::from(&view);
+        if let Some(view)=view.as_ref() {
+        let mut child = View::from(view);
         let mut source_view = View::from(&source);
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut source_view))==0) {
             window.close(); return false;
@@ -750,18 +778,31 @@ impl State {
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut target))==0) {
             window.close(); return false;
         }
+        } else {
+            self.detached.borrow_mut().insert(id,window.clone());
+            // Logical-only tab: retain URL and residency, without creating a renderer.
+            let label=self.tabs.borrow().get(id).map(|t|if t.url.as_str()==BLANK_TAB {"새 탭".to_owned()}else{t.url.as_str().to_owned()}).unwrap_or_default();
+            window.set_title(Some(&CefString::from(label.as_str())));
+        }
         if self.active_tab()==Some(id) { self.select(next); } else { self.sync_chrome(); }
-        view.set_visible(1);
+        if let Some(view)=view.as_ref(){view.set_visible(1);}
         window.show();
         window.layout();
-        view.request_focus();
+        if let Some(view)=view.as_ref(){view.request_focus();}
         true
     }
 
     fn return_detached(self: &Shared<Self>, id: TabId, window: &Window) -> bool {
         if !self.detached.borrow().contains_key(&id) { return true; }
         let Some(source)=self.content.borrow().clone() else { return false; };
-        let Some(view)=self.views.borrow().get(&id).cloned() else { return false; };
+        let view=self.views.borrow().get(&id).cloned();
+        let Some(view)=view else {
+            self.detached.borrow_mut().remove(&id);
+            // Returning a dormant tab must not activate it or load its URL.
+            self.sync_chrome();
+            self.persist_session();
+            return true;
+        };
         let mut child=View::from(&view);
         let mut target=View::from(window);
         if view.parent_view().is_some_and(|p|p.is_same(Some(&mut target))!=0) {
