@@ -3,7 +3,7 @@ use crate::{Hold, TabId};
 use cef::*;
 use serde_json::Value as Json;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::{Rc as Shared, Weak},
 };
 
@@ -25,24 +25,33 @@ struct Pending {
 pub(super) struct Controller {
     _registration: Registration,
     pending: Shared<Cell<Option<Pending>>>,
+    cleanup: Shared<RefCell<Option<Shared<()>>>>,
 }
 
 impl Controller {
     pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost) -> Option<Self> {
         let pending = Shared::new(Cell::new(None));
-        let mut observer = ResultObserver::new(state, tab, pending.clone());
+        let cleanup = Shared::new(RefCell::new(None));
+        let mut observer = ResultObserver::new(state, tab, pending.clone(), cleanup.clone());
         let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
         Some(Self {
             pending,
+            cleanup,
             _registration: registration,
         })
     }
 
     pub(super) fn cancel(&self) {
+        self.cleanup.borrow_mut().take();
         self.pending.set(None);
     }
 
+    pub(super) fn can_release(&self, ticket: &Shared<()>) -> bool {
+        self.pending.get().is_none() && self.cleanup.borrow().as_ref().is_some_and(|current| Shared::ptr_eq(current, ticket))
+    }
+
     pub(super) fn start(&self, host: &BrowserHost) -> bool {
+        self.cleanup.borrow_mut().take();
         self.pending.get().is_none()
             && send(host, &self.pending, Phase::Frame, "Page.getFrameTree", None)
     }
@@ -134,6 +143,7 @@ wrap_dev_tools_message_observer! {
         state: Weak<State>,
         tab: TabId,
         pending: Shared<Cell<Option<Pending>>>,
+        cleanup: Shared<RefCell<Option<Shared<()>>>>,
     }
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, id: i32, success: i32, result: Option<&[u8]>) {
@@ -159,13 +169,31 @@ wrap_dev_tools_message_observer! {
                 Phase::Toggle => {
                     let (message, opened) = status(&body);
                     state.pip_status(self.tab, message, opened);
+                    if opened == Some(false) && self.pending.get().is_none() {
+                        let ticket = Shared::new(());
+                        self.cleanup.replace(Some(ticket.clone()));
+                        let mut task = ReleaseClosedPip::new(self.state.clone(), self.tab, ticket);
+                        let _ = post_task(ThreadId::UI, Some(&mut task));
+                    }
                 },
                 _ => state.pip_status(self.tab, "Video PIP unavailable", None),
             }
         }
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
+            self.cleanup.borrow_mut().take();
             if self.pending.take().is_some() && let Some(state) = self.state.upgrade() {
                 state.pip_status(self.tab,"Video PIP unavailable", None);
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct ReleaseClosedPip { state: Weak<State>, tab: TabId, ticket: Shared<()> }
+    impl Task {
+        fn execute(&self) {
+            if let Some(state) = self.state.upgrade() {
+                state.release_closed_pip(self.tab, &self.ticket);
             }
         }
     }
