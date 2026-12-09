@@ -75,6 +75,12 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
         except (OSError, json.JSONDecodeError):
             return []
 
+    def settle_tab_transition():
+        # The native omnibox and the trusted chrome update asynchronously
+        # after a tab switch. Do not type into an address field still being
+        # restored by that transition.
+        time.sleep(1.0)
+
     def chord(key):
         assert wid.foreground() == hwnd
         wid.keys((0x11, 0, 0), (0x10, 0, 0), (key, 0, 0), (key, 0, 2), (0x10, 0, 2), (0x11, 0, 2))
@@ -87,10 +93,12 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
         wid.navigate(hwnd, a)
         wait(app, lambda: urls() == [a], "Normal first tab was not saved")
         wid.ctrl(hwnd, 0x54)
+        settle_tab_transition()
         wid.navigate(hwnd, b)
         wait(app, lambda: urls() == [a, b], "Ctrl+T did not add exactly one normal tab")
         wid.ctrl(hwnd, 0x57)
         wait(app, lambda: urls() == [a], "Ctrl+W did not close the active tab")
+        settle_tab_transition()
         wid.keys((0x58, 0, 0), (0x58, 0, 2))  # Prove the ordinary webpage actually owns focus.
         wait(app, server.focused.is_set, "Physical key did not reach the webpage editor")
         chord(0x54)
@@ -99,6 +107,7 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
         wid.ctrl(hwnd, 0x57)
         wait(app, lambda: urls() == [a], "Could not close recovered tab")
         chord(0x50)  # The existing native private-tab accelerator.
+        settle_tab_transition()
         wid.navigate(hwnd, private)
         wait(app, server.private_loaded.is_set, "Private tab did not load the fixture")
         assert urls() == [a], "Private fixture appeared in normal profile"
@@ -106,7 +115,9 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
         time.sleep(0.4)
         assert urls() == [a], "Recovery in private mode wrote to the normal profile"
         wid.ctrl(hwnd, 0x57)
+        settle_tab_transition()
         wid.ctrl(hwnd, 0x4c)
+        time.sleep(0.2)
         chord(0x54)
         wait(app, lambda: urls() == [a, b], "Omnibox recovery lost the normal entry or exposed a private one")
 
