@@ -77,6 +77,7 @@ enum Action {
     CheckUpdate,
     RestartUpdate,
     Select(TabId),
+    CloseTab(TabId),
 }
 
 pub(super) type WindowId = u64;
@@ -336,7 +337,18 @@ impl State {
     fn navigate_committed(self: &Shared<Self>, url: url::Url) {
         if let Some(id) = self.active_tab() && self.defer_empty_content(id) {
             let chrome = self.chrome.borrow().clone();
-            if let Some(chrome) = chrome { chrome.begin_navigation(self, url); }
+            if let Some(chrome) = chrome { chrome.begin_navigation(self, url); return; }
+            // Native chrome: supply the first URL at creation, not through a
+            // frame that may not exist yet. Never reload a resident view.
+            let old=self.tabs.borrow().get(id).map(|t|t.url.clone());
+            self.tabs.borrow_mut().update_url(id,url.clone());
+            if !self.ensure_content_view(id) {
+                if let Some(old)=old {self.tabs.borrow_mut().update_url(id,old);}
+                return;
+            }
+            self.page_panel(None);
+            self.select(id);
+            self.set_address(url.as_str());
             return;
         }
         let Some(browser) = self.active_browser() else {
@@ -685,7 +697,7 @@ impl State {
     }
 
     fn defer_empty_content(&self, id: TabId) -> bool {
-        self.chrome.borrow().is_some()
+        (self.chrome.borrow().is_some() || (self.fixture_origin.is_none() && self.strip.borrow().is_some()))
             && !self.policy_private(id)
             && self.smoke_marker.borrow().is_none()
             && self.metrics.borrow().is_none()
@@ -741,6 +753,7 @@ impl State {
         }
         if self.defer_empty_content(id) {
             if let Some(chrome)=self.chrome.borrow().as_ref(){chrome.focus();}
+            else if let Some(input)=self.url_input(){input.request_focus();}
         }
         if !already_active
             && !need_view
@@ -1038,15 +1051,16 @@ impl State {
             let captions = self.captions.borrow();
             let count = tabs.iter().count();
             tabs.iter()
+                .filter(|(id,_)| !self.detached.borrow().contains_key(id))
                 .map(|(id, tab)| {
-                    let fallback = tab.url.host_str().unwrap_or("New tab");
+                    let fallback = tab.url.host_str().unwrap_or("새 탭");
                     let title = captions.get(&id).map_or(fallback, String::as_str);
                     let compact: String = if count > 8 {
                         String::new()
                     } else {
                         title.chars().take(12).collect()
                     };
-                    let label = match (tabs.active() == Some(id), tab.resident) {
+                    let label = match (tabs.active() == Some(id), tab.resident || tab.url.as_str()==BLANK_TAB) {
                         (true, _) => format!("[{id} {compact}]"),
                         (false, true) => format!("{id} {compact}"),
                         (false, false) => format!("{id} {compact} Z"),
@@ -1072,6 +1086,9 @@ impl State {
                     height: 36,
                 }));
                 strip.add_child_view(Some(&mut View::from(&button)));
+                if self.fixture_origin.is_none() {
+                    append_button(self,&strip,"×",Action::CloseTab(id));
+                }
             }
         }
     }
@@ -1301,6 +1318,7 @@ impl State {
                 }
             }
             Action::Select(id) => self.select(id),
+            Action::CloseTab(id) => self.close_tab(id),
             Action::Close => self.close_active(),
             Action::Pip => self.toggle_pip(),
             Action::TrimFixtures => self.trim_fixtures(),
