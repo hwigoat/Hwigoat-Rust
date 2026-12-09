@@ -203,8 +203,9 @@ impl Chrome {
         if self.ready.get(){
             let s=snap.to_string();
             if self.last.borrow().as_str()!=s{
-                self.last.replace(s.clone());
-                self.js(&format!("window.renderState?.({s})"));
+                let script=format!("window.renderState?.({s})");
+                self.last.replace(s);
+                self.js(&script);
             }
         }
     }
