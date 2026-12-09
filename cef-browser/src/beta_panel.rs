@@ -332,7 +332,7 @@ impl NativePanel {
             let allowed=state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab));
             let mut actions=Vec::new();
             for (label,op) in [("일시 정지",Operation::Pause),("계속",Operation::Resume),("취소",Operation::Cancel)]{
-                let mut delegate=super::ToolbarButton::new(state.clone(),Action::Download(id,op));
+                let mut delegate=super::ToolbarButton::new(state.clone(),Action::NativeDownload(id,op));
                 if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from(label))){
                     state.style_native_button(&button,None);
                     let enabled=allowed && entry.supports(op);
