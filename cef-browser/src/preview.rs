@@ -1782,6 +1782,7 @@ impl State {
             }
             Action::NextTab | Action::PreviousTab => {
                 let next = {let tabs=self.tabs.borrow();let ids:Vec<_>=tabs.iter().map(|(id,_)|id).filter(|id|!self.detached.borrow().contains_key(id)).collect();
+                    if ids.len()<2{return;}
                     tabs.active().and_then(|id|ids.iter().position(|&i|i==id)).and_then(|i|ids.get(if matches!(a,Action::PreviousTab){(i+ids.len()-1)%ids.len()}else{(i+1)%ids.len()}).copied())
                 };
                 if let Some(id) = next {
