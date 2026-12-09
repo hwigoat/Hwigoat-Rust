@@ -1,4 +1,6 @@
 """Verify physical tab recovery in an isolated Windows installed-mode browser."""
+import ctypes as C
+from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,7 +14,7 @@ import time
 
 bundle, support = (Path(p).resolve(strict=True) for p in sys.argv[1:])
 sys.path.insert(0, str(support))
-from compare import Windows
+from compare import Windows, bind
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -44,6 +46,13 @@ def wait(app, condition, message, seconds=20):
 
 
 wid = Windows()
+title_text = bind(C.WinDLL("user32"), "GetWindowTextW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
+
+def chrome_ready(hwnd):
+    value = C.create_unicode_buffer(512)
+    title_text(hwnd, value, len(value))
+    return value.value.endswith("CEF UI ready")
+
 with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHTTPServer(("127.0.0.2", 0), Fixture) as server:
     server.focused = threading.Event()
     server.private_loaded = threading.Event()
@@ -74,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
     try:
         hwnd = wid.get_window(app)
         wid.focus(hwnd, app)
-        wait(app, lambda: trace.exists() and "command: ready" in trace.read_text(encoding="utf-8"), "Chrome did not render")
+        wait(app, lambda: chrome_ready(hwnd), "Chrome did not render")
         wid.navigate(hwnd, a)
         wait(app, lambda: urls() == [a], "Normal first tab was not saved")
         wid.ctrl(hwnd, 0x54)
