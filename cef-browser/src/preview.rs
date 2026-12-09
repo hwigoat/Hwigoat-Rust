@@ -41,6 +41,19 @@ use std::{
 // Match the 1.2.4 logical capacity. Restored tabs acquire a CEF view
 // only when selected, independently of this metadata limit.
 const MAX_TABS: usize = 80;
+// Match create_tab's admission limit before touching the recovery stack.
+fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Url> {
+    if open_count >= MAX_TABS {
+        return None;
+    }
+    let entry = closed.last()?;
+    if !beta_profile::durable_site(&entry.url) { return None; }
+    let url = web_address(&entry.url)?;
+    closed.pop();
+    Some(url)
+}
+
+
 const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 
 #[derive(Clone, Copy)]
@@ -96,6 +109,7 @@ struct State {
     next_window_id: Cell<WindowId>,
     live_windows: RefCell<std::collections::BTreeSet<WindowId>>,
     captions: RefCell<BTreeMap<TabId, String>>,
+    closed_tabs: RefCell<Vec<Entry>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
     last_tab_committed: Cell<bool>,
@@ -986,9 +1000,9 @@ impl State {
         }
         self.downloads.borrow_mut().close_owner(id);
         if !self.policy_private(id) && beta_profile::durable_site(&entry.url) {
-            if let Some(chrome) = self.chrome.borrow().as_ref() {
-                chrome.remember(entry);
-            }
+            let mut closed=self.closed_tabs.borrow_mut();
+            if closed.len()==32 {closed.remove(0);}
+            closed.push(entry);
         }
         if active == Some(id) {
             self.exit_page_fullscreen();
@@ -1159,8 +1173,8 @@ impl State {
                 let Some(id) = self.active_tab() else { return };
                 if self.policy_private(id) { return; }
                 let count = self.tabs.borrow().iter().count();
-                let chrome = self.chrome.borrow().clone();
-                if let Some(url) = chrome.and_then(|chrome| chrome.take_closed_url(count)) {
+                let url=take_closed_url(&mut self.closed_tabs.borrow_mut(),count);
+                if let Some(url) = url {
                     self.create_tab(url, false);
                 }
             }
@@ -2077,6 +2091,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         next_window_id: Cell::new(2),
         live_windows: RefCell::default(),
         captions: RefCell::default(),
+        closed_tabs: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
         last_tab_committed: Cell::new(false),
