@@ -166,6 +166,31 @@ def descendants(rows, pid):
         result = expanded
 
 
+class UnicodeString(C.Structure):
+    _fields_ = [("length", W.USHORT), ("maximum_length", W.USHORT),
+                ("buffer", C.c_void_p)]
+
+
+def process_role(args, image, is_root):
+    if is_root:
+        return "browser" if image == "hwigoatrustcef.exe" else "app"
+    if image not in ("hwigoatrustcef.exe", "msedgewebview2.exe"):
+        return "other"
+    if args is None:
+        return "unknown"
+    roles = {"renderer", "gpu-process", "utility", "crashpad-handler",
+             "broker", "zygote", "ppapi", "ppapi-broker"}
+    for i, arg in enumerate(args[1:], 1):
+        if arg.startswith("--type="):
+            role = arg.partition("=")[2]
+        elif arg == "--type":
+            role = args[i + 1] if i + 1 < len(args) else ""
+        else:
+            continue
+        return role if role in roles else "other"
+    return "browser"
+
+
 class Windows:
     def __init__(self):
         u, g, k, p = map(C.WinDLL, ("user32", "gdi32", "kernel32", "psapi"))
@@ -190,6 +215,14 @@ class Windows:
         self.open = bind(k, "OpenProcess", W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
         self.close = bind(k, "CloseHandle", W.BOOL, W.HANDLE)
         self.memory = bind(p, "GetProcessMemoryInfo", W.BOOL, W.HANDLE, C.POINTER(Counters), W.DWORD)
+        self.process_times = bind(k, "GetProcessTimes", W.BOOL, W.HANDLE,
+                                  *([C.POINTER(W.FILETIME)] * 4))
+        self.query_process = bind(C.WinDLL("ntdll"), "NtQueryInformationProcess",
+                                  W.LONG, W.HANDLE, W.ULONG, C.c_void_p,
+                                  W.ULONG, C.POINTER(W.ULONG))
+        self.argv = bind(C.WinDLL("shell32"), "CommandLineToArgvW",
+                         C.POINTER(W.LPWSTR), W.LPCWSTR, C.POINTER(C.c_int))
+        self.local_free = bind(k, "LocalFree", C.c_void_p, C.c_void_p)
         bind(u, "SetProcessDPIAware", W.BOOL)()
 
     def get_window(self, app):
@@ -281,6 +314,37 @@ class Windows:
             self.close(handle)
         return result
 
+    def process_diagnostics(self, handle, image, is_root):
+        # Query the same handle as the memory counter, never reopen by PID.
+        times = [W.FILETIME() for _ in range(4)]
+        created = None
+        if self.process_times(handle, *(C.byref(t) for t in times)):
+            created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        role = process_role(None, image, is_root)
+        if role == "unknown":
+            # ProcessCommandLineInformation (60). Keep raw text transient;
+            # only the allowlisted role is emitted. Never log query contents.
+            needed = W.ULONG()
+            self.query_process(handle, 60, None, 0, C.byref(needed))
+            if C.sizeof(UnicodeString) <= needed.value <= 262144:
+                buf = C.create_string_buffer(needed.value)
+                if self.query_process(handle, 60, buf, len(buf), C.byref(needed)) == 0:
+                    value = UnicodeString.from_buffer(buf)
+                    start = C.addressof(buf)
+                    if (value.buffer and value.length % 2 == 0 and
+                            start <= value.buffer <= start + len(buf) and
+                            value.length <= start + len(buf) - value.buffer):
+                        raw = C.wstring_at(value.buffer, value.length // 2)
+                        argc = C.c_int()
+                        argv = self.argv(raw, C.byref(argc))
+                        if argv:
+                            try:
+                                role = process_role([argv[i] for i in range(argc.value)],
+                                                    image, is_root)
+                            finally:
+                                self.local_free(C.cast(argv, C.c_void_p))
+        return {"process_type": role, "created_filetime_100ns": created}
+
     def private_bytes(self, root, name):
         rows = self.rows()
         if root not in rows:
@@ -302,7 +366,13 @@ class Windows:
                     raise RuntimeError(f"Cannot read descendant private bytes (PID {pid})")
                 total += counters.private
                 parent, image = rows[pid]
-                evidence.append(dict(pid=pid, parent=parent, image=image, private_bytes=counters.private))
+                diagnostic = {"process_type": "unknown", "created_filetime_100ns": None}
+                try:
+                    diagnostic = self.process_diagnostics(handle, image, pid == root)
+                except (OSError, ValueError, OverflowError):
+                    pass  # Optional metadata must not reject a memory sample.
+                evidence.append(dict(pid=pid, parent=parent, image=image,
+                                     private_bytes=counters.private, **diagnostic))
             finally:
                 self.close(handle)
         if total <= 0:
