@@ -273,14 +273,14 @@ impl State {
         };
         let mut sessions = self.pip_controllers.borrow_mut();
         if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(id) {
-            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, MAIN_WINDOW, &host) else {
+            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host) else {
                 self.pip_status(id, "Video PIP unavailable", None);
                 return;
             };
             slot.insert(controller);
         }
         if let Some(controller) = sessions.get(&id)
-            && controller.start(&host)
+            && controller.start(&host, MAIN_WINDOW)
         {
             // Keep the source tab while a UI-triggered request is pending.
             self.pip_status(id, "Changing video PIP...", None);
