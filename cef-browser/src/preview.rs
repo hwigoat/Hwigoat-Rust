@@ -125,6 +125,7 @@ struct State {
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
     native_tabs: RefCell<BTreeMap<TabId,(LabelButton,LabelButton)>>,
+    native_toolbar_buttons: RefCell<Vec<LabelButton>>,
     address: RefCell<Option<Textfield>>,
     fullscreen_chrome: RefCell<Vec<Panel>>,
     fullscreen_notice: RefCell<Option<Panel>>,
@@ -585,15 +586,46 @@ impl State {
         }
     }
 
+    fn native_light(&self)->bool {
+        self.profile.borrow().as_ref().is_none_or(|p|p.saved.light)
+    }
+    fn native_theme_enabled(&self)->bool {
+        self.fixture_origin.is_none() && self.chrome.borrow().is_none()
+    }
+    fn style_native_button(&self,button:&LabelButton,tab:Option<bool>){
+        if !self.native_theme_enabled(){return;}
+        let light=self.native_light();
+        let (bg,fg)=match (light,tab){
+            (true,Some(true))=>(0xffffffff,0xff111111),
+            (true,Some(false))=>(0xffe7e7e7,0xff343434),
+            (true,None)=>(0xffffffff,0xff111111),
+            (false,Some(true))=>(0xff202020,0xfffafafa),
+            (false,Some(false))=>(0xff090909,0xffd7d7d7),
+            (false,None)=>(0xff0a0a0a,0xfffafafa),
+        };
+        button.set_background_color(bg);
+        button.set_enabled_text_colors(fg);
+        button.set_text_color(ButtonState::DISABLED,if light{0xff62676f}else{0xffc4c4c4});
+    }
     fn apply_chrome_theme(&self) {
-        let light = self.profile.borrow().as_ref().is_none_or(|p| p.saved.light);
-        let color = if light { 0xFFF5F7FC } else { 0xFFCAD4EA };
-        if let Some(panel) = self.strip.borrow().as_ref() {
-            panel.set_background_color(color);
+        if !self.native_theme_enabled(){return;}
+        let light=self.native_light();
+        let (frame,toolbar,field,fg,panel)=if light{
+            (0xffe7e7e7,0xffffffff,0xffeff1f3,0xff111111,0xfff7f8fa)
+        }else{(0xff000000,0xff0a0a0a,0xff121212,0xfffafafa,0xff101010)};
+        if let Some(window)=self.window.borrow().as_ref(){window.set_background_color(frame);}
+        for (i,row) in self.fullscreen_chrome.borrow().iter().enumerate(){
+            row.set_background_color(if i==0{frame}else{toolbar});
         }
-        if let Some(panel) = self.panel.root.borrow().as_ref() {
-            panel.set_background_color(color);
+        if let Some(root)=self.panel.root.borrow().as_ref(){root.set_background_color(panel);}
+        if let Some(input)=self.url_input(){input.set_background_color(field);input.set_text_color(fg);}
+        for (id,(button,close)) in self.native_tabs.borrow().iter(){
+            let active=self.active_tab()==Some(*id);
+            self.style_native_button(button,Some(active));
+            self.style_native_button(close,Some(active));
         }
+        for button in self.native_toolbar_buttons.borrow().iter(){self.style_native_button(button,None);}
+        self.panel.style_download_button(self);
     }
 
     fn active_entry(&self) -> Option<Entry> {
@@ -1161,6 +1193,10 @@ impl State {
                 button.set_tooltip_text(Some(&CefString::from(title.as_str())));
                 close.set_accessible_name(Some(&CefString::from(format!("{title} 닫기").as_str())));
             }
+            if let Some((button,close))=self.native_tabs.borrow().get(&id){
+                let active=self.active_tab()==Some(id);
+                self.style_native_button(button,Some(active));self.style_native_button(close,Some(active));
+            }
             self.sync_tab_visual(id);
         }
     }
@@ -1223,6 +1259,7 @@ impl State {
         // Close admission already checked the final snapshot.
         self.hide_recent();
         self.recent_panel.borrow_mut().take();
+        self.native_toolbar_buttons.borrow_mut().clear();
         self.panel.clear();
         self.profile.borrow_mut().take();
         self.with_metrics(|ledger| {
@@ -1477,7 +1514,18 @@ wrap_button_delegate! {
 
 fn append_button(state: &Shared<State>, panel: &Panel, label: &str, action: Action) {
     let mut delegate = ToolbarButton::new(state.clone(), action);
-    if let Some(button) = label_button_create(Some(&mut delegate), Some(&CefString::from(label))) {
+    let (glyph,name)=if state.native_theme_enabled(){match label{
+        "Back"=>("←","뒤로"),"Forward"=>("→","앞으로"),"Reload"=>("↻","새로고침"),
+        "Close tab"=>("×","현재 탭 닫기"),"+ Tab"=>("+","새 탭"),"Video PIP"=>("PiP","화면 속 화면"),
+        _=>(label,label),
+    }}else{(label,label)};
+    if let Some(button) = label_button_create(Some(&mut delegate), Some(&CefString::from(glyph))) {
+        if state.native_theme_enabled(){
+            button.set_accessible_name(Some(&CefString::from(name)));
+            button.set_tooltip_text(Some(&CefString::from(name)));
+            state.style_native_button(&button,None);
+            if state.panel.section.get().is_none(){state.native_toolbar_buttons.borrow_mut().push(button.clone());}
+        }
         if matches!(action, Action::Navigate) {
             // Mouse Go should preserve address focus until it reads the draft;
             // keyboard users already submit with Enter from the textfield.
@@ -2183,6 +2231,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         content: RefCell::default(),
         strip: RefCell::default(),
         native_tabs: RefCell::default(),
+        native_toolbar_buttons: RefCell::default(),
         address: RefCell::default(),
         fullscreen_chrome: RefCell::default(),
         fullscreen_notice: RefCell::default(),
