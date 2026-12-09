@@ -24,6 +24,7 @@ pub(super) struct NativePanel {
     download_row_views: RefCell<BTreeMap<u32, Panel>>,
     download_empty: RefCell<Option<LabelButton>>,
     download_labels: RefCell<BTreeMap<u32, LabelButton>>,
+    download_actions: RefCell<BTreeMap<u32, Vec<(LabelButton, Operation, bool)>>>,
     reveal_buttons: RefCell<BTreeMap<u32, (LabelButton, bool, bool)>>,
     update_label: RefCell<Option<LabelButton>>,
     check_update_button: RefCell<Option<LabelButton>>,
@@ -96,6 +97,7 @@ impl NativePanel {
         self.download_row_views.borrow_mut().clear();
         self.download_empty.borrow_mut().take();
         self.download_labels.borrow_mut().clear();
+        self.download_actions.borrow_mut().clear();
         self.reveal_buttons.borrow_mut().clear();
         self.update_label.borrow_mut().take();
         self.check_update_button.borrow_mut().take();
@@ -301,6 +303,7 @@ impl NativePanel {
         for id in stale {
             if let Some(row)=self.download_row_views.borrow_mut().remove(&id){list.remove_child_view(Some(&mut View::from(&row)));changed=true;}
             self.download_labels.borrow_mut().remove(&id);
+            self.download_actions.borrow_mut().remove(&id);
             self.reveal_buttons.borrow_mut().remove(&id);
         }
         if ids.is_empty(){
@@ -326,9 +329,19 @@ impl NativePanel {
                 append(&row,&button);
                 self.reveal_buttons.borrow_mut().insert(id,(button,complete,available));
             }
+            let allowed=state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab));
+            let mut actions=Vec::new();
             for (label,op) in [("일시 정지",Operation::Pause),("계속",Operation::Resume),("취소",Operation::Cancel)]{
-                if entry.supports(op){super::append_button(state,&row,label,Action::Download(id,op));}
+                let mut delegate=super::ToolbarButton::new(state.clone(),Action::Download(id,op));
+                if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from(label))){
+                    state.style_native_button(&button,None);
+                    let enabled=allowed && entry.supports(op);
+                    button.set_enabled(i32::from(enabled));
+                    append(&row,&button);
+                    actions.push((button,op,enabled));
+                }
             }
+            self.download_actions.borrow_mut().insert(id,actions);
             list.add_child_view_at(Some(&mut View::from(&row)),index);
             self.download_row_views.borrow_mut().insert(id,row);
             index+=1;
@@ -367,6 +380,15 @@ impl NativePanel {
             if !complete { *available=false; }
             *was_complete=complete;
             button.set_enabled(i32::from(allowed && *available));
+        }
+        for (id, actions) in self.download_actions.borrow_mut().iter_mut() {
+            for (button, op, previous) in actions {
+                let enabled=allowed && records.entries.get(id).is_some_and(|entry|entry.supports(*op));
+                if enabled != *previous {
+                    button.set_enabled(i32::from(enabled));
+                    *previous=enabled;
+                }
+            }
         }
         for (id, label) in self.download_labels.borrow().iter() {
             if let Some(item) = records.entries.get(id) {
@@ -424,6 +446,7 @@ impl NativePanel {
         self.download_row_views.borrow_mut().clear();
         self.download_empty.borrow_mut().take();
         self.download_labels.borrow_mut().clear();
+        self.download_actions.borrow_mut().clear();
         self.reveal_buttons.borrow_mut().clear();
         self.download_button.borrow_mut().take();
         self.update_label.borrow_mut().take();
