@@ -73,6 +73,7 @@ enum Action {
     BrowserFullscreen,
     ExitPageFullscreen,
     NextTab,
+    PreviousTab,
     AddPrivate,
     Home,
     Panel(Section),
@@ -1205,6 +1206,19 @@ impl State {
         if matches!(action,Action::Close){self.close_window_tab(window,id);return;}
         if let Action::CloseTab(target)=action{self.close_window_tab(window,target);return;}
         if let Action::Select(id)=action{self.select_window_tab(window,id);return;}
+        if matches!(action,Action::NextTab|Action::PreviousTab){
+            let target={
+                let routes=self.window_routes.borrow();
+                let Some(route)=routes.get(&window)else{return;};
+                let Some(index)=route.tabs.iter().position(|&tab|tab==id)else{return;};
+                let len=route.tabs.len();
+                if len<2{return;}
+                let next=if matches!(action,Action::PreviousTab){(index+len-1)%len}else{(index+1)%len};
+                route.tabs[next]
+            };
+            self.select_window_tab(window,target);
+            return;
+        }
         let Some((body,address))=self.window_routes.borrow().get(&window).map(|r|(r.body.clone(),r.address.clone())) else{return;};
         if matches!(action,Action::Navigate) {
             let typed=CefString::from(&address.text()).to_string();
@@ -1524,6 +1538,7 @@ impl State {
         window.set_accelerator(102,b'T' as i32,0,1,0,1);
         window.set_accelerator(103,b'W' as i32,0,1,0,1);
         window.set_accelerator(104,9,0,1,0,1);
+        window.set_accelerator(114,9,1,1,0,1);
         window.set_accelerator(105,b'P' as i32,1,1,0,1);
         window.set_accelerator(106,b'J' as i32,0,1,0,1);
         window.set_accelerator(107,b'H' as i32,0,1,0,1);
@@ -1757,9 +1772,9 @@ impl State {
                     input.select_all(0);
                 }
             }
-            Action::NextTab => {
+            Action::NextTab | Action::PreviousTab => {
                 let next = {let tabs=self.tabs.borrow();let ids:Vec<_>=tabs.iter().map(|(id,_)|id).filter(|id|!self.detached.borrow().contains_key(id)).collect();
-                    tabs.active().and_then(|id|ids.iter().position(|&i|i==id)).and_then(|i|ids.get((i+1)%ids.len()).copied())
+                    tabs.active().and_then(|id|ids.iter().position(|&i|i==id)).and_then(|i|ids.get(if matches!(a,Action::PreviousTab){(i+ids.len()-1)%ids.len()}else{(i+1)%ids.len()}).copied())
                 };
                 if let Some(id) = next {
                     self.select(id);
@@ -2190,6 +2205,8 @@ wrap_window_delegate! {
                 bar.add_child_view(Some(&mut View::from(&plus)));
                 window.set_accelerator(102,b'T' as i32,0,1,0,1);
                 window.set_accelerator(103,b'W' as i32,0,1,0,1);
+                window.set_accelerator(104,9,0,1,0,1);
+                window.set_accelerator(114,9,1,1,0,1);
                 window.set_accelerator(113,b'M' as i32,1,1,0,1); // Ctrl+Shift+M
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
@@ -2217,7 +2234,7 @@ wrap_window_delegate! {
         }
         fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
             if command_id==113{if _window.is_some(){self.state.mute_active_window_tab(self.wid);}return 1;}
-            let action=match command_id{102=>Action::Add,103=>Action::Close,_=>return 0};
+            let action=match command_id{102=>Action::Add,103=>Action::Close,104=>Action::NextTab,114=>Action::PreviousTab,_=>return 0};
             self.state.route_window(self.wid,action);
             1
         }
@@ -2352,6 +2369,7 @@ wrap_window_delegate! {
             window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
             window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
             window.set_accelerator(104, 9, 0, 1, 0, 1); // Ctrl+Tab
+            window.set_accelerator(114, 9, 1, 1, 0, 1); // Ctrl+Shift+Tab
             window.set_accelerator(105, b'P' as i32, 1, 1, 0, 1); // Ctrl+Shift+P
             window.set_accelerator(106, b'J' as i32, 0, 1, 0, 1); // Ctrl+J
             window.set_accelerator(107, b'H' as i32, 0, 1, 0, 1);
@@ -2379,6 +2397,7 @@ wrap_window_delegate! {
                 102 => Action::Add,
                 103 => Action::Close,
                 104 => Action::NextTab,
+                114 => Action::PreviousTab,
                 105 => Action::Pip,
                 106 => Action::Panel(Section::Downloads),
                 107 => Action::Panel(Section::History),
