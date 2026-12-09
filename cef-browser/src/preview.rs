@@ -116,6 +116,9 @@ struct State {
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
     session_restore_guard: Cell<bool>,
+    work_tabs: RefCell<BTreeSet<TabId>>,
+    work_ready: Cell<bool>,
+    work_failed: Cell<bool>,
     last_tab_committed: Cell<bool>,
     profile: RefCell<Option<Profile>>,
     private: RefCell<std::collections::BTreeSet<TabId>>,
@@ -193,7 +196,7 @@ impl State {
             _=>{}
         }
     }
-    fn sync_chrome(&self){self.refresh_recent();let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}}
+    fn sync_chrome(&self){self.refresh_recent();let c=self.chrome.borrow().clone();if let Some(c)=c{c.sync(self);}self.show_work_status();}
     pub(super) fn active_tab(&self) -> Option<TabId> {
         self.tabs.borrow().active()
     }
@@ -457,7 +460,7 @@ impl State {
         let id = self.tabs.borrow_mut().create(url);
         if private {
             self.private.borrow_mut().insert(id);
-        }
+        } else if self.session_restore_guard.get() && self.work_ready.get(){self.work_tabs.borrow_mut().insert(id);}
         self.select(id);
     }
 
@@ -467,6 +470,12 @@ impl State {
 
     fn initial_tabs(self: &Shared<Self>) {
         let restored=self.profile.borrow().as_ref().map(Profile::restore_windows).unwrap_or_default();
+        if self.home!=BLANK_TAB {
+            // Explicit launch URL is not a failed restoration; retain the old session.
+            self.session_restore_guard.set(!restored.is_empty());
+            self.work_ready.set(true);
+            self.add();return;
+        }
         if !restored.is_empty(){
             self.session_restore_guard.set(true);
             let supported=self.home==BLANK_TAB && restored.iter().map(|w|w.tabs.len()).sum::<usize>()<=MAX_TABS
@@ -495,13 +504,23 @@ impl State {
                         if !self.views.borrow().contains_key(&id){complete=false;break;}
                     }
                     if complete{self.session_restore_guard.set(false);self.persist_session();}
-                    else{self.report_session_preserved();}
+                    else{self.work_ready.set(true);self.report_session_preserved();}
                     return;
                 }
             }
             self.report_session_preserved();
         }
         self.add();
+        self.work_ready.set(true);
+        if self.session_restore_guard.get(){if let Some(id)=self.active_tab(){if !self.policy_private(id){self.work_tabs.borrow_mut().insert(id);}}}
+    }
+
+    fn show_work_status(&self){
+        let count=self.profile.borrow().as_ref().map_or(0,Profile::work_checkpoint_count);
+        if !self.session_restore_guard.get() && count==0{return;}
+        let original=if self.session_restore_guard.get(){if self.home==BLANK_TAB{"복원 보류 · 기존 저장본 보존"}else{"지정 URL 시작 · 기존 저장본 보존"}}else{"기존 세션"};
+        let status=if self.work_failed.get(){"별도 작업본 저장 실패"}else{"별도 작업본"};
+        if let Some(window)=self.window.borrow().as_ref(){window.set_title(Some(&CefString::from(format!("Hwigoat Rust | {original} | {status} {count}개 (프로필/session-work)").as_str())));}
     }
 
     fn report_session_preserved(&self){
@@ -510,13 +529,15 @@ impl State {
         if let Some(window)=self.window.borrow().as_ref(){window.set_title(Some(&CefString::from("Hwigoat Rust | 세션 복원 보류 - 원본 보존")));}
     }
 
-    fn session_snapshot(&self) -> Vec<WindowSession> {
+    fn session_snapshot(&self) -> Vec<WindowSession> {self.session_snapshot_filtered(false)}
+    fn session_snapshot_filtered(&self,work_only:bool) -> Vec<WindowSession> {
         let tabs=self.tabs.borrow();
         let captions=self.captions.borrow();
         let routes=self.window_routes.borrow();
         let detached=self.detached.borrow();
         let mut windows:BTreeMap<WindowId,WindowSession>=BTreeMap::new();
         for (id,tab) in tabs.iter(){
+            if work_only && !self.work_tabs.borrow().contains(&id){continue;}
             if self.policy_private(id)||!beta_profile::durable_site(tab.url.as_str()){continue;}
             let wid=if detached.contains_key(&id){
                 let Some(wid)=routes.iter().find(|(_,r)|r.active==id).map(|(wid,_)|*wid) else{continue;};
@@ -530,13 +551,21 @@ impl State {
     }
 
     fn persist_session(&self) {
-        if self.session_restore_guard.get(){return;}
+        if self.session_restore_guard.get(){
+            if !self.work_ready.get(){return;}
+            let snapshot=self.session_snapshot_filtered(true);
+            if snapshot.is_empty(){return;}
+            let result=self.profile.borrow_mut().as_mut().map(|p|p.checkpoint_work(snapshot));
+            self.work_failed.set(matches!(result,Some(Err(_))));
+            self.show_work_status();
+            return;
+        }
         let snapshot=self.session_snapshot();
         if let Some(profile)=self.profile.borrow_mut().as_mut(){profile.set_windows(snapshot);}
     }
 
     fn commit_before_close(&self, session: Vec<WindowSession>) -> bool {
-        if self.session_restore_guard.get(){return true;}
+        if self.session_restore_guard.get(){self.persist_session();return !self.work_failed.get();}
         let result = {
             let mut profile = self.profile.borrow_mut();
             profile.as_mut().map(|p| p.commit_windows(session))
@@ -2240,6 +2269,9 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
         session_restore_guard: Cell::new(false),
+        work_tabs: RefCell::default(),
+        work_ready: Cell::new(false),
+        work_failed: Cell::new(false),
         last_tab_committed: Cell::new(false),
         profile: RefCell::new(profile),
         private: RefCell::default(),
