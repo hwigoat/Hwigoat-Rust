@@ -790,7 +790,8 @@ impl State {
                 view.request_focus();
                 return;
             }
-            if let Some(frame)=self.views.borrow().get(&id).and_then(|v|v.browser()).and_then(|b|b.main_frame()) {
+            let frame=self.views.borrow().get(&id).and_then(|v|v.browser()).and_then(|b|b.main_frame());
+            if let Some(frame)=frame {
                 frame.load_url(Some(&CefString::from(url.as_str())));
             }
             return;
@@ -1458,6 +1459,10 @@ wrap_display_handler! {
             let Some(url) = url.and_then(|s| content_address(&s.to_string())) else { return };
             let active = self.state.tabs.borrow().active() == Some(self.id);
             if active && !self.state.omnibox.editing.get() { self.state.set_address(if url.as_str() == BLANK_TAB { "" } else { url.as_str() }); }
+            let detached_address=self.state.window_routes.borrow().values().find(|r|r.active==self.id).map(|r|r.address.clone());
+            if let Some(address)=detached_address {
+                if address.has_focus()==0 {address.set_text(Some(&CefString::from(if url.as_str()==BLANK_TAB {""}else{url.as_str()})));}
+            }
             let changed = self.state.tabs.borrow().get(self.id).is_some_and(|tab| tab.url != url);
             if changed { self.state.visuals.borrow_mut().clear_workflow(self.id); }
             let blank=url.as_str()==BLANK_TAB;
