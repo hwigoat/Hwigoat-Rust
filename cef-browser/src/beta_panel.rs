@@ -26,6 +26,8 @@ pub(super) struct NativePanel {
     download_labels: RefCell<BTreeMap<u32, LabelButton>>,
     reveal_buttons: RefCell<BTreeMap<u32, (LabelButton, bool, bool)>>,
     update_label: RefCell<Option<LabelButton>>,
+    check_update_button: RefCell<Option<LabelButton>>,
+    update_unavailable: Cell<Option<&'static str>>,
     restart_button: RefCell<Option<LabelButton>>,
     clear_armed: Cell<bool>,
     visible_links: RefCell<Vec<String>>,
@@ -96,6 +98,8 @@ impl NativePanel {
         self.download_labels.borrow_mut().clear();
         self.reveal_buttons.borrow_mut().clear();
         self.update_label.borrow_mut().take();
+        self.check_update_button.borrow_mut().take();
+        self.update_unavailable.set(None);
         self.restart_button.borrow_mut().take();
         self.visible_links.borrow_mut().clear();
         if let Some(root)=root { root.remove_all_child_views(); }
@@ -182,12 +186,16 @@ impl NativePanel {
                     append(&rows, &label);
                     self.update_label.replace(Some(label));
                 }
-                super::append_button(
-                    state,
-                    &rows,
-                    "서명된 개발판 업데이트 확인",
-                    Action::CheckUpdate,
-                );
+                self.update_unavailable.set(state.update.borrow().unavailable_reason());
+                let mut check = super::ToolbarButton::new(state.clone(), Action::CheckUpdate);
+                if let Some(button) = label_button_create(
+                    Some(&mut check),
+                    Some(&CefString::from("서명된 개발판 업데이트 확인")),
+                ) {
+                    state.style_native_button(&button,None);
+                    append(&rows, &button);
+                    self.check_update_button.replace(Some(button));
+                }
                 let mut delegate = super::ToolbarButton::new(state.clone(), Action::RestartUpdate);
                 if let Some(button) = label_button_create(
                     Some(&mut delegate),
@@ -368,18 +376,38 @@ impl NativePanel {
     }
 
     pub(super) fn refresh_update(&self, state: &State) {
+        if self.section.get() != Some(Section::Settings) { return; }
         let update = state.update.borrow();
+        let snapshot = update.snapshot();
+        let preview = state.fixture_origin.is_none() && state.chrome.borrow().is_none()
+            && state.profile.borrow().as_ref().is_some_and(super::beta_profile::Profile::is_preview);
+        let reason = if !preview {
+            Some("이 프로필에서는 개발판 업데이트를 사용할 수 없습니다.")
+        } else {
+            self.update_unavailable.get()
+        };
+        let busy = update.is_checking();
+        let available = reason.is_none() && !busy;
         if let Some(label) = self.update_label.borrow().as_ref() {
-            let snapshot = update.snapshot();
-            let status = if state.profile.borrow().as_ref().is_some_and(super::beta_profile::Profile::is_preview) {
-                snapshot.status.as_str()
+            let status = if busy || snapshot.can_restart() {
+                match reason {
+                    Some(reason) => format!("{} · {reason}", snapshot.status),
+                    None => snapshot.status.clone(),
+                }
+            } else if let Some(reason) = reason {
+                reason.to_owned()
+            } else if snapshot.phase == super::beta_update::UpdatePhase::Unavailable {
+                format!("{} · 업데이트 확인을 다시 시도할 수 있습니다.", snapshot.status)
             } else {
-                "이 프로필에서는 개발판 업데이트를 사용할 수 없습니다."
+                snapshot.status.clone()
             };
             label.set_text(Some(&CefString::from(format!("자동 패치 상태 · {status}").as_str())));
         }
+        if let Some(button) = self.check_update_button.borrow().as_ref() {
+            button.set_enabled(i32::from(available));
+        }
         if let Some(button) = self.restart_button.borrow().as_ref() {
-            button.set_enabled(i32::from(update.snapshot().can_restart()));
+            button.set_enabled(i32::from(available && snapshot.can_restart()));
         }
     }
 
@@ -399,6 +427,8 @@ impl NativePanel {
         self.reveal_buttons.borrow_mut().clear();
         self.download_button.borrow_mut().take();
         self.update_label.borrow_mut().take();
+        self.check_update_button.borrow_mut().take();
+        self.update_unavailable.set(None);
         self.restart_button.borrow_mut().take();
         self.root.borrow_mut().take();
     }
