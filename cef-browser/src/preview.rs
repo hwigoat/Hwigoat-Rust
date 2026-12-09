@@ -1051,9 +1051,34 @@ impl State {
         true
     }
 
+    fn add_window_tab(self:&Shared<Self>,wid:WindowId){
+        if wid==MAIN_WINDOW || self.fixture_origin.is_some(){return;}
+        let Some(active)=self.window_active(wid)else{return;};
+        if self.policy_private(active){return;}
+        let Some(window)=self.detached.borrow().get(&active).cloned()else{return;};
+        let Some(address)=self.window_routes.borrow().get(&wid).map(|r|r.address.clone())else{return;};
+        if self.tabs.borrow().iter().count()>=MAX_TABS{
+            window.set_title(Some(&CefString::from(format!("Hwigoat Rust | 탭 한도 ({MAX_TABS})").as_str())));
+            return;
+        }
+        let id=self.tabs.borrow_mut().create(content_address(BLANK_TAB).expect("static blank URL"));
+        self.last_tab_committed.set(false);
+        self.captions.borrow_mut().insert(id,"새 탭".into());
+        self.detached.borrow_mut().insert(id,window.clone());
+        if let Some(route)=self.window_routes.borrow_mut().get_mut(&wid){route.tabs.push(id);}
+        if self.session_restore_guard.get() && self.work_ready.get(){self.work_tabs.borrow_mut().insert(id);}
+        // The existing selection path does not create a BrowserView for BLANK_TAB.
+        if self.select_window_tab(wid,id){
+            window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
+            address.request_focus();
+            self.sync_chrome();
+        }
+    }
+
     fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
         let Some(id)=self.window_active(window) else{return;};
         if window==MAIN_WINDOW {self.act(action);return;}
+        if matches!(action,Action::Add){self.add_window_tab(window);return;}
         if let Action::Select(id)=action{self.select_window_tab(window,id);return;}
         let Some((body,address))=self.window_routes.borrow().get(&window).map(|r|(r.body.clone(),r.address.clone())) else{return;};
         if matches!(action,Action::Navigate) {
@@ -2007,6 +2032,12 @@ wrap_window_delegate! {
                 let mut d=WindowCommand::new(self.state.clone(),self.wid,Action::Navigate);
                 let Some(go)=label_button_create(Some(&mut d),Some(&CefString::from("이동"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&go)));
+                let mut add=WindowCommand::new(self.state.clone(),self.wid,Action::Add);
+                let Some(plus)=label_button_create(Some(&mut add),Some(&CefString::from("＋")))else{return;};
+                plus.set_accessible_name(Some(&CefString::from("새 탭")));
+                plus.set_tooltip_text(Some(&CefString::from("새 탭 (Ctrl+T)")));
+                bar.add_child_view(Some(&mut View::from(&plus)));
+                window.set_accelerator(102,b'T' as i32,0,1,0,1);
                 let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
                 let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&return_button)));
@@ -2018,6 +2049,11 @@ wrap_window_delegate! {
                 self.state.live_windows.borrow_mut().insert(self.wid);
                 window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
             }
+        }
+        fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
+            if command_id!=102{return 0;}
+            self.state.route_window(self.wid,Action::Add);
+            1
         }
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
             if window.is_none(){return 0;}
