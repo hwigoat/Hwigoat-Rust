@@ -119,6 +119,17 @@ impl UpdateController {
         &self.snapshot
     }
 
+    // Presentation-only availability check, using the same configured helper as start().
+    pub(crate) fn unavailable_reason(&self) -> Option<&'static str> {
+        if self.state_path.is_none() || self.helper.is_none() {
+            Some("이 개발판에서는 자동 패치를 사용할 수 없습니다.")
+        } else if !self.helper.as_ref().is_some_and(|helper| helper.is_file()) {
+            Some("개발판 업데이터 실행 파일이 없습니다.")
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn is_checking(&self) -> bool {
         self.operation.is_some()
     }
