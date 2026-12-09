@@ -226,6 +226,19 @@ impl State {
         }
     }
 
+    pub(super) fn release_closed_pip(&self, id: TabId, ticket: &Shared<()>) {
+        let removed = {
+            let mut sessions = self.pip_controllers.borrow_mut();
+            if sessions.get(&id).is_some_and(|controller| controller.can_release(ticket)) {
+                sessions.remove(&id)
+            } else {
+                None
+            }
+        };
+        // Release the CEF registration outside the map borrow and observer callback.
+        drop(removed);
+    }
+
     fn toggle_pip(self: &Shared<Self>) {
         let Some(id) = self.active_tab() else { return };
         let Some(host) = self.active_browser().and_then(|b| b.host()) else {
