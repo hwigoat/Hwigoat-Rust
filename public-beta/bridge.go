@@ -72,7 +72,7 @@ func verifyBetaTree(bundle *zip.Reader,dest string) error{
 // Only released legacy browser lineages supported by this transition.
 func supportedLegacyBetaVersion(version string)bool{
     switch version{
-    case "1.2.4","1.2.5","1.2.6","261208_1.2.6b": return true
+    case "1.2.4","1.2.5","1.2.6","261208_1.2.6b","261209_1.2.6b": return true
     default: return false
     }
 }
@@ -149,7 +149,7 @@ func runBetaBridge()error{
     root,e:=makeBetaDirs(local,"HwigoatRustSetup");if e!=nil{return e}
     unlock,e:=acquireSetupLock(root);if e!=nil{return e};defer unlock()
     prior:=recordedVersion(root)
-    if automatic&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta automatic upgrade requires supported 1.2.4, 1.2.5, 1.2.5b, or 1.2.5C")}
+    if automatic&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta automatic upgrade requires supported 1.2.4, 1.2.5, 1.2.5b, 1.2.5C, or 1.2.5d")}
     if prior!=""&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta will not replace this installed version")}
     if !automatic&&prior==""{
         for _,p:=range installTargets(filepath.Join(local,"Programs","Hwigoat Rust")){
