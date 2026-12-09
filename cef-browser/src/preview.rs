@@ -322,6 +322,11 @@ impl State {
     }
 
     fn navigate_committed(self: &Shared<Self>, url: url::Url) {
+        if let Some(id) = self.active_tab() && self.defer_empty_content(id) {
+            let chrome = self.chrome.borrow().clone();
+            if let Some(chrome) = chrome { chrome.begin_navigation(self, url); }
+            return;
+        }
         let Some(browser) = self.active_browser() else {
             return;
         };
@@ -613,26 +618,13 @@ impl State {
         frame.execute_java_script(Some(&script), None, 0);
     }
 
-    fn select(self: &Shared<Self>, id: TabId) {
-        if self.panel.section.get().is_some() {
-            self.page_panel(None);
+    // Materialize only on demand; never discard an existing content view.
+    fn ensure_content_view(self: &Shared<Self>, id: TabId) -> bool {
+        if self.views.borrow().contains_key(&id) {
+            return true;
         }
-        let already_active = self.active_tab() == Some(id);
-        if !already_active {
-            self.exit_page_fullscreen();
-        }
-        let Some(need_view) = self
-            .tabs
-            .borrow_mut()
-            .activate(id, self.started.elapsed().as_millis() as u64)
-        else {
-            return;
-        };
-        if !already_active {
-            self.with_metrics(|ledger| ledger.start(id, need_view));
-        }
-        let content = self.content.borrow().clone();
-        if need_view && let Some(content) = content.as_ref() {
+        let Some(content) = self.content.borrow().clone() else { return false; };
+        {
             let url = self
                 .tabs
                 .borrow()
@@ -646,7 +638,7 @@ impl State {
                     request_context_create_context(Some(&RequestContextSettings::default()), None);
                 if context.is_none() {
                     self.set_address("Could not create private site context");
-                    return;
+                    return false;
                 }
                 context
             } else {
@@ -675,8 +667,42 @@ impl State {
                 self.failed.set(true);
                 self.set_address("CEF view creation failed");
                 self.with_metrics(|ledger| ledger.stop_if_tab(id, "view_failed"));
-                return;
+                return false;
             }
+        }
+        true
+    }
+
+    fn defer_empty_content(&self, id: TabId) -> bool {
+        self.chrome.borrow().is_some()
+            && !self.policy_private(id)
+            && self.smoke_marker.borrow().is_none()
+            && self.metrics.borrow().is_none()
+            && self.tabs.borrow().get(id).is_some_and(|tab| tab.url.as_str() == BLANK_TAB)
+            && !self.views.borrow().contains_key(&id)
+    }
+
+    fn select(self: &Shared<Self>, id: TabId) {
+        if self.panel.section.get().is_some() {
+            self.page_panel(None);
+        }
+        let already_active = self.active_tab() == Some(id);
+        if !already_active {
+            self.exit_page_fullscreen();
+        }
+        let Some(need_view) = self
+            .tabs
+            .borrow_mut()
+            .activate(id, self.started.elapsed().as_millis() as u64)
+        else {
+            return;
+        };
+        if !already_active {
+            self.with_metrics(|ledger| ledger.start(id, need_view));
+        }
+        let content = self.content.borrow().clone();
+        if need_view && !self.defer_empty_content(id) && !self.ensure_content_view(id) {
+            return;
         }
         let views: Vec<_> = self
             .views
@@ -701,6 +727,9 @@ impl State {
                 panel.layout();
             }
             view.request_focus();
+        }
+        if self.defer_empty_content(id) {
+            if let Some(chrome) = self.chrome.borrow().as_ref() { chrome.focus(); }
         }
         if !already_active
             && !need_view
@@ -943,6 +972,11 @@ impl State {
                         .and_then(Profile::home)
                         .map(str::to_owned);
                     let safe = home.as_deref().unwrap_or(BLANK_TAB);
+                    if let Some(id) = self.active_tab() && self.defer_empty_content(id) {
+                        if let Some(url) = web_address(safe) { self.navigate_committed(url); }
+                        else { self.page_panel(None); }
+                        return;
+                    }
                     if let Some(frame) = self.active_browser().and_then(|b| b.main_frame()) {
                         self.page_panel(None);
                         frame.load_url(Some(&CefString::from(safe)));
