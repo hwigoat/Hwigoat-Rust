@@ -534,12 +534,12 @@ impl State {
             if supported {
                 let mut selected=None;
                 let mut secondary=Vec::new();
-                for (wi,w) in restored.iter().enumerate(){
+                for (wi,w) in restored.into_iter().enumerate(){
                     let mut group=Vec::new();
-                    for (i,item) in w.tabs.iter().enumerate(){
+                    for (i,item) in w.tabs.into_iter().enumerate(){
                         let Some(url)=web_address(&item.url) else{return;};
                         let id=self.tabs.borrow_mut().create(url);
-                        self.captions.borrow_mut().insert(id,item.title.clone());
+                        self.captions.borrow_mut().insert(id,item.title);
                         if wi==0 && i==w.active{selected=Some(id);}
                         if wi!=0{group.push(id);}
                     }
