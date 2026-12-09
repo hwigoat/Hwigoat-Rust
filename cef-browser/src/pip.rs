@@ -158,7 +158,7 @@ wrap_dev_tools_message_observer! {
                 state.pip_status(self.tab, "Video PIP unavailable", None);
                 return;
             };
-            if work.phase != Phase::Toggle && state.active_tab() != Some(self.tab) {
+            if work.phase != Phase::Toggle && !state.pip_source_active(work.source_window, self.tab) {
                 state.pip_status(self.tab, "Video PIP canceled after tab switch", None);
                 return;
             }
