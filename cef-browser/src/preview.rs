@@ -115,6 +115,7 @@ struct State {
     closed_tabs: RefCell<Vec<Entry>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
+    session_restore_guard: Cell<bool>,
     last_tab_committed: Cell<bool>,
     profile: RefCell<Option<Profile>>,
     private: RefCell<std::collections::BTreeSet<TabId>>,
@@ -465,64 +466,80 @@ impl State {
     }
 
     fn initial_tabs(self: &Shared<Self>) {
-        if self.home == BLANK_TAB {
-            let restored = self.profile.borrow().as_ref().and_then(Profile::restore);
-            let mut selected = None;
-            if let Some(session) = restored {
-                for (idx, item) in session.tabs.iter().take(MAX_TABS).enumerate() {
-                    if beta_profile::durable_site(&item.url)
-                        && let Some(url) = web_address(&item.url)
-                    {
-                        let id = self.tabs.borrow_mut().create(url);
-                        self.captions.borrow_mut().insert(id, item.title.clone());
-                        if selected.is_none() || idx <= session.active {
-                            selected = Some(id);
-                        }
+        let restored=self.profile.borrow().as_ref().map(Profile::restore_windows).unwrap_or_default();
+        if !restored.is_empty(){
+            self.session_restore_guard.set(true);
+            let supported=self.home==BLANK_TAB && restored.iter().map(|w|w.tabs.len()).sum::<usize>()<=MAX_TABS
+                && !restored[0].tabs.is_empty() && restored.iter().skip(1).all(|w|w.tabs.len()==1)
+                && restored.iter().all(|w|w.active<w.tabs.len() && w.tabs.iter().all(|e|beta_profile::durable_site(&e.url)&&web_address(&e.url).is_some()));
+            if supported {
+                let mut selected=None;
+                let mut secondary=Vec::new();
+                for (wi,w) in restored.iter().enumerate(){
+                    for (i,item) in w.tabs.iter().enumerate(){
+                        let Some(url)=web_address(&item.url) else{return;};
+                        let id=self.tabs.borrow_mut().create(url);
+                        self.captions.borrow_mut().insert(id,item.title.clone());
+                        if wi==0 && i==w.active{selected=Some(id);}
+                        if wi!=0{secondary.push(id);}
                     }
                 }
+                if let Some(id)=selected{
+                    self.initial_pending.set(false);
+                    self.select(id);
+                    let mut complete=true;
+                    for id in secondary{
+                        if !self.detach_tab(id){complete=false;break;}
+                        let wid=self.window_routes.borrow().iter().find(|(_,r)|r.active==id).map(|(wid,_)|*wid);
+                        if let Some(wid)=wid{self.route_window(wid,Action::Navigate);}
+                        if !self.views.borrow().contains_key(&id){complete=false;break;}
+                    }
+                    if complete{self.session_restore_guard.set(false);self.persist_session();}
+                    else{self.report_session_preserved();}
+                    return;
+                }
             }
-            if let Some(id) = selected {
-                self.initial_pending.set(false);
-                self.select(id);
-                return;
-            }
+            self.report_session_preserved();
         }
         self.add();
     }
 
-    fn session_snapshot(&self) -> WindowSession {
-        let tabs = self.tabs.borrow();
-        let captions = self.captions.borrow();
-        let private = self.private.borrow();
-        let mut session = WindowSession {
-            tabs: Vec::new(),
-            active: 0,
-        };
-        for (id, tab) in tabs.iter() {
-            if private.contains(&id) || !beta_profile::durable_site(tab.url.as_str()) {
-                continue;
-            }
-            if tabs.active() == Some(id) {
-                session.active = session.tabs.len();
-            }
-            session.tabs.push(Entry {
-                url: tab.url.as_str().to_owned(),
-                title: captions.get(&id).cloned().unwrap_or_default(),
-            });
+    fn report_session_preserved(&self){
+        eprintln!("Session restore incomplete; original window snapshot retained");
+        chrome_bridge::trace("session: original snapshot retained");
+        if let Some(window)=self.window.borrow().as_ref(){window.set_title(Some(&CefString::from("Hwigoat Rust | 세션 복원 보류 - 원본 보존")));}
+    }
+
+    fn session_snapshot(&self) -> Vec<WindowSession> {
+        let tabs=self.tabs.borrow();
+        let captions=self.captions.borrow();
+        let routes=self.window_routes.borrow();
+        let detached=self.detached.borrow();
+        let mut windows:BTreeMap<WindowId,WindowSession>=BTreeMap::new();
+        for (id,tab) in tabs.iter(){
+            if self.policy_private(id)||!beta_profile::durable_site(tab.url.as_str()){continue;}
+            let wid=if detached.contains_key(&id){
+                let Some(wid)=routes.iter().find(|(_,r)|r.active==id).map(|(wid,_)|*wid) else{continue;};
+                wid
+            }else{MAIN_WINDOW};
+            let session=windows.entry(wid).or_insert_with(||WindowSession{tabs:vec![],active:0});
+            if (wid==MAIN_WINDOW && tabs.active()==Some(id)) || routes.get(&wid).is_some_and(|r|r.active==id){session.active=session.tabs.len();}
+            session.tabs.push(Entry{url:tab.url.as_str().to_owned(),title:captions.get(&id).cloned().unwrap_or_default()});
         }
-        session
+        windows.into_values().collect()
     }
 
     fn persist_session(&self) {
-        if let Some(profile) = self.profile.borrow_mut().as_mut() {
-            profile.set_session(self.session_snapshot());
-        }
+        if self.session_restore_guard.get(){return;}
+        let snapshot=self.session_snapshot();
+        if let Some(profile)=self.profile.borrow_mut().as_mut(){profile.set_windows(snapshot);}
     }
 
-    fn commit_before_close(&self, session: WindowSession) -> bool {
+    fn commit_before_close(&self, session: Vec<WindowSession>) -> bool {
+        if self.session_restore_guard.get(){return true;}
         let result = {
             let mut profile = self.profile.borrow_mut();
-            profile.as_mut().map(|p| p.commit_session(session))
+            profile.as_mut().map(|p| p.commit_windows(session))
         };
         if let Some(Err(e)) = result {
             eprintln!("Could not save session before closing: {e}");
@@ -1013,6 +1030,7 @@ impl State {
         window.show();
         window.layout();
         if let Some(view)=view.as_ref(){view.request_focus();}
+        self.persist_session();
         true
     }
 
@@ -1075,7 +1093,7 @@ impl State {
         let Some(entry) = entry else { return };
         if next.is_none() {
             let empty = WindowSession { tabs: Vec::new(), active: 0 };
-            if !self.commit_before_close(empty) {
+            if !self.commit_before_close(vec![empty]) {
                 return;
             }
             self.last_tab_committed.set(true);
@@ -1402,7 +1420,7 @@ impl State {
                 if let Some(p) = self.profile.borrow_mut().as_mut() {
                     match a {
                         Action::ToggleTheme => p.saved.light = !p.saved.light,
-                        Action::ToggleRestore => p.toggle_restore(),
+                        Action::ToggleRestore => {p.toggle_restore();if !p.restore_enabled(){self.session_restore_guard.set(false);p.set_windows(vec![]);}},
                         Action::ToggleAutoUpdate => p.toggle_installed_auto_update(),
                         _ => {}
                     }
@@ -2221,6 +2239,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         closed_tabs: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
+        session_restore_guard: Cell::new(false),
         last_tab_committed: Cell::new(false),
         profile: RefCell::new(profile),
         private: RefCell::default(),
