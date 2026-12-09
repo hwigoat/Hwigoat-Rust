@@ -155,9 +155,9 @@ impl Chrome {
         if panel || full || state.recent_tab.get()!=Some(active) { state.hide_recent(); }
         let visuals=state.visuals.borrow();
         let rows:Vec<Value>=tabs.iter().filter(|(id,_)|!state.detached.borrow().contains_key(id)).map(|(id,t)|{
-            let host=views.get(&id).and_then(|v|v.browser()).and_then(|b|b.host());
-            let muted=host.as_ref().is_some_and(|h|h.is_audio_muted()!=0);
-            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident&&t.url.as_str()!=BLANK_TAB,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
+            let audio=state.tab_muted(super::MAIN_WINDOW,id);
+            let muted=audio.unwrap_or(false);
+            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident&&t.url.as_str()!=BLANK_TAB,"muted":muted,"playing":false,"audio_unsupported":audio.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
         }).collect();
         let data=profile.as_ref().filter(|_|!private);
         let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
@@ -315,7 +315,7 @@ impl Chrome {
             },
             "download_preview"=>{self.drawer.set(0);state.toggle_recent();},
             "download_preview_close"=>{state.hide_recent();},
-            "mute_tab"=>if let Some(host)=state.views.borrow().get(&target).and_then(|v|v.browser()).and_then(|b|b.host()){host.set_audio_muted(i32::from(host.is_audio_muted()==0));},
+            "mute_tab"=>state.toggle_tab_mute(super::MAIN_WINDOW,target),
             "zoom_in"|"zoom_out"|"zoom_reset"=>if let Some(host)=state.active_browser().and_then(|b|b.host()){let z=host.zoom_level();host.set_zoom_level(match action{"zoom_in"=>(z+0.5).min(5.0),"zoom_out"=>(z-0.5).max(-5.0),_=>0.0});},
             "delete_bookmark"|"delete_history"|"clear_history"|"delete_shortcut" if !state.policy_private(active)=>{
                 if let Some(p)=state.profile.borrow_mut().as_mut(){
