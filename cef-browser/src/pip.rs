@@ -25,12 +25,13 @@ struct Pending {
 
 pub(super) struct Controller {
     _registration: Registration,
+    browser_id: i32,
     pending: Shared<Cell<Option<Pending>>>,
     cleanup: Shared<RefCell<Option<Shared<()>>>>,
 }
 
 impl Controller {
-    pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost) -> Option<Self> {
+    pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost, browser_id: i32) -> Option<Self> {
         let pending = Shared::new(Cell::new(None));
         let cleanup = Shared::new(RefCell::new(None));
         let mut observer = ResultObserver::new(state, tab, pending.clone(), cleanup.clone());
@@ -39,6 +40,7 @@ impl Controller {
             pending,
             cleanup,
             _registration: registration,
+            browser_id,
         })
     }
 
@@ -51,7 +53,8 @@ impl Controller {
         self.pending.get().is_none() && self.cleanup.borrow().as_ref().is_some_and(|current| Shared::ptr_eq(current, ticket))
     }
 
-    pub(super) fn start(&self, host: &BrowserHost, source_window: WindowId) -> bool {
+    pub(super) fn start(&self, host: &BrowserHost, source_window: WindowId, browser_id: i32) -> bool {
+        if self.browser_id != browser_id { return false; }
         self.cleanup.borrow_mut().take();
         self.pending.get().is_none()
             && send(host, &self.pending, Phase::Frame, source_window, "Page.getFrameTree", None)
