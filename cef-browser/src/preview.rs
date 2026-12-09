@@ -102,6 +102,9 @@ pub(super) type WindowId = u64;
 const MAIN_WINDOW: WindowId = 1;
 struct WindowRoute {
     tabs: Vec<TabId>,
+    owner: Window,
+    tab_buttons: BTreeMap<TabId, (LabelButton, LabelButton, String)>,
+    button_order: Vec<TabId>,
     strip: Panel,
     close_notice: Panel,
     close_notice_text: LabelButton,
@@ -997,6 +1000,8 @@ impl State {
             if !live.remove(&wid) { return; }
             live.is_empty()
         };
+        let route=self.window_routes.borrow_mut().remove(&wid);
+        drop(route);
         if last {
             self.clear();
             quit_message_loop();
@@ -1128,24 +1133,67 @@ impl State {
         current.set_audio_muted(i32::from(!muted));
     }
     fn redraw_window_tabs(self:&Shared<Self>,wid:WindowId){
-        let Some((strip,members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.strip.clone(),r.tabs.clone(),r.active))else{return;};
-        strip.remove_all_child_views();
-        for id in members{
+        if wid==MAIN_WINDOW || !self.live_windows.borrow().contains(&wid){return;}
+        let Some((strip,owner,members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.strip.clone(),r.owner.clone(),r.tabs.clone(),r.active))else{return;};
+        let members:Vec<_>=members.into_iter().filter(|id|{
+            self.tabs.borrow().get(*id).is_some() && !self.policy_private(*id)
+                && self.detached.borrow().get(id).is_some_and(|window|{
+                    View::from(window).is_same(Some(&mut View::from(&owner)))!=0
+                })
+        }).collect();
+        let mut routes=self.window_routes.borrow_mut();
+        let Some(route)=routes.get_mut(&wid)else{return;};
+        let stale:Vec<_>=route.tab_buttons.keys().copied().filter(|id|!members.contains(id)).collect();
+        let mut changed=false;
+        for id in stale{
+            if let Some((button,close,_))=route.tab_buttons.remove(&id){
+                strip.remove_child_view(Some(&mut View::from(&button)));
+                strip.remove_child_view(Some(&mut View::from(&close)));
+                changed=true;
+            }
+            route.button_order.retain(|&member|member!=id);
+        }
+        for &id in &members{
             let title=self.captions.borrow().get(&id).cloned().filter(|t|!t.is_empty()).unwrap_or_else(||"탭".into());
             let label=if id==active{format!("[{title}]")}else{title};
+            if let Some((button,close,previous))=route.tab_buttons.get_mut(&id){
+                if *previous!=label{
+                    button.set_text(Some(&CefString::from(label.as_str())));
+                    button.set_accessible_name(Some(&CefString::from(label.as_str())));
+                    close.set_accessible_name(Some(&CefString::from(format!("탭 닫기: {label}").as_str())));
+                    *previous=label;
+                    changed=true;
+                }
+                continue;
+            }
             let mut d=WindowCommand::new(self.clone(),wid,Action::Select(id));
-            if let Some(button)=label_button_create(Some(&mut d),Some(&CefString::from(label.as_str()))){
-                button.set_accessible_name(Some(&CefString::from(label.as_str())));
-                strip.add_child_view(Some(&mut View::from(&button)));
-            }
-            let mut close=WindowCommand::new(self.clone(),wid,Action::CloseTab(id));
-            if let Some(button)=label_button_create(Some(&mut close),Some(&CefString::from("×"))){
-                button.set_accessible_name(Some(&CefString::from(format!("탭 닫기: {label}").as_str())));
-                button.set_tooltip_text(Some(&CefString::from("탭 닫기 (Ctrl+W)")));
-                strip.add_child_view(Some(&mut View::from(&button)));
-            }
+            let mut closer=WindowCommand::new(self.clone(),wid,Action::CloseTab(id));
+            let Some(button)=label_button_create(Some(&mut d),Some(&CefString::from(label.as_str())))else{continue;};
+            let Some(close)=label_button_create(Some(&mut closer),Some(&CefString::from("×")))else{continue;};
+            button.set_accessible_name(Some(&CefString::from(label.as_str())));
+            close.set_accessible_name(Some(&CefString::from(format!("탭 닫기: {label}").as_str())));
+            close.set_tooltip_text(Some(&CefString::from("탭 닫기 (Ctrl+W)")));
+            strip.add_child_view(Some(&mut View::from(&button)));
+            strip.add_child_view(Some(&mut View::from(&close)));
+            route.tab_buttons.insert(id,(button,close,label));
+            route.button_order.push(id);
+            changed=true;
         }
-        strip.layout();
+        let order:Vec<_>=members.into_iter().filter(|id|route.tab_buttons.contains_key(id)).collect();
+        if route.button_order!=order{
+            // Structural reorder only; retain the same controls and delegates.
+            strip.remove_all_child_views();
+            for id in &order{
+                if let Some((button,close,_))=route.tab_buttons.get(id){
+                    strip.add_child_view(Some(&mut View::from(button)));
+                    strip.add_child_view(Some(&mut View::from(close)));
+                }
+            }
+            route.button_order=order;
+            changed=true;
+        }
+        drop(routes);
+        if changed{strip.layout();}
     }
 
     fn select_window_tab(self:&Shared<Self>,wid:WindowId,id:TabId)->bool{
@@ -1212,8 +1260,16 @@ impl State {
         }
         if matches!(action,Action::Add){self.add_window_tab(window);return;}
         if matches!(action,Action::Close){self.close_window_tab(window,id);return;}
-        if let Action::CloseTab(target)=action{self.close_window_tab(window,target);return;}
-        if let Action::Select(id)=action{self.select_window_tab(window,id);return;}
+        if let Action::CloseTab(target)|Action::Select(target)=action{
+            let owned=self.window_routes.borrow().get(&window).is_some_and(|route|{
+                route.tabs.contains(&target) && self.detached.borrow().get(&target).is_some_and(|owner|{
+                    View::from(owner).is_same(Some(&mut View::from(&route.owner)))!=0
+                })
+            });
+            if !owned || self.policy_private(target) || self.tabs.borrow().get(target).is_none(){return;}
+            if matches!(action,Action::CloseTab(_)){self.close_window_tab(window,target);}else{self.select_window_tab(window,target);}
+            return;
+        }
         if matches!(action,Action::NextTab|Action::PreviousTab){
             let target={
                 let routes=self.window_routes.borrow();
@@ -1305,12 +1361,13 @@ impl State {
         true
     }
 
-    fn remove_window_member(&self,wid:WindowId,id:TabId){
+    fn remove_window_member(self:&Shared<Self>,wid:WindowId,id:TabId){
         if self.window_routes.borrow().get(&wid).is_some_and(|r|r.close_notice_target==Some(id)){self.dismiss_secondary_close_notice(wid);}
         if let Some(r)=self.window_routes.borrow_mut().get_mut(&wid){
             r.tabs.retain(|&member|member!=id);
             if let Some(&next)=r.tabs.first(){r.active=next;}
         }
+        self.redraw_window_tabs(wid);
     }
     fn select_remaining_window(self:&Shared<Self>,wid:WindowId){
         let next=self.window_routes.borrow().get(&wid).and_then(|r|r.tabs.first().copied());
@@ -2236,7 +2293,7 @@ wrap_window_delegate! {
                 window.add_child_view(Some(&mut View::from(&close_notice)));
                 let mut bv=View::from(&body);
                 window.add_child_view(Some(&mut bv));layout.set_flex_for_view(Some(&mut bv),1);
-                self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{tabs:vec![self.id],strip,close_notice,close_notice_text,close_notice_target:None,active:self.id,body,address});
+                self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{tabs:vec![self.id],owner:window.clone(),tab_buttons:BTreeMap::new(),button_order:Vec::new(),strip,close_notice,close_notice_text,close_notice_target:None,active:self.id,body,address});
                 self.state.live_windows.borrow_mut().insert(self.wid);
                 window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
             }
