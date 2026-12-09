@@ -172,13 +172,13 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
     imported.extras.insert(AUTO_UPDATE_ORIGIN.into(), "legacy".into());
     // Open at most the supported number of tabs from the first legacy window.
     // The full original session remains available for recovery.
-    let legacy=if old.windows.is_empty(){vec![WindowSession{tabs:old.tabs.clone(),active:old.active}]}else{old.windows.clone()};
+    let legacy=if old.windows.is_empty(){vec![WindowSession{tabs:old.tabs,active:old.active}]}else{old.windows};
     for source in legacy {
         let mut window=WindowSession{tabs:vec![],active:0};
-        for (index,entry) in source.tabs.iter().enumerate(){
+        for (index,entry) in source.tabs.into_iter().enumerate(){
             if !durable_site(&entry.url){continue;}
             if index<=source.active{window.active=window.tabs.len();}
-            window.tabs.push(Entry{url:entry.url.clone(),title:display_title(&entry.title)});
+            window.tabs.push(Entry{url:entry.url,title:display_title(&entry.title)});
         }
         if !window.tabs.is_empty(){imported.windows.push(window);}
     }
