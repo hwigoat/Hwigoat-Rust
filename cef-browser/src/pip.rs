@@ -155,16 +155,16 @@ wrap_dev_tools_message_observer! {
             self.pending.set(None);
             let Some(state) = self.state.upgrade() else { return };
             let Some(host) = browser.and_then(|b| b.host()) else {
-                state.pip_status(self.tab, "Video PIP unavailable", None);
+                state.pip_status(work.source_window, self.tab, "Video PIP unavailable", None);
                 return;
             };
             if work.phase != Phase::Toggle && !state.pip_source_active(work.source_window, self.tab) {
-                state.pip_status(self.tab, "Video PIP canceled after tab switch", None);
+                state.pip_status(work.source_window, self.tab, "Video PIP canceled after tab switch", None);
                 return;
             }
             let Some(body) = result.filter(|_| success != 0)
                 .and_then(|bytes| serde_json::from_slice::<Json>(bytes).ok()) else {
-                state.pip_status(self.tab, "Video PIP unavailable", None);
+                state.pip_status(work.source_window, self.tab, "Video PIP unavailable", None);
                 return;
             };
             match work.phase {
@@ -172,7 +172,7 @@ wrap_dev_tools_message_observer! {
                 Phase::World if toggle_pip(&host, &self.pending, &body, work.source_window) => {}
                 Phase::Toggle => {
                     let (message, opened) = status(&body);
-                    state.pip_status(self.tab, message, opened);
+                    state.pip_status(work.source_window, self.tab, message, opened);
                     if opened == Some(false) && self.pending.get().is_none() {
                         let ticket = Shared::new(());
                         self.cleanup.replace(Some(ticket.clone()));
@@ -180,13 +180,13 @@ wrap_dev_tools_message_observer! {
                         let _ = post_task(ThreadId::UI, Some(&mut task));
                     }
                 },
-                _ => state.pip_status(self.tab, "Video PIP unavailable", None),
+                _ => state.pip_status(work.source_window, self.tab, "Video PIP unavailable", None),
             }
         }
         fn on_dev_tools_agent_detached(&self, _browser: Option<&mut Browser>) {
             self.cleanup.borrow_mut().take();
-            if self.pending.take().is_some() && let Some(state) = self.state.upgrade() {
-                state.pip_status(self.tab,"Video PIP unavailable", None);
+            if let Some(work) = self.pending.take() && let Some(state) = self.state.upgrade() {
+                state.pip_status(work.source_window, self.tab, "Video PIP unavailable", None);
             }
         }
     }
