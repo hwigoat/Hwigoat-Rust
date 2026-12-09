@@ -1371,9 +1371,52 @@ wrap_focus_handler! {
     }
 }
 
+#[cfg(target_os = "windows")]
+wrap_task! {
+    struct RestoreFromSite { state: std::rc::Weak<State>, id: TabId }
+    impl Task {
+        fn execute(&self) {
+            if let Some(state)=self.state.upgrade() && state.active_tab()==Some(self.id) {
+                state.act(Action::RestoreClosed);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+wrap_keyboard_handler! {
+    struct SiteKeyboard { state: std::rc::Weak<State>, id: TabId }
+    impl KeyboardHandler {
+        fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>,
+            _os_event: Option<&mut cef::sys::MSG>, _keyboard_shortcut: Option<&mut i32>) -> i32 {
+            let Some(event)=event else{return 0;};
+            use cef::sys::cef_event_flags_t as F;
+            const REQUIRED:u32=F::CEF_EVENTFLAG_CONTROL_DOWN.0|F::CEF_EVENTFLAG_SHIFT_DOWN.0;
+            const FORBIDDEN:u32=F::CEF_EVENTFLAG_ALT_DOWN.0|F::CEF_EVENTFLAG_COMMAND_DOWN.0|F::CEF_EVENTFLAG_ALTGR_DOWN.0;
+            if event.type_!=KeyEventType::RAWKEYDOWN || event.is_system_key!=0 ||
+                event.windows_key_code!=b'T' as i32 || event.modifiers&REQUIRED!=REQUIRED ||
+                event.modifiers&FORBIDDEN!=0 {return 0;}
+            let Some(state)=self.state.upgrade()else{return 0;};
+            if state.active_tab()!=Some(self.id){return 0;}
+            // The rendered page does not share the trusted chrome accelerator.
+            // Consume exactly this browser shortcut and defer view creation.
+            if !state.policy_private(self.id) && event.modifiers&F::CEF_EVENTFLAG_IS_REPEAT.0==0 {
+                chrome_bridge::trace("restore: site shortcut");
+                let mut task=RestoreFromSite::new(self.state.clone(),self.id);
+                let _=post_task(ThreadId::UI,Some(&mut task));
+            }
+            1
+        }
+    }
+}
+
 wrap_client! {
     struct LabClient { state: Shared<State>, id: TabId }
     impl Client {
+        #[cfg(target_os = "windows")]
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(SiteKeyboard::new(Shared::downgrade(&self.state),self.id))
+        }
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(RecentSiteFocus::new(Shared::downgrade(&self.state),self.id))
         }
@@ -1519,7 +1562,7 @@ wrap_window_delegate! {
                 108 => Action::BookmarkActive,
                 109 => Action::AddPrivate,
                 110 => Action::BrowserFullscreen,
-                112 => Action::RestoreClosed,
+                112 => { chrome_bridge::trace("restore: window accelerator"); Action::RestoreClosed },
                 111 if self.state.page_fullscreen.get().is_some() => Action::ExitPageFullscreen,
                 111 if self.state.panel.section.get().is_some()=>Action::ClosePanel,
                 111 if self.state.manual_fullscreen.get()=>Action::BrowserFullscreen,
