@@ -462,9 +462,11 @@ mod resource_tests{
     #[test]
     fn recovery_at_capacity_keeps_the_last_closed_tab() {
         let entry = |url: &str| Entry { url: url.into(), title: String::new() };
-        let mut closed = vec![entry("https://example.org/first"), entry("https://example.org/last")];
+        let mut closed = super::super::ClosedTabs::default();
+        closed.push(entry("https://example.org/first"));
+        closed.push(entry("https://example.org/last"));
         assert!(super::super::take_closed_url(&mut closed, super::super::MAX_TABS).is_none());
-        assert_eq!(closed.len(), 2);
+        assert_eq!(closed.entries.len(), 2);
         assert_eq!(super::super::take_closed_url(&mut closed, super::super::MAX_TABS - 1).unwrap().path(), "/last");
         assert_eq!(super::super::take_closed_url(&mut closed, 1).unwrap().path(), "/first");
         assert!(super::super::take_closed_url(&mut closed, 1).is_none());
