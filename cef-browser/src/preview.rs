@@ -60,6 +60,7 @@ const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 enum Action {
     Add,
     RestoreClosed,
+    OpenWork(usize),
     ToggleRecentDownloads,
     Close,
     Pip,
@@ -119,6 +120,8 @@ struct State {
     work_tabs: RefCell<std::collections::BTreeSet<TabId>>,
     work_ready: Cell<bool>,
     work_failed: Cell<bool>,
+    work_notice: RefCell<String>,
+    work_choices: RefCell<Vec<String>>,
     last_tab_committed: Cell<bool>,
     profile: RefCell<Option<Profile>>,
     private: RefCell<std::collections::BTreeSet<TabId>>,
@@ -515,18 +518,41 @@ impl State {
         if self.session_restore_guard.get(){if let Some(id)=self.active_tab(){if !self.policy_private(id){self.work_tabs.borrow_mut().insert(id);}}}
     }
 
-    fn show_work_status(&self){
-        let count=self.profile.borrow().as_ref().map_or(0,Profile::work_checkpoint_count);
-        if !self.session_restore_guard.get() && count==0{return;}
-        let original=if self.session_restore_guard.get(){if self.home==BLANK_TAB{"복원 보류 · 기존 저장본 보존"}else{"지정 URL 시작 · 기존 저장본 보존"}}else{"기존 세션"};
-        let status=if self.work_failed.get(){"별도 작업본 저장 실패"}else{"별도 작업본"};
-        if let Some(window)=self.window.borrow().as_ref(){window.set_title(Some(&CefString::from(format!("Hwigoat Rust | {original} | {status} {count}개 (프로필/session-work)").as_str())));}
+    fn work_status(&self)->String{
+        let original=if self.session_restore_guard.get(){if self.home==BLANK_TAB{"기존 저장본 보존"}else{"지정 URL 시작 · 기존 저장본 보존"}}else{"기존 세션"};
+        format!("{original} · {} · {}",if self.work_failed.get(){"별도 작업본 저장 실패"}else{"별도 작업본"},self.work_notice.borrow())
     }
-
+    fn show_work_status(&self){}
+    fn work_names(&self)->Vec<String>{self.profile.borrow().as_ref().map(Profile::work_names).unwrap_or_default()}
+    fn open_work(self:&Shared<Self>,name:&str){
+        let result=(||->Result<Vec<(url::Url,String)>,String>{
+            if self.active_tab().is_some_and(|id|self.policy_private(id)){return Err("일반 탭에서 복구하세요".into());}
+            let windows=self.profile.borrow().as_ref().ok_or("프로필 없음")?.read_work(name)?;
+            let count=windows.iter().map(|w|w.tabs.len()).sum::<usize>();
+            if self.tabs.borrow().iter().count()+count>MAX_TABS{return Err("기존 탭을 포함하여 80탭 한도 초과".into());}
+            windows.into_iter().flat_map(|w|w.tabs).map(|e|web_address(&e.url).map(|u|(u,e.title)).ok_or("URL 형식 오류".into())).collect()
+        })();
+        match result{
+            Err(e)=>{self.work_notice.replace(e);self.repaint_panel();},
+            Ok(entries)=>{
+                // Opening a recovery copy must not replace either saved source.
+                self.session_restore_guard.set(true);
+                let mut last=None;
+                for (url,title) in entries{
+                    let id=self.tabs.borrow_mut().create(url);
+                    self.captions.borrow_mut().insert(id,title);
+                    last=Some(id);
+                }
+                self.work_notice.replace("작업본을 일반 탭으로 추가했습니다. 원본 유지.".into());
+                if let Some(id)=last{self.select(id);}
+                self.sync_chrome();
+            }
+        }
+    }
     fn report_session_preserved(&self){
         eprintln!("Session restore incomplete; original window snapshot retained");
         chrome_bridge::trace("session: original snapshot retained");
-        if let Some(window)=self.window.borrow().as_ref(){window.set_title(Some(&CefString::from("Hwigoat Rust | 세션 복원 보류 - 원본 보존")));}
+        self.work_notice.replace("세션 복원 보류 - 원본 보존".into());
     }
 
     fn session_snapshot(&self) -> Vec<WindowSession> {self.session_snapshot_filtered(false)}
@@ -1329,6 +1355,7 @@ impl State {
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::OpenWork(index)=>{let name=self.work_choices.borrow().get(index).cloned();if let Some(name)=name{self.open_work(&name);}},
             Action::ToggleRecentDownloads=>{self.toggle_recent();self.sync_chrome();},
             Action::RestoreClosed => {
                 let Some(id) = self.active_tab() else { return };
@@ -2272,6 +2299,8 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         work_tabs: RefCell::default(),
         work_ready: Cell::new(false),
         work_failed: Cell::new(false),
+        work_notice: RefCell::default(),
+        work_choices: RefCell::default(),
         last_tab_committed: Cell::new(false),
         profile: RefCell::new(profile),
         private: RefCell::default(),
