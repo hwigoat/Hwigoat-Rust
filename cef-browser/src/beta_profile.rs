@@ -171,18 +171,17 @@ fn import_legacy_once(data:&Path,pref:&Path)->Result<(),Box<dyn std::error::Erro
     imported.extras.insert(AUTO_UPDATE_ORIGIN.into(), "legacy".into());
     // Open at most the supported number of tabs from the first legacy window.
     // The full original session remains available for recovery.
-    let (tabs,selected)=old.windows.first().map(|w|(&w.tabs,w.active)).unwrap_or((&old.tabs,old.active));
-    let mut window=WindowSession{tabs:vec![],active:0};
-    for (index,entry) in tabs.iter().enumerate(){
-        if !durable_site(&entry.url){continue;}
-        if index<=selected{window.active=window.tabs.len();}
-        window.tabs.push(Entry{url:entry.url.clone(),title:display_title(&entry.title)});
-        if window.tabs.len()>=MAX_TABS{break;}
+    let legacy=if old.windows.is_empty(){vec![WindowSession{tabs:old.tabs.clone(),active:old.active}]}else{old.windows.clone()};
+    for source in legacy {
+        let mut window=WindowSession{tabs:vec![],active:0};
+        for (index,entry) in source.tabs.iter().enumerate(){
+            if !durable_site(&entry.url){continue;}
+            if index<=source.active{window.active=window.tabs.len();}
+            window.tabs.push(Entry{url:entry.url.clone(),title:display_title(&entry.title)});
+        }
+        if !window.tabs.is_empty(){imported.windows.push(window);}
     }
-    if !window.tabs.is_empty(){
-        imported.windows.push(window);
-        imported.extras.insert("cef_restore_tabs".into(),true.into());
-    }
+    if !imported.windows.is_empty(){imported.extras.insert("cef_restore_tabs".into(),true.into());}
     // Publish the fully written snapshot without replacing a profile another
     // process may have created. The original is untouched even on failure.
     let temp=pref.with_extension(format!("import-{}-{}.json",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
@@ -346,16 +345,20 @@ impl Profile {
         self.saved.bookmarks.retain(|entry| entry.url != url);
         self.save();
     }
-    fn session_windows(&self, session: WindowSession) -> Vec<WindowSession> {
-        if self.restore_enabled() && !session.tabs.is_empty() { vec![session] } else { vec![] }
+    pub(super) fn restore_windows(&self)->Vec<WindowSession>{
+        if self.restore_enabled(){self.saved.windows.clone()}else{vec![]}
     }
-
-    pub(super) fn set_session(&mut self, session: WindowSession) {
-        self.saved.windows = self.session_windows(session);
-        self.save();
+    fn session_windows(&self, sessions: Vec<WindowSession>) -> Vec<WindowSession> {
+        if self.restore_enabled(){sessions.into_iter().filter(|s|!s.tabs.is_empty()).collect()}else{vec![]}
     }
+    pub(super) fn set_windows(&mut self,sessions:Vec<WindowSession>){
+        self.saved.windows=self.session_windows(sessions);self.save();
+    }
+    pub(super) fn set_session(&mut self,session:WindowSession){self.set_windows(vec![session]);}
 
-    pub(super) fn commit_session(&mut self, session: WindowSession) -> Result<(), Box<dyn std::error::Error>> {
+
+
+    pub(super) fn commit_windows(&mut self, session: Vec<WindowSession>) -> Result<(), Box<dyn std::error::Error>> {
         let mut proposed = self.saved.clone();
         proposed.windows = self.session_windows(session);
         // Let every queued snapshot finish before the checked commit.
