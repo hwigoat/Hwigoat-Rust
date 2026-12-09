@@ -27,9 +27,10 @@ pub(super) struct NativePanel {
     visible_links: RefCell<Vec<String>>,
 }
 
-fn line(text: &str) -> Option<LabelButton> {
+fn line(state:&State,text: &str) -> Option<LabelButton> {
     let control = label_button_create(None, Some(&CefString::from(text)))?;
     control.set_enabled(0);
+    state.style_native_button(&control,None);
     Some(control)
 }
 
@@ -37,8 +38,8 @@ fn append(panel: &Panel, label: &LabelButton) {
     panel.add_child_view(Some(&mut View::from(label)));
 }
 
-fn heading(panel: &Panel, text: &str) {
-    if let Some(label) = line(text) {
+fn heading(state:&State,panel: &Panel, text: &str) {
+    if let Some(label) = line(state,text) {
         append(panel, &label);
     }
 }
@@ -67,10 +68,13 @@ impl NativePanel {
             super::ToolbarButton::new(state.clone(), if fixture {Action::Panel(Section::Downloads)} else {Action::ToggleRecentDownloads});
         let button = label_button_create(Some(&mut delegate), Some(&CefString::from("다운로드")));
         if let Some(button) = button {
+            state.style_native_button(&button,None);
             append(toolbar, &button);
             self.download_button.replace(Some(button));
         }
     }
+
+    pub(super) fn style_download_button(&self,state:&State){if let Some(button)=self.download_button.borrow().as_ref(){state.style_native_button(button,None);}}
 
     pub(super) fn download_anchor(&self)->Option<(Option<i32>,i32)> {
         let button=self.download_button.borrow().clone()?;
@@ -104,12 +108,13 @@ impl NativePanel {
             between_child_spacing: 5,
             ..Default::default()
         }));
+        if state.native_theme_enabled(){let bg=if state.native_light(){0xfff7f8fa}else{0xff101010};rows.set_background_color(bg);scroll.set_background_color(bg);}
         scroll.set_content_view(Some(&mut View::from(&rows)));
         root.add_child_view(Some(&mut View::from(&scroll)));
         super::append_button(state, &rows, "웹페이지로 돌아가기", Action::ClosePanel);
         match section {
             Section::Settings => {
-                heading(&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
+                heading(state,&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
                 let (light, restore, startup, home) = state.profile.borrow().as_ref().map_or(
                     (true, false, false, String::new()),
                     |p| {
@@ -143,7 +148,7 @@ impl NativePanel {
                 );
                 super::append_button(state, &rows, "현재 페이지를 홈으로 설정", Action::SetHome);
                 if !home.is_empty() {
-                    heading(&rows, &format!("홈: {home}"));
+                    heading(state,&rows, &format!("홈: {home}"));
                     super::append_button(state, &rows, "홈 설정 지우기", Action::ClearHome);
                 }
                 super::append_button(
@@ -156,7 +161,7 @@ impl NativePanel {
                     },
                     Action::ToggleAutoUpdate,
                 );
-                if let Some(label) = line("") {
+                if let Some(label) = line(state,"") {
                     append(&rows, &label);
                     self.update_label.replace(Some(label));
                 }
@@ -175,14 +180,14 @@ impl NativePanel {
                     self.restart_button.replace(Some(button));
                 }
                 self.refresh_update(state);
-                heading(
+                heading(state,
                     &rows,
                     "Beta 2 전용 프로필 · WebView2 데이터는 가져오지 않습니다.",
                 );
             }
             Section::Bookmarks | Section::History => {
                 let history = section == Section::History;
-                heading(
+                heading(state,
                     &rows,
                     if history {
                         "방문 기록"
@@ -222,7 +227,7 @@ impl NativePanel {
                         &profile.saved.bookmarks
                     };
                     if entries.is_empty() {
-                        heading(&rows, "아직 항목이 없습니다.");
+                        heading(state,&rows, "아직 항목이 없습니다.");
                     }
                     for (i, entry) in entries.iter().take(30).enumerate() {
                         self.visible_links.borrow_mut().push(entry.url.clone());
@@ -249,13 +254,13 @@ impl NativePanel {
                 }
             }
             Section::Downloads => {
-                heading(&rows, "이 앱 실행 중 받은 파일 · 다운로드");
+                heading(state,&rows, "이 앱 실행 중 받은 파일 · 다운로드");
                 let downloads = state.downloads.borrow();
                 if downloads.entries.is_empty() {
-                    heading(&rows, "아직 받은 파일이 없습니다.");
+                    heading(state,&rows, "아직 받은 파일이 없습니다.");
                 }
                 for (&id, entry) in downloads.entries.iter().rev().take(20) {
-                    if let Some(label) = line(&download_text(entry)) {
+                    if let Some(label) = line(state,&download_text(entry)) {
                         append(&rows, &label);
                         self.download_labels.borrow_mut().insert(id, label);
                     }
