@@ -282,12 +282,12 @@ impl State {
 
     fn toggle_pip(self: &Shared<Self>) {
         let Some(id) = self.active_tab() else { return };
-        let Some(host) = self.active_browser().and_then(|b| b.host()) else {
-            return;
-        };
+        let Some(browser) = self.active_browser() else { return; };
+        let Some(host) = browser.host() else { return; };
+        let browser_id = browser.identifier();
         let mut sessions = self.pip_controllers.borrow_mut();
         if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(id) {
-            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host) else {
+            let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host, browser_id) else {
                 drop(sessions);
                 self.pip_status(MAIN_WINDOW, id, "Video PIP unavailable", None);
                 return;
@@ -295,7 +295,7 @@ impl State {
             slot.insert(controller);
         }
         if let Some(controller) = sessions.get(&id)
-            && controller.start(&host, MAIN_WINDOW)
+            && controller.start(&host, MAIN_WINDOW, browser_id)
         {
             // Keep the source tab while a UI-triggered request is pending.
             drop(sessions);
