@@ -518,13 +518,14 @@ impl State {
     }
 
     fn initial_tabs(self: &Shared<Self>) {
-        let restored=self.profile.borrow().as_ref().map(Profile::restore_windows).unwrap_or_default();
         if self.home!=BLANK_TAB {
             // Explicit launch URL is not a failed restoration; retain the old session.
-            self.session_restore_guard.set(!restored.is_empty());
+            let has_restored=self.profile.borrow().as_ref().is_some_and(|p|p.restore_enabled()&&!p.saved.windows.is_empty());
+            self.session_restore_guard.set(has_restored);
             self.work_ready.set(true);
             self.add();return;
         }
+        let restored=self.profile.borrow().as_ref().map(Profile::restore_windows).unwrap_or_default();
         if !restored.is_empty(){
             self.session_restore_guard.set(true);
             let supported=self.home==BLANK_TAB && restored.iter().map(|w|w.tabs.len()).sum::<usize>()<=MAX_TABS
