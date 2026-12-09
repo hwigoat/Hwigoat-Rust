@@ -1,0 +1,96 @@
+name: Hwigoat Rust 1.2.5C vs CEF memory baseline (verification only)
+on:
+  push:
+    branches: [verify/v1.3.0-memory-125c]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-browsers:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RC_SHA256: ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install screenshot dependency
+        run: python -m pip install pillow
+      - name: Verify and extract the exact existing CEF artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/48068085972" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $version.head_sha -cne '969668568208894ca4605293f982a2eed060c4a0') { throw 'Unexpected CEF revision' }
+          $zip = Join-Path $env:RUNNER_TEMP 'pinned-cef-candidate.zip'
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16171314954/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"} -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ine '72d734221275c61a0f787f46676ac02098234b0f5a9e8d0cfa3949a88932598c') { throw 'CEF artifact archive checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath bench-cef
+      - name: Install exact public 1.2.5C into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261208_1.2.6b/Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8694272 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+            throw 'Public 1.2.5C installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -cne '261208_1.2.6b') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned 1.2.5C failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Verify Beta 3 files and compare on the same runner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cef = (Resolve-Path 'bench-cef').Path
+          foreach ($line in Get-Content (Join-Path $cef 'SHA256SUMS.txt')) {
+            if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') { throw 'Invalid packaged hash line' }
+            $hash = $matches[1]
+            $rel = $matches[2]
+            $file = [IO.Path]::GetFullPath((Join-Path $cef $rel))
+            if (!$file.StartsWith(($cef + [IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase) -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $hash) { throw "Beta 3 artifact file hash failed: $rel" }
+          }
+          "Windows image: $env:ImageOS $env:ImageVersion" >> $env:GITHUB_STEP_SUMMARY
+          "CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)" >> $env:GITHUB_STEP_SUMMARY
+          $bench = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-trials'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'bench-results'
+          python benchmarks/compare_125c.py --rc "$env:BENCH_RC" --cef (Join-Path $cef 'HwigoatRustCef.exe') --scratch $bench --out $out
+          $code = $LASTEXITCODE
+          $summary = Join-Path $out 'report.md'
+          if (Test-Path $summary) { Get-Content -Raw $summary >> $env:GITHUB_STEP_SUMMARY }
+          if ($code -ne 0) { throw 'The required matched benchmark matrix did not complete; see logs for unmeasured cases.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hwigoat-Rust-125C-vs-CEF-diagnostic-benchmark
+          path: bench-results/
+          if-no-files-found: warn
+
+
