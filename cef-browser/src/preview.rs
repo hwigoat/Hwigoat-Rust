@@ -1391,8 +1391,8 @@ wrap_keyboard_handler! {
             _os_event: Option<&mut cef::sys::MSG>, _keyboard_shortcut: Option<&mut i32>) -> i32 {
             let Some(event)=event else{return 0;};
             use cef::sys::cef_event_flags_t as F;
-            const REQUIRED:u32=F::CEF_EVENTFLAG_CONTROL_DOWN.0|F::CEF_EVENTFLAG_SHIFT_DOWN.0;
-            const FORBIDDEN:u32=F::CEF_EVENTFLAG_ALT_DOWN.0|F::CEF_EVENTFLAG_COMMAND_DOWN.0|F::CEF_EVENTFLAG_ALTGR_DOWN.0;
+            const REQUIRED:u32=(F::CEF_EVENTFLAG_CONTROL_DOWN.0|F::CEF_EVENTFLAG_SHIFT_DOWN.0) as u32;
+            const FORBIDDEN:u32=(F::CEF_EVENTFLAG_ALT_DOWN.0|F::CEF_EVENTFLAG_COMMAND_DOWN.0|F::CEF_EVENTFLAG_ALTGR_DOWN.0) as u32;
             if event.type_!=KeyEventType::RAWKEYDOWN || event.is_system_key!=0 ||
                 event.windows_key_code!=b'T' as i32 || event.modifiers&REQUIRED!=REQUIRED ||
                 event.modifiers&FORBIDDEN!=0 {return 0;}
@@ -1400,7 +1400,7 @@ wrap_keyboard_handler! {
             if state.active_tab()!=Some(self.id){return 0;}
             // The rendered page does not share the trusted chrome accelerator.
             // Consume exactly this browser shortcut and defer view creation.
-            if !state.policy_private(self.id) && event.modifiers&F::CEF_EVENTFLAG_IS_REPEAT.0==0 {
+            if !state.policy_private(self.id) && event.modifiers&(F::CEF_EVENTFLAG_IS_REPEAT.0 as u32)==0 {
                 chrome_bridge::trace("restore: site shortcut");
                 let mut task=RestoreFromSite::new(self.state.clone(),self.id);
                 let _=post_task(ThreadId::UI,Some(&mut task));
