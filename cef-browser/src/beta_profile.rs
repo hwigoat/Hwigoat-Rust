@@ -371,6 +371,37 @@ impl Profile {
         Ok(())
     }
 
+    fn work_directory(&self)->Result<PathBuf,String>{
+        let dir=self.root.join("session-work");
+        for path in [&self.root,&dir]{
+            let m=fs::symlink_metadata(path).map_err(|_|"작업본 폴더 없음 또는 접근 실패")?;
+            if is_link(&m)||!m.is_dir(){return Err("안전하지 않은 작업본 폴더".into());}
+        }
+        Ok(dir)
+    }
+    fn valid_work_name(name:&str)->bool{
+        let Some(stem)=name.strip_prefix("work-").and_then(|s|s.strip_suffix(".json"))else{return false;};
+        let Some((pid,stamp))=stem.split_once('-')else{return false;};
+        !pid.is_empty()&&!stamp.is_empty()&&pid.len()<=10&&stamp.len()<=39&&pid.bytes().all(|b|b.is_ascii_digit())&&stamp.bytes().all(|b|b.is_ascii_digit())
+    }
+    pub(super) fn read_work(&self,name:&str)->Result<Vec<WindowSession>,String>{
+        if !Self::valid_work_name(name){return Err("잘못된 작업본 이름".into());}
+        let path=self.work_directory()?.join(name);
+        let meta=fs::symlink_metadata(&path).map_err(|_|"작업본을 찾을 수 없음")?;
+        if is_link(&meta)||!meta.is_file()||meta.len()>1024*1024{return Err("안전하지 않은 파일 또는 1 MiB 초과".into());}
+        let bytes=read_session_bytes(&path).map_err(|_|"작업본 읽기 실패")?;
+        if bytes.len()>1024*1024{return Err("작업본 크기 초과".into());}
+        let raw:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|"작업본 JSON 형식 오류")?;
+        let windows:Vec<WindowSession>=serde_json::from_value(raw.get("windows").cloned().ok_or("창 목록 없음")?).map_err(|_|"창 목록 형식 오류")?;
+        if windows.is_empty()||windows.iter().map(|w|w.tabs.len()).sum::<usize>()>MAX_TABS||windows.iter().any(|w|w.tabs.is_empty()||w.active>=w.tabs.len()||w.tabs.iter().any(|e|!durable_site(&e.url))){return Err("탭 수, 선택 위치 또는 URL 검증 실패".into());}
+        Ok(windows)
+    }
+    pub(super) fn work_names(&self)->Vec<String>{
+        let Ok(dir)=self.work_directory()else{return vec![];};
+        let Ok(entries)=fs::read_dir(dir)else{return vec![];};
+        let mut names:Vec<_>=entries.filter_map(Result::ok).filter_map(|e|e.file_name().into_string().ok()).filter(|n|Self::valid_work_name(n)).take(32).collect();
+        names.sort();names
+    }
     pub(super) fn work_checkpoint_count(&self)->usize{
         let dir=self.root.join("session-work");
         if fs::symlink_metadata(&dir).ok().is_none_or(|m|is_link(&m)||!m.is_dir()){return 0;}
