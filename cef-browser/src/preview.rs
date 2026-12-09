@@ -79,11 +79,20 @@ enum Action {
     Select(TabId),
 }
 
-pub(super) struct State {
+pub(super) type WindowId = u64;
+const MAIN_WINDOW: WindowId = 1;
+struct WindowRoute {
+    active: TabId,
+    body: Panel,
+    address: Textfield,
+}
+struct State {
     chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
     tabs: RefCell<Tabs>,
     views: RefCell<BTreeMap<TabId, BrowserView>>,
     detached: RefCell<BTreeMap<TabId, Window>>,
+    window_routes: RefCell<BTreeMap<WindowId, WindowRoute>>,
+    next_window_id: Cell<WindowId>,
     captions: RefCell<BTreeMap<TabId, String>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
@@ -753,6 +762,45 @@ impl State {
 
     // Keep the original client, tab ID and request context. The secondary
     // window borrows the live view; closing it returns the tab to the strip.
+    fn window_active(&self, window: WindowId) -> Option<TabId> {
+        if window == MAIN_WINDOW {
+            return self.active_tab().filter(|id| !self.detached.borrow().contains_key(id));
+        }
+        let id=self.window_routes.borrow().get(&window)?.active;
+        if self.detached.borrow().contains_key(&id) && !self.policy_private(id) { Some(id) } else { None }
+    }
+
+    fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
+        let Some(id)=self.window_active(window) else{return;};
+        if window==MAIN_WINDOW {self.act(action);return;}
+        let Some((body,address))=self.window_routes.borrow().get(&window).map(|r|(r.body.clone(),r.address.clone())) else{return;};
+        if matches!(action,Action::Navigate) {
+            let typed=CefString::from(&address.text()).to_string();
+            let Some(url)=typed_address(&typed) else{return;};
+            if !self.views.borrow().contains_key(&id) {
+                // First explicit navigation creates the view directly in its owner.
+                let mut client=LabClient::new(self.clone(),id);
+                let mut delegate=ContentDelegate::new();
+                let Some(view)=browser_view_create(Some(&mut client),Some(&CefString::from(url.as_str())),Some(&BrowserSettings::default()),None,None,Some(&mut delegate)) else{return;};
+                self.views.borrow_mut().insert(id,view.clone());
+                body.add_child_view(Some(&mut View::from(&view)));
+                self.tabs.borrow_mut().mark_resident(id,true);
+                view.set_visible(1);
+                body.layout();
+                view.request_focus();
+                return;
+            }
+            if let Some(frame)=self.views.borrow().get(&id).and_then(|v|v.browser()).and_then(|b|b.main_frame()) {
+                frame.load_url(Some(&CefString::from(url.as_str())));
+            }
+            return;
+        }
+        let browser=self.views.borrow().get(&id).and_then(|v|v.browser());
+        if let Some(browser)=browser {
+            match action {Action::Back=>browser.go_back(),Action::Forward=>browser.go_forward(),Action::Reload=>browser.reload(),_=>{}}
+        }
+    }
+
     fn detach_tab(self: &Shared<Self>, id: TabId) -> bool {
         if self.fixture_origin.is_some() || self.policy_private(id)
             || self.page_fullscreen.get().is_some() || self.manual_fullscreen.get()
@@ -762,8 +810,12 @@ impl State {
         if view.as_ref().is_some_and(|v|v.browser().is_none()) { return false; }
         let Some(next) = self.tabs.borrow().iter().map(|(key,_)|key)
             .find(|key|*key!=id && !self.detached.borrow().contains_key(key)) else { return false; };
-        let mut delegate = DetachedWindow::new(self.clone(), id);
+        let wid=self.next_window_id.get();
+        let Some(next_wid)=wid.checked_add(1) else{return false;};
+        self.next_window_id.set(next_wid);
+        let mut delegate = DetachedWindow::new(self.clone(), id, wid);
         let Some(window) = window_create_top_level(Some(&mut delegate)) else { return false; };
+        let Some(body)=self.window_routes.borrow().get(&wid).map(|r|r.body.clone()) else {window.close();return false;};
         let Some(source) = self.content.borrow().clone() else { window.close(); return false; };
         if let Some(view)=view.as_ref() {
         let mut child = View::from(view);
@@ -773,8 +825,8 @@ impl State {
         }
         self.detached.borrow_mut().insert(id,window.clone());
         source.remove_child_view(Some(&mut child));
-        window.add_child_view(Some(&mut child));
-        let mut target = View::from(&window);
+        body.add_child_view(Some(&mut child));
+        let mut target = View::from(&body);
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut target))==0) {
             window.close(); return false;
         }
@@ -792,26 +844,29 @@ impl State {
         true
     }
 
-    fn return_detached(self: &Shared<Self>, id: TabId, window: &Window) -> bool {
-        if !self.detached.borrow().contains_key(&id) { return true; }
+    fn return_detached(self: &Shared<Self>, id: TabId, wid: WindowId) -> bool {
+        if !self.detached.borrow().contains_key(&id) { self.window_routes.borrow_mut().remove(&wid); return true; }
+        if self.window_active(wid)!=Some(id){return false;}
+        let Some(body)=self.window_routes.borrow().get(&wid).map(|r|r.body.clone()) else{return false;};
         let Some(source)=self.content.borrow().clone() else { return false; };
         let view=self.views.borrow().get(&id).cloned();
         let Some(view)=view else {
             self.detached.borrow_mut().remove(&id);
+        self.window_routes.borrow_mut().remove(&wid);
             // Returning a dormant tab must not activate it or load its URL.
             self.sync_chrome();
             self.persist_session();
             return true;
         };
         let mut child=View::from(&view);
-        let mut target=View::from(window);
+        let mut target=View::from(&body);
         if view.parent_view().is_some_and(|p|p.is_same(Some(&mut target))!=0) {
-            window.remove_child_view(Some(&mut child));
+            body.remove_child_view(Some(&mut child));
         }
         let mut parent=View::from(&source);
         if view.parent_view().is_none() { source.add_child_view(Some(&mut child)); }
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut parent))==0) {
-            if view.parent_view().is_none() { window.add_child_view(Some(&mut child)); }
+            if view.parent_view().is_none() { body.add_child_view(Some(&mut child)); }
             return false;
         }
         if let Some(layout)=source.get_layout().and_then(|l|l.as_box_layout()) {
@@ -819,6 +874,7 @@ impl State {
         }
         view.set_visible(0);
         self.detached.borrow_mut().remove(&id);
+        self.window_routes.borrow_mut().remove(&wid);
         self.select(id);
         true
     }
@@ -1537,8 +1593,29 @@ wrap_client! {
     }
 }
 
+wrap_button_delegate! {
+    struct WindowCommand { state: Shared<State>, wid: WindowId, action: Action }
+    impl ViewDelegate {}
+    impl ButtonDelegate {
+        fn on_button_pressed(&self,_button:Option<&mut Button>){self.state.route_window(self.wid,self.action);}
+    }
+}
+wrap_textfield_delegate! {
+    struct WindowAddress { state: Shared<State>, wid: WindowId }
+    impl ViewDelegate {}
+    impl TextfieldDelegate {
+        fn on_keyboard_event(&self,_field:Option<&mut Textfield>,event:Option<&KeyboardInputEvent>)->i32 {
+            let Some(e)=event else{return 0;};
+            let enter:cef::sys::cef_dom_key_t=DomKey::ENTER.into();
+            if e.type_==KeyEventType::RAWKEYDOWN && e.is_system_key==0 && e.windows_key_code==13 && e.dom_key==enter as u32 && e.modifiers==0 {
+                self.state.route_window(self.wid,Action::Navigate);return 1;
+            }
+            0
+        }
+    }
+}
 wrap_window_delegate! {
-    struct DetachedWindow { state: Shared<State>, id: TabId }
+    struct DetachedWindow { state: Shared<State>, id: TabId, wid: WindowId }
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: 1000, height: 700 } }
     }
@@ -1547,12 +1624,35 @@ wrap_window_delegate! {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window)=window {
-                window.set_to_fill_layout();
+                let Some(layout)=window.set_to_box_layout(Some(&BoxLayoutSettings{cross_axis_alignment:AxisAlignment::STRETCH,..Default::default()})) else{return;};
+                let (Some(bar),Some(body))=(panel_create(None),panel_create(None)) else{return;};
+                let Some(row)=bar.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,between_child_spacing:4,..Default::default()})) else{return;};
+                body.set_to_fill_layout();
+                let mut delegate=WindowAddress::new(self.state.clone(),self.wid);
+                let Some(address)=textfield_create(Some(&mut delegate)) else{return;};
+                address.set_placeholder_text(Some(&CefString::from("주소 입력 또는 검색")));
+                if let Some(tab)=self.state.tabs.borrow().get(self.id) {
+                    if tab.url.as_str()!=BLANK_TAB {address.set_text(Some(&CefString::from(tab.url.as_str())));}
+                }
+                for (label,action) in [("Back",Action::Back),("Forward",Action::Forward),("Reload",Action::Reload)] {
+                    let mut d=WindowCommand::new(self.state.clone(),self.wid,action);
+                    let Some(b)=label_button_create(Some(&mut d),Some(&CefString::from(label))) else{return;};
+                    bar.add_child_view(Some(&mut View::from(&b)));
+                }
+                let mut av=View::from(&address);
+                bar.add_child_view(Some(&mut av));row.set_flex_for_view(Some(&mut av),1);
+                let mut d=WindowCommand::new(self.state.clone(),self.wid,Action::Navigate);
+                let Some(go)=label_button_create(Some(&mut d),Some(&CefString::from("이동"))) else{return;};
+                bar.add_child_view(Some(&mut View::from(&go)));
+                window.add_child_view(Some(&mut View::from(&bar)));
+                let mut bv=View::from(&body);
+                window.add_child_view(Some(&mut bv));layout.set_flex_for_view(Some(&mut bv),1);
+                self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{active:self.id,body,address});
                 window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
             }
         }
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
-            i32::from(window.is_some_and(|w|self.state.return_detached(self.id,w)))
+            i32::from(window.is_some() && self.state.return_detached(self.id,self.wid))
         }
     }
 }
@@ -1864,6 +1964,8 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         tabs: RefCell::default(),
         views: RefCell::default(),
         detached: RefCell::default(),
+        window_routes: RefCell::default(),
+        next_window_id: Cell::new(2),
         captions: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
