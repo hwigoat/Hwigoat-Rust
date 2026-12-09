@@ -13,6 +13,7 @@ pub(super) struct Visual {
     requested:Option<String>,
     attempts:u8,
     pub favicon:String,
+    pub(super) native_image:Option<Image>,
     pub workflow:&'static str,
     registration:Option<Registration>,
     workflow_doc:String,
@@ -107,7 +108,8 @@ wrap_download_image_callback! {
             let live=state.views.borrow().get(&self.tab).and_then(|v|v.browser());
             if !live.is_some_and(|b|b.identifier()==self.browser_id&&address(&b).as_deref()==Some(&self.doc)){return;}
             let (mut w,mut h)=(0,0);
-            let Some(bin)=image.and_then(|i|i.as_png(1.0,1,Some(&mut w),Some(&mut h))) else{return;};
+            let Some(image)=image else{return;};
+            let Some(bin)=image.as_png(1.0,1,Some(&mut w),Some(&mut h)) else{return;};
             if w<1||h<1||w>EDGE as i32||h>EDGE as i32||!(33..=MAX_BYTES).contains(&bin.size()){return;}
             let mut data=vec![0;bin.size()];
             if bin.data(Some(&mut data),0)!=data.len()||!data.starts_with(b"\x89PNG\r\n\x1a\n"){return;}
@@ -117,9 +119,10 @@ wrap_download_image_callback! {
                 let Some(v)=visuals.0.get_mut(&self.tab).filter(|v|v.epoch==self.epoch&&v.requested.as_deref()==Some(&self.icon)) else{return;};
                 if icon==v.favicon{return;}
                 v.favicon=icon;
+                if state.chrome.borrow().is_none(){v.native_image=Some(image.clone());}
             }
             chrome_bridge::trace("tab-visual: decoded favicon available");
-            state.sync_chrome();
+            state.sync_tab_visual(self.tab);
         }
     }
 }
@@ -221,7 +224,7 @@ wrap_dev_tools_message_observer! {
                         v.workflow=status;
                     }
                     chrome_bridge::trace(&format!("tab-visual: workflow={status}"));
-                    s.sync_chrome();
+                    s.sync_tab_visual(self.tab);
                 },
             }
         }
