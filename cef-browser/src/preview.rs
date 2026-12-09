@@ -1202,6 +1202,14 @@ impl State {
     fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
         let Some(id)=self.window_active(window) else{return;};
         if window==MAIN_WINDOW {self.act(action);return;}
+        if matches!(action,Action::FocusAddress){
+            let address=self.window_routes.borrow().get(&window).map(|r|r.address.clone());
+            if let Some(address)=address{
+                address.request_focus();
+                address.select_all(0);
+            }
+            return;
+        }
         if matches!(action,Action::Add){self.add_window_tab(window);return;}
         if matches!(action,Action::Close){self.close_window_tab(window,id);return;}
         if let Action::CloseTab(target)=action{self.close_window_tab(window,target);return;}
@@ -2203,6 +2211,7 @@ wrap_window_delegate! {
                 plus.set_accessible_name(Some(&CefString::from("새 탭")));
                 plus.set_tooltip_text(Some(&CefString::from("새 탭 (Ctrl+T)")));
                 bar.add_child_view(Some(&mut View::from(&plus)));
+                window.set_accelerator(101,b'L' as i32,0,1,0,1);
                 window.set_accelerator(102,b'T' as i32,0,1,0,1);
                 window.set_accelerator(103,b'W' as i32,0,1,0,1);
                 window.set_accelerator(104,9,0,1,0,1);
@@ -2234,7 +2243,7 @@ wrap_window_delegate! {
         }
         fn on_accelerator(&self,_window:Option<&mut Window>,command_id:i32)->i32{
             if command_id==113{if _window.is_some(){self.state.mute_active_window_tab(self.wid);}return 1;}
-            let action=match command_id{102=>Action::Add,103=>Action::Close,104=>Action::NextTab,114=>Action::PreviousTab,_=>return 0};
+            let action=match command_id{101=>Action::FocusAddress,102=>Action::Add,103=>Action::Close,104=>Action::NextTab,114=>Action::PreviousTab,_=>return 0};
             self.state.route_window(self.wid,action);
             1
         }
