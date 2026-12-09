@@ -1681,6 +1681,7 @@ impl State {
                     || self.window_active(MAIN_WINDOW).is_none_or(|tab| self.policy_private(tab)) { return; }
                 let path=self.downloads.borrow().entries.get(&id).filter(|d|d.revealable()).and_then(|d|d.completed_path.clone());
                 if let Some(path)=path { if beta_downloads::reveal_completed_download(&path).is_err(){chrome_bridge::trace("native-download: reveal failed");} }
+                else { self.panel.disable_reveal(id); }
             }
             Action::Download(id, op) => {
                 let callback = self.downloads.borrow().control(id, op);
