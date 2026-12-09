@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.2.5C vs CEF memory baseline (verification only)
 on:
   push:
-    branches: [verify/v1.3.0-memory-125c]
+    branches: [verify/v1.3.0-memory-process-diagnostics]
 permissions:
   contents: read
   actions: read
@@ -21,6 +21,30 @@ jobs:
           python-version: '3.12'
       - name: Install screenshot dependency
         run: python -m pip install pillow
+      - name: Verify diagnostic failure preserves original sample
+        run: |
+          @'
+          import ctypes as C
+          from benchmarks.compare_125c import Windows, Counters, process_role
+          w = Windows.__new__(Windows)
+          w.rows = lambda: {1: (0, "hwigoatrustcef.exe"), 2: (1, "hwigoatrustcef.exe")}
+          w.open = lambda *args: 1
+          w.close = lambda *args: None
+          def memory(handle, ptr, size):
+              C.cast(ptr, C.POINTER(Counters)).contents.private = 4096
+              return True
+          w.memory = memory
+          def fail(*args):
+              raise OSError("synthetic diagnostic failure")
+          w.process_diagnostics = fail
+          total, count, rows = w.private_bytes(1, "cef")
+          assert total == 8192 and count == 2 and len(rows) == 2
+          assert all(r["process_type"] == "unknown" and r["created_filetime_100ns"] is None for r in rows)
+          assert process_role(["private-path", "--type=renderer", "--url=https://example.invalid"], "hwigoatrustcef.exe", False) == "renderer"
+          assert process_role(["private-path", "--type=https://example.invalid"], "hwigoatrustcef.exe", False) == "other"
+          print("PASS diagnostic failure and role allowlist")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic failure regression' }
       - name: Verify and extract the exact existing CEF artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,6 +110,39 @@ jobs:
           $summary = Join-Path $out 'report.md'
           if (Test-Path $summary) { Get-Content -Raw $summary >> $env:GITHUB_STEP_SUMMARY }
           if ($code -ne 0) { throw 'The required matched benchmark matrix did not complete; see logs for unmeasured cases.' }
+      - name: Validate real Windows process metadata and sample invariants
+        run: |
+          @'
+          import json, time
+          from pathlib import Path
+          from collections import Counter
+          data = json.loads(Path("bench-results/samples.json").read_text(encoding="utf-8"))
+          roles = {"app", "browser", "renderer", "gpu-process", "utility", "crashpad-handler", "broker", "zygote", "ppapi", "ppapi-broker", "other", "unknown"}
+          fields = {"pid", "parent", "image", "private_bytes", "process_type", "created_filetime_100ns"}
+          assert not data["failures"]
+          expected = {(b, n): r for b in ("webview2", "cef") for n, r in ((1,5),(5,3),(20,3))}
+          assert Counter((r["browser"], r["tabs"]) for r in data["results"]) == expected
+          seen = {b: Counter() for b in ("webview2", "cef")}
+          now = int((time.time() + 11644473600) * 10000000)
+          for trial in data["results"]:
+              totals, counts, trees = (trial[k] for k in ("private_bytes", "process_counts", "process_tree_samples"))
+              assert len(totals) == len(counts) == len(trees) == 6
+              for total, count, tree in zip(totals, counts, trees):
+                  assert len(tree) == count and sum(p["private_bytes"] for p in tree) == total
+                  for p in tree:
+                      assert set(p) == fields
+                      assert p["process_type"] in roles
+                      assert isinstance(p["image"], str) and not any(c in p["image"] for c in ("/", chr(92), ":"))
+                      stamp = p["created_filetime_100ns"]
+                      assert stamp is None or (type(stamp) is int and 116444736000000000 < stamp <= now)
+                      if stamp is not None:
+                          seen[trial["browser"]][p["process_type"]] += 1
+          for browser, counts in seen.items():
+              assert all(counts[role] > 0 for role in ("browser", "renderer", "gpu-process", "utility")), "Missing real engine role or creation time"
+              print(browser, dict(counts))
+          print("PASS real Windows metadata, privacy schema and unchanged sample totals")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Real process diagnostics validation failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
