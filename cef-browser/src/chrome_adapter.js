@@ -22,6 +22,22 @@ search.append(input,go);search.onsubmit=e=>{e.preventDefault();send('navigate',i
 home.append(heading,note,search);document.body.append(home);
 window.renderState=function(s){
   originalRender(s);
+  let recovery=document.getElementById('cefWorkRecovery');
+  if(!recovery){
+    recovery=document.createElement('div');recovery.id='cefWorkRecovery';
+    recovery.style.cssText='position:fixed;right:12px;bottom:12px;max-width:420px;max-height:50vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);padding:8px;z-index:1000';
+    document.body.append(recovery);
+  }
+  recovery.hidden=!!s.fullscreen||!!s.private_active||!s.panel;
+  const key=JSON.stringify([s.work_status,s.work_names]);
+  if(recovery.dataset.key!==key){
+    recovery.dataset.key=key;recovery.replaceChildren();
+    const status=document.createElement('p');status.setAttribute('role','status');status.textContent=s.work_status||'';recovery.append(status);
+    for(const name of s.work_names||[]){
+      const button=document.createElement('button');button.textContent='작업본 다시 열기: '+name;
+      button.style.cssText='display:block;padding:6px;white-space:normal';button.onclick=()=>send('open_work',name);recovery.append(button);
+    }
+  }
   home.style.display=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview?'flex':'none';
   previewDisable();
   const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='Public Beta 검증판 · 자동 업데이트 비활성화';
