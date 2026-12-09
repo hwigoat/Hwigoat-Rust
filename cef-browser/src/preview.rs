@@ -387,7 +387,7 @@ impl State {
                     .map(|p| (p.saved.bookmarks.as_slice(), p.saved.history.as_slice())),
             )
         };
-        self.omnibox.show(tab, results, input);
+        self.omnibox.show(self, tab, results, input);
     }
 
     fn open_suggestion(self: &Shared<Self>, index: usize) {
@@ -2076,9 +2076,6 @@ wrap_window_delegate! {
             self.state.window.replace(Some(window.clone()));
             self.state.address.replace(Some(address));
             self.state.content.replace(Some(content));
-            if self.state.fixture_origin.is_none() {
-                self.state.omnibox.install(&self.state, window);
-            }
             window.set_accelerator(101, b'L' as i32, 0, 1, 0, 1);
             window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
             window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
