@@ -93,6 +93,7 @@ enum Action {
     RestartUpdate,
     Select(TabId),
     CloseTab(TabId),
+    MuteTab(TabId),
 }
 
 pub(super) type WindowId = u64;
@@ -137,6 +138,7 @@ struct State {
     content: RefCell<Option<Panel>>,
     strip: RefCell<Option<Panel>>,
     native_tabs: RefCell<BTreeMap<TabId,(LabelButton,LabelButton)>>,
+    mute_buttons: RefCell<BTreeMap<(WindowId,TabId),LabelButton>>,
     native_toolbar_buttons: RefCell<Vec<LabelButton>>,
     address: RefCell<Option<Textfield>>,
     fullscreen_chrome: RefCell<Vec<Panel>>,
@@ -972,6 +974,7 @@ impl State {
 
     // Window destruction is distinct from tab return and from process shutdown.
     fn window_destroyed(&self, wid: WindowId) {
+        self.mute_buttons.borrow_mut().retain(|(w,_),_|*w!=wid);
         let last = {
             let mut live = self.live_windows.borrow_mut();
             if !live.remove(&wid) { return; }
@@ -1082,8 +1085,35 @@ impl State {
         if !self.detached.borrow().contains_key(&id){self.dismiss_secondary_close_notice(wid);}
     }
 
+    fn audio_host(&self,wid:WindowId,id:TabId)->Option<BrowserHost>{
+        if !self.live_windows.borrow().contains(&wid)||self.tabs.borrow().get(id).is_none(){return None;}
+        let owned=if wid==MAIN_WINDOW{!self.detached.borrow().contains_key(&id)}
+        else{self.detached.borrow().contains_key(&id)&&self.window_routes.borrow().get(&wid).is_some_and(|r|r.tabs.contains(&id))&&!self.policy_private(id)};
+        if !owned{return None;}
+        self.views.borrow().get(&id).and_then(|v|v.browser()).and_then(|b|b.host())
+    }
+    fn tab_muted(&self,wid:WindowId,id:TabId)->Option<bool>{
+        self.audio_host(wid,id).map(|h|h.is_audio_muted()!=0)
+    }
+    fn toggle_tab_mute(&self,wid:WindowId,id:TabId){
+        if let Some(host)=self.audio_host(wid,id){host.set_audio_muted(i32::from(host.is_audio_muted()==0));}
+        self.refresh_mute_buttons();
+        self.sync_chrome();
+    }
+    fn refresh_mute_buttons(&self){
+        let buttons:Vec<_>=self.mute_buttons.borrow().iter().map(|(&key,b)|(key,b.clone())).collect();
+        for ((wid,id),button) in buttons{
+            let state=self.tab_muted(wid,id);
+            let label=match state{Some(true)=>"음소거 해제",Some(false)=>"음소거",None=>"음소거 불가"};
+            button.set_text(Some(&CefString::from(label)));
+            button.set_accessible_name(Some(&CefString::from(label)));
+            button.set_tooltip_text(Some(&CefString::from(label)));
+            button.set_enabled(i32::from(state.is_some()));
+        }
+    }
     fn redraw_window_tabs(self:&Shared<Self>,wid:WindowId){
         let Some((strip,members,active))=self.window_routes.borrow().get(&wid).map(|r|(r.strip.clone(),r.tabs.clone(),r.active))else{return;};
+        self.mute_buttons.borrow_mut().retain(|(w,_),_|*w!=wid);
         strip.remove_all_child_views();
         for id in members{
             let title=self.captions.borrow().get(&id).cloned().filter(|t|!t.is_empty()).unwrap_or_else(||"탭".into());
@@ -1093,6 +1123,11 @@ impl State {
                 button.set_accessible_name(Some(&CefString::from(label.as_str())));
                 strip.add_child_view(Some(&mut View::from(&button)));
             }
+            let mut mute=WindowCommand::new(self.clone(),wid,Action::MuteTab(id));
+            if let Some(button)=label_button_create(Some(&mut mute),Some(&CefString::from("음소거"))){
+                strip.add_child_view(Some(&mut View::from(&button)));
+                self.mute_buttons.borrow_mut().insert((wid,id),button);
+            }
             let mut close=WindowCommand::new(self.clone(),wid,Action::CloseTab(id));
             if let Some(button)=label_button_create(Some(&mut close),Some(&CefString::from("×"))){
                 button.set_accessible_name(Some(&CefString::from(format!("탭 닫기: {label}").as_str())));
@@ -1100,6 +1135,7 @@ impl State {
                 strip.add_child_view(Some(&mut View::from(&button)));
             }
         }
+        self.refresh_mute_buttons();
         strip.layout();
     }
 
@@ -1157,6 +1193,7 @@ impl State {
     fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
         let Some(id)=self.window_active(window) else{return;};
         if window==MAIN_WINDOW {self.act(action);return;}
+        if let Action::MuteTab(target)=action{self.toggle_tab_mute(window,target);return;}
         if matches!(action,Action::Add){self.add_window_tab(window);return;}
         if matches!(action,Action::Close){self.close_window_tab(window,id);return;}
         if let Action::CloseTab(target)=action{self.close_window_tab(window,target);return;}
@@ -1409,6 +1446,7 @@ impl State {
         };
         let stale:Vec<_>=self.native_tabs.borrow().keys().copied().filter(|id|!buttons.iter().any(|(key,_,_)|key==id)).collect();
         for id in stale {
+            if let Some(mute)=self.mute_buttons.borrow_mut().remove(&(MAIN_WINDOW,id)){strip.remove_child_view(Some(&mut View::from(&mute)));}
             if let Some((button,close))=self.native_tabs.borrow_mut().remove(&id){
                 strip.remove_child_view(Some(&mut View::from(&button)));
                 strip.remove_child_view(Some(&mut View::from(&close)));
@@ -1423,6 +1461,13 @@ impl State {
                 button.set_maximum_size(Some(&Size{width:112,height:36}));
                 strip.add_child_view(Some(&mut View::from(&button)));
                 if self.fixture_origin.is_none(){strip.add_child_view(Some(&mut View::from(&close)));}
+                if self.fixture_origin.is_none(){
+                    let mut d=ToolbarButton::new(self.clone(),Action::MuteTab(id));
+                    if let Some(mute)=label_button_create(Some(&mut d),Some(&CefString::from("음소거"))){
+                        strip.add_child_view(Some(&mut View::from(&mute)));
+                        self.mute_buttons.borrow_mut().insert((MAIN_WINDOW,id),mute);
+                    }
+                }
                 self.native_tabs.borrow_mut().insert(id,(button,close));
             }
             if let Some((button,close))=self.native_tabs.borrow().get(&id){
@@ -1439,6 +1484,7 @@ impl State {
     }
 
     fn sync_tab_visual(&self,id:TabId){
+        self.refresh_mute_buttons();
         if self.chrome.borrow().is_some(){self.sync_chrome();return;}
         let Some((button,_))=self.native_tabs.borrow().get(&id).cloned() else{return;};
         let visuals=self.visuals.borrow();
@@ -1510,6 +1556,7 @@ impl State {
         self.address.borrow_mut().take();
         self.content.borrow_mut().take();
         self.native_tabs.borrow_mut().clear();
+        self.mute_buttons.borrow_mut().clear();
         self.strip.borrow_mut().take();
         self.fullscreen_chrome.borrow_mut().clear();
         self.fullscreen_notice.borrow_mut().take();
@@ -1519,6 +1566,7 @@ impl State {
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::MuteTab(id)=>self.toggle_tab_mute(MAIN_WINDOW,id),
             Action::OpenWork(index)=>{let name=self.work_choices.borrow().get(index).cloned();if let Some(name)=name{self.open_work(&name);}},
             Action::ToggleRecentDownloads=>{self.toggle_recent();self.sync_chrome();},
             Action::RestoreClosed => {
@@ -2508,6 +2556,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         content: RefCell::default(),
         strip: RefCell::default(),
         native_tabs: RefCell::default(),
+        mute_buttons: RefCell::default(),
         native_toolbar_buttons: RefCell::default(),
         address: RefCell::default(),
         fullscreen_chrome: RefCell::default(),
