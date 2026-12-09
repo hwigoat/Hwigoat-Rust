@@ -116,7 +116,7 @@ struct State {
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
     session_restore_guard: Cell<bool>,
-    work_tabs: RefCell<BTreeSet<TabId>>,
+    work_tabs: RefCell<std::collections::BTreeSet<TabId>>,
     work_ready: Cell<bool>,
     work_failed: Cell<bool>,
     last_tab_committed: Cell<bool>,
