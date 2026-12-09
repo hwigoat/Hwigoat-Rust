@@ -81,6 +81,11 @@ impl Chrome {
         self.focus_pending.set(false);
         self.drawer.set(0);self.recent.set(false);
         state.panel.section.set(None);
+        if !state.ensure_content_view(id) {
+            self.navigation_failed(state,id,epoch);
+            return;
+        }
+        if let Some(view)=state.views.borrow().get(&id).cloned(){view.set_visible(1);}
         self.sync(state); // reveal the actual content BrowserView BEFORE loading
         let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_string(),0);
         if post_task(ThreadId::UI,Some(&mut task))==0{self.navigation_failed(state,id,epoch);}
@@ -166,7 +171,7 @@ impl Chrome {
         let rows:Vec<Value>=tabs.iter().filter(|(id,_)|!state.detached.borrow().contains_key(id)).map(|(id,t)|{
             let host=views.get(&id).and_then(|v|v.browser()).and_then(|b|b.host());
             let muted=host.as_ref().is_some_and(|h|h.is_audio_muted()!=0);
-            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
+            json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident&&t.url.as_str()!=BLANK_TAB,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
         }).collect();
         let data=profile.as_ref().filter(|_|!private);
         let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
