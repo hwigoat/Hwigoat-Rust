@@ -246,16 +246,21 @@ impl State {
             && self.window_routes.borrow().get(&window).is_some_and(|r| r.tabs.contains(&id))
     }
 
-    pub(super) fn pip_status(&self, id: TabId, status: &str, active: Option<bool>) {
+    pub(super) fn pip_status(&self, source_window: WindowId, id: TabId, status: &str, active: Option<bool>) {
         self.tabs
             .borrow_mut()
             .set_hold(id, pip::PENDING_HOLD, false);
         if let Some(active) = active {
             self.tabs.borrow_mut().set_hold(id, pip::HOLD, active);
         }
-        if id == self.active_tab().unwrap_or_default()
-            && let Some(window) = self.window.borrow().as_ref()
-        {
+        let window = if source_window == MAIN_WINDOW {
+            if id == self.active_tab().unwrap_or_default() {
+                self.window.borrow().clone()
+            } else { None }
+        } else if self.pip_source_active(source_window, id) {
+            self.detached.borrow().get(&id).cloned()
+        } else { None };
+        if let Some(window) = window {
             window.set_title(Some(&CefString::from(
                 format!("{TITLE} | {status}").as_str(),
             )));
@@ -283,7 +288,8 @@ impl State {
         let mut sessions = self.pip_controllers.borrow_mut();
         if let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(id) {
             let Some(controller) = pip::Controller::new(Shared::downgrade(self), id, &host) else {
-                self.pip_status(id, "Video PIP unavailable", None);
+                drop(sessions);
+                self.pip_status(MAIN_WINDOW, id, "Video PIP unavailable", None);
                 return;
             };
             slot.insert(controller);
@@ -292,7 +298,8 @@ impl State {
             && controller.start(&host, MAIN_WINDOW)
         {
             // Keep the source tab while a UI-triggered request is pending.
-            self.pip_status(id, "Changing video PIP...", None);
+            drop(sessions);
+            self.pip_status(MAIN_WINDOW, id, "Changing video PIP...", None);
             self.tabs.borrow_mut().set_hold(id, pip::PENDING_HOLD, true);
         }
     }
