@@ -163,7 +163,7 @@ impl Chrome {
         let full=state.manual_fullscreen.get()||state.page_fullscreen.get().is_some();
         if panel || full || self.recent_tab.get()!=active { self.recent.set(false); }
         let visuals=state.visuals.borrow();
-        let rows:Vec<Value>=tabs.iter().map(|(id,t)|{
+        let rows:Vec<Value>=tabs.iter().filter(|(id,_)|!state.detached.borrow().contains_key(id)).map(|(id,t)|{
             let host=views.get(&id).and_then(|v|v.browser()).and_then(|b|b.host());
             let muted=host.as_ref().is_some_and(|h|h.is_audio_muted()!=0);
             json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
@@ -406,7 +406,7 @@ impl Chrome {
                     chrome_bridge::trace(&format!("window: immediate maximized={}",w.is_maximized()));
                 }
             },
-            "detach_tab"=>{self.notice.replace("창 분리는 검증 전입니다. 탭을 유지했습니다.".into());},
+            "detach_tab"=>{if state.detach_tab(target){self.notice.borrow_mut().clear();}else{self.notice.replace("현재 탭은 분리할 수 없습니다. 기존 탭을 유지했습니다.".into());}},
             // No external process launch, updater, filesystem, arbitrary script, or network command.
             _=>{}
         }
