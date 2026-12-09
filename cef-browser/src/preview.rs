@@ -89,6 +89,7 @@ enum Action {
     ToggleRestore,
     ToggleAutoUpdate,
     Download(u32, DownloadOperation),
+    RevealNativeDownload(u32),
     CheckUpdate,
     RestartUpdate,
     Select(TabId),
@@ -1674,6 +1675,12 @@ impl State {
                 self.apply_chrome_theme();
                 self.persist_session();
                 self.repaint_panel();
+            }
+            Action::RevealNativeDownload(id) => {
+                if self.chrome.borrow().is_some() || self.panel.section.get()!=Some(Section::Downloads)
+                    || self.window_active(MAIN_WINDOW).is_none_or(|tab| self.policy_private(tab)) { return; }
+                let path=self.downloads.borrow().entries.get(&id).filter(|d|d.revealable()).and_then(|d|d.completed_path.clone());
+                if let Some(path)=path { if beta_downloads::reveal_completed_download(&path).is_err(){chrome_bridge::trace("native-download: reveal failed");} }
             }
             Action::Download(id, op) => {
                 let callback = self.downloads.borrow().control(id, op);
