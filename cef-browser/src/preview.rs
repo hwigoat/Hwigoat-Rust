@@ -94,7 +94,6 @@ struct State {
     window_routes: RefCell<BTreeMap<WindowId, WindowRoute>>,
     next_window_id: Cell<WindowId>,
     live_windows: RefCell<std::collections::BTreeSet<WindowId>>,
-    close_requested: RefCell<BTreeMap<WindowId, i32>>,
     captions: RefCell<BTreeMap<TabId, String>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
@@ -800,30 +799,17 @@ impl State {
             return true;
         }
         if self.window_active(wid)!=Some(id) || self.has_active_downloads() {return false;}
-        let view=self.views.borrow().get(&id).cloned();
+        // CEF 158 cancellation observation is not established here.
+        // Do not start a live close that could strand ownership after cancel.
+        // Explicit return remains available and does not close the browser.
+        if self.views.borrow().contains_key(&id) {return false;}
         if !self.commit_before_close(self.session_snapshot()) {return false;}
-        let Some(view)=view else {
-            self.finish_detached_close(wid,id);
-            return true;
-        };
-        let Some(browser)=view.browser() else{return false;};
-        let Some(host)=browser.host() else{return false;};
-        self.close_requested.borrow_mut().insert(wid,browser.identifier());
-        // CEF owns beforeunload and its cancellation. No forced close.
-        host.try_close_browser()!=0
-    }
-
-    fn detached_before_close(self: &Shared<Self>, id: TabId, browser_id: i32) {
-        let wid=self.window_routes.borrow().iter().find(|(_,r)|r.active==id).map(|(w,_)|*w);
-        let Some(wid)=wid else{return;};
-        if self.close_requested.borrow().get(&wid).copied()!=Some(browser_id) {return;}
-        if self.window_active(wid)!=Some(id) {return;}
         self.finish_detached_close(wid,id);
+        true
     }
 
     fn finish_detached_close(&self,wid:WindowId,id:TabId) {
-        // Called only for a logical tab or CEF's final lifespan notification.
-        self.close_requested.borrow_mut().remove(&wid);
+        // Only logical tabs without a BrowserView may reach this cleanup.
         self.detached.borrow_mut().remove(&id);
         self.window_routes.borrow_mut().remove(&wid);
         self.downloads.borrow_mut().close_owner(id);
@@ -838,7 +824,6 @@ impl State {
     }
 
     fn request_return(self: &Shared<Self>, wid: WindowId) {
-        if self.close_requested.borrow().contains_key(&wid){return;}
         let Some(id)=self.window_active(wid) else{return;};
         let window=self.detached.borrow().get(&id).cloned();
         if let Some(window)=window {
@@ -1477,9 +1462,6 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     struct InAppLinks { state: std::rc::Weak<State>, id: TabId }
     impl LifeSpanHandler {
-        fn on_before_close(&self,browser:Option<&mut Browser>){
-            if let (Some(state),Some(browser))=(self.state.upgrade(),browser){state.detached_before_close(self.id,browser.identifier());}
-        }
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _popup_id: i32, target_url: Option<&CefString>, _target_frame_name: Option<&CefString>, _target_disposition: WindowOpenDisposition, user_gesture: i32, _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>, _extra_info: Option<&mut Option<DictionaryValue>>, _no_js: Option<&mut i32>) -> i32 {
             // Cancel popup creation (and its window.opener). Explicit link
             // clicks can become tabs in our existing browser window.
@@ -2067,7 +2049,6 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         window_routes: RefCell::default(),
         next_window_id: Cell::new(2),
         live_windows: RefCell::default(),
-        close_requested: RefCell::default(),
         captions: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
