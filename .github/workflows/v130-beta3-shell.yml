@@ -1,7 +1,7 @@
 name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
-    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay, verify/v1.3.0-tab-visuals]
+    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay, verify/v1.3.0-tab-visuals, verify/v1.3.0-tab-recovery]
 permissions:
   contents: read
 concurrency:
@@ -122,6 +122,11 @@ jobs:
         run: |
           python cef-browser/tools/smoke-tab-visual.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'CEF site visual verification failed' }
+      - name: Verify physical tab recovery in the installed CEF shell
+        if: github.ref == 'refs/heads/verify/v1.3.0-tab-recovery'
+        run: |
+          python cef-browser/tools/smoke-tab-recovery.py (Resolve-Path beta2-preview).Path (Resolve-Path native-test-support/benchmarks).Path
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CEF tab-recovery verification failed' }
       - name: Verify shipped dark palette and unchanged light mode in CEF
         run: |
           python cef-browser/tools/smoke-dark-palette.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path

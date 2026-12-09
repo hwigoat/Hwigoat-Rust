@@ -46,6 +46,7 @@ const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
 #[derive(Clone, Copy)]
 enum Action {
     Add,
+    RestoreClosed,
     Close,
     Pip,
     TrimFixtures,
@@ -916,6 +917,15 @@ impl State {
     fn act(self: &Shared<Self>, a: Action) {
         match a {
             Action::Add => self.add(),
+            Action::RestoreClosed => {
+                let Some(id) = self.active_tab() else { return };
+                if self.policy_private(id) { return; }
+                let count = self.tabs.borrow().iter().count();
+                let chrome = self.chrome.borrow().clone();
+                if let Some(url) = chrome.and_then(|chrome| chrome.take_closed_url(count)) {
+                    self.create_tab(url, false);
+                }
+            }
             Action::BrowserFullscreen => {
                 if self.page_fullscreen.get().is_some(){self.exit_page_fullscreen();return;}
                 self.manual_fullscreen.set(!self.manual_fullscreen.get());
@@ -1488,6 +1498,7 @@ wrap_window_delegate! {
             window.set_accelerator(109, b'N' as i32, 1, 1, 0, 1);
             window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
             window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
+            window.set_accelerator(112, b'T' as i32, 1, 1, 0, 1); // Ctrl+Shift+T
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();
@@ -1508,6 +1519,7 @@ wrap_window_delegate! {
                 108 => Action::BookmarkActive,
                 109 => Action::AddPrivate,
                 110 => Action::BrowserFullscreen,
+                112 => Action::RestoreClosed,
                 111 if self.state.page_fullscreen.get().is_some() => Action::ExitPageFullscreen,
                 111 if self.state.panel.section.get().is_some()=>Action::ClosePanel,
                 111 if self.state.manual_fullscreen.get()=>Action::BrowserFullscreen,

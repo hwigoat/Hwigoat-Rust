@@ -225,6 +225,9 @@ impl Chrome {
         if closed.len()==32{closed.remove(0);}
         closed.push(e);
     }
+    pub(super) fn take_closed_url(&self, open_count: usize) -> Option<url::Url> {
+        take_closed_url(&mut self.closed.borrow_mut(), open_count)
+    }
     fn message(&self,state:&Shared<State>,raw:&str){
         if raw.len()>32768{return;}
         let Ok(m)=serde_json::from_str::<Value>(raw) else{return;};
@@ -299,7 +302,7 @@ impl Chrome {
                 chrome_bridge::trace("tab-close-point: hovered");
             },
             "duplicate_tab"=>{let url=state.tabs.borrow().get(target).map(|t|t.url.clone());if let Some(url)=url{state.create_tab(url,state.policy_private(target));}},
-            "restore" if !state.policy_private(active)=>{let item=self.closed.borrow_mut().pop();if let Some(e)=item.and_then(|e|web_address(&e.url)){state.create_tab(e,false);}},
+            "restore"=>state.act(Action::RestoreClosed),
             "reorder_tab"=>if let Ok(before)=value.parse::<u64>(){state.tabs.borrow_mut().move_before(target,(before!=0).then_some(before));state.persist_session();},
             "next_tab"|"previous_tab"|"tab_number"=>{
                 let ids:Vec<_>=state.tabs.borrow().iter().map(|(id,_)|id).collect();
@@ -484,9 +487,29 @@ wrap_resource_request_handler! {
         }
     }
 }
+// Match create_tab's admission limit before touching the recovery stack.
+fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Url> {
+    if open_count >= super::MAX_TABS {
+        return None;
+    }
+    let url = web_address(&closed.last()?.url)?;
+    closed.pop();
+    Some(url)
+}
+
 #[cfg(test)]
 mod resource_tests{
     use super::*;
+    #[test]
+    fn recovery_at_capacity_keeps_the_last_closed_tab() {
+        let entry = |url: &str| Entry { url: url.into(), title: String::new() };
+        let mut closed = vec![entry("https://example.org/first"), entry("https://example.org/last")];
+        assert!(take_closed_url(&mut closed, super::super::MAX_TABS).is_none());
+        assert_eq!(closed.len(), 2);
+        assert_eq!(take_closed_url(&mut closed, super::super::MAX_TABS - 1).unwrap().path(), "/last");
+        assert_eq!(take_closed_url(&mut closed, 1).unwrap().path(), "/first");
+        assert!(take_closed_url(&mut closed, 1).is_none());
+    }
     #[test]
     fn title_drag_regions_preserve_exclusions_and_never_cover_caption_buttons(){
         let r=|x,y,width,height,draggable|DraggableRegion{bounds:Rect{x,y,width,height},draggable};
