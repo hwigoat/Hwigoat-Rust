@@ -22,7 +22,6 @@ pub(super) struct Chrome {
     loading_tab: Cell<Option<TabId>>,
     nav_epoch: Cell<u64>,
     last: RefCell<String>,
-    closed: RefCell<Vec<Entry>>,
     syncing: Cell<bool>,
     notice: RefCell<String>,
 }
@@ -47,7 +46,7 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),recent_tab:Cell::new(0),recent_panel:RefCell::new(None),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),closed:RefCell::default(),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),recent:Cell::new(false),recent_tab:Cell::new(0),recent_panel:RefCell::new(None),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
     }
     pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
         let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
@@ -224,14 +223,6 @@ impl Chrome {
                 self.js(&format!("window.renderState?.({s})"));
             }
         }
-    }
-    pub(super) fn remember(&self,e:Entry){
-        let mut closed=self.closed.borrow_mut();
-        if closed.len()==32{closed.remove(0);}
-        closed.push(e);
-    }
-    pub(super) fn take_closed_url(&self, open_count: usize) -> Option<url::Url> {
-        take_closed_url(&mut self.closed.borrow_mut(), open_count)
     }
     fn message(&self,state:&Shared<State>,raw:&str){
         if raw.len()>32768{return;}
@@ -492,16 +483,6 @@ wrap_resource_request_handler! {
         }
     }
 }
-// Match create_tab's admission limit before touching the recovery stack.
-fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Url> {
-    if open_count >= super::MAX_TABS {
-        return None;
-    }
-    let url = web_address(&closed.last()?.url)?;
-    closed.pop();
-    Some(url)
-}
-
 #[cfg(test)]
 mod resource_tests{
     use super::*;
@@ -509,11 +490,11 @@ mod resource_tests{
     fn recovery_at_capacity_keeps_the_last_closed_tab() {
         let entry = |url: &str| Entry { url: url.into(), title: String::new() };
         let mut closed = vec![entry("https://example.org/first"), entry("https://example.org/last")];
-        assert!(take_closed_url(&mut closed, super::super::MAX_TABS).is_none());
+        assert!(super::super::take_closed_url(&mut closed, super::super::MAX_TABS).is_none());
         assert_eq!(closed.len(), 2);
-        assert_eq!(take_closed_url(&mut closed, super::super::MAX_TABS - 1).unwrap().path(), "/last");
-        assert_eq!(take_closed_url(&mut closed, 1).unwrap().path(), "/first");
-        assert!(take_closed_url(&mut closed, 1).is_none());
+        assert_eq!(super::super::take_closed_url(&mut closed, super::super::MAX_TABS - 1).unwrap().path(), "/last");
+        assert_eq!(super::super::take_closed_url(&mut closed, 1).unwrap().path(), "/first");
+        assert!(super::super::take_closed_url(&mut closed, 1).is_none());
     }
     #[test]
     fn title_drag_regions_preserve_exclusions_and_never_cover_caption_buttons(){
