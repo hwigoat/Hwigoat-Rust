@@ -93,6 +93,7 @@ struct State {
     detached: RefCell<BTreeMap<TabId, Window>>,
     window_routes: RefCell<BTreeMap<WindowId, WindowRoute>>,
     next_window_id: Cell<WindowId>,
+    live_windows: RefCell<std::collections::BTreeSet<WindowId>>,
     captions: RefCell<BTreeMap<TabId, String>>,
     visuals: RefCell<tab_visual::Visuals>,
     initial_pending: Cell<bool>,
@@ -763,11 +764,41 @@ impl State {
     // Keep the original client, tab ID and request context. The secondary
     // window borrows the live view; closing it returns the tab to the strip.
     fn window_active(&self, window: WindowId) -> Option<TabId> {
+        if !self.live_windows.borrow().contains(&window) { return None; }
         if window == MAIN_WINDOW {
             return self.active_tab().filter(|id| !self.detached.borrow().contains_key(id));
         }
         let id=self.window_routes.borrow().get(&window)?.active;
         if self.detached.borrow().contains_key(&id) && !self.policy_private(id) { Some(id) } else { None }
+    }
+
+    // Window destruction is distinct from tab return and from process shutdown.
+    fn window_destroyed(&self, wid: WindowId) {
+        let last = {
+            let mut live = self.live_windows.borrow_mut();
+            if !live.remove(&wid) { return; }
+            live.is_empty()
+        };
+        if last {
+            self.clear();
+            quit_message_loop();
+        }
+    }
+
+    fn main_close_allowed(&self) -> bool {
+        // Until primary chrome and session ownership are independent, refuse
+        // primary teardown with a secondary owner. Never close its browsers.
+        self.live_windows.borrow().iter().all(|id| *id == MAIN_WINDOW)
+            && self.detached.borrow().is_empty()
+            && !self.has_active_downloads()
+    }
+
+    fn request_return(self: &Shared<Self>, wid: WindowId) {
+        let Some(id)=self.window_active(wid) else{return;};
+        let window=self.detached.borrow().get(&id).cloned();
+        if let Some(window)=window {
+            if self.return_detached(id,wid) { window.close(); }
+        }
     }
 
     fn route_window(self: &Shared<Self>, window: WindowId, action: Action) {
@@ -829,7 +860,8 @@ impl State {
         body.add_child_view(Some(&mut child));
         let mut target = View::from(&body);
         if view.parent_view().is_none_or(|p|p.is_same(Some(&mut target))==0) {
-            window.close(); return false;
+            if self.return_detached(id,wid) {window.close();}
+            return false;
         }
         } else {
             self.detached.borrow_mut().insert(id,window.clone());
@@ -1619,6 +1651,13 @@ wrap_textfield_delegate! {
         }
     }
 }
+wrap_button_delegate! {
+    struct ReturnWindowButton { state: Shared<State>, wid: WindowId }
+    impl ViewDelegate {}
+    impl ButtonDelegate {
+        fn on_button_pressed(&self,_button:Option<&mut Button>){self.state.request_return(self.wid);}
+    }
+}
 wrap_window_delegate! {
     struct DetachedWindow { state: Shared<State>, id: TabId, wid: WindowId }
     impl ViewDelegate {
@@ -1649,15 +1688,27 @@ wrap_window_delegate! {
                 let mut d=WindowCommand::new(self.state.clone(),self.wid,Action::Navigate);
                 let Some(go)=label_button_create(Some(&mut d),Some(&CefString::from("이동"))) else{return;};
                 bar.add_child_view(Some(&mut View::from(&go)));
+                let mut back=ReturnWindowButton::new(self.state.clone(),self.wid);
+                let Some(return_button)=label_button_create(Some(&mut back),Some(&CefString::from("원래 창으로 돌아가기"))) else{return;};
+                bar.add_child_view(Some(&mut View::from(&return_button)));
                 window.add_child_view(Some(&mut View::from(&bar)));
                 let mut bv=View::from(&body);
                 window.add_child_view(Some(&mut bv));layout.set_flex_for_view(Some(&mut bv),1);
                 self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{active:self.id,body,address});
+                self.state.live_windows.borrow_mut().insert(self.wid);
                 window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
             }
         }
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
-            i32::from(window.is_some() && self.state.return_detached(self.id,self.wid))
+            if window.is_none(){return 0;}
+            // Native X is not a return command. Keep live tabs safe until
+            // owner-scoped asynchronous beforeunload/close is implemented.
+            if self.state.detached.borrow().contains_key(&self.id) {return 0;}
+            self.state.window_routes.borrow_mut().remove(&self.wid);
+            1
+        }
+        fn on_window_destroyed(&self,_window:Option<&mut Window>){
+            self.state.window_destroyed(self.wid);
         }
     }
 }
@@ -1706,6 +1757,7 @@ wrap_window_delegate! {
         }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
+            self.state.live_windows.borrow_mut().insert(MAIN_WINDOW);
             if self.state.fixture_origin.is_none(){self.state.install_chrome(window);return;}
             let (Some(strip),Some(toolbar),Some(content),Some(management)) = (panel_create(None),panel_create(None),panel_create(None),panel_create(None)) else { return };
             let Some(layout) = window.set_to_box_layout(Some(&BoxLayoutSettings { cross_axis_alignment: AxisAlignment::STRETCH, ..Default::default() })) else { return };
@@ -1803,7 +1855,7 @@ wrap_window_delegate! {
             1
         }
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
-            if !self.state.detached.borrow().is_empty() || self.state.has_active_downloads(){return 0;}
+            if !self.state.main_close_allowed(){return 0;}
             if !self.state.last_tab_committed.get()
                 && !self.state.commit_before_close(self.state.session_snapshot())
             {
@@ -1820,8 +1872,7 @@ wrap_window_delegate! {
             i32::from(ready)
         }
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            self.state.clear();
-            quit_message_loop();
+            self.state.window_destroyed(MAIN_WINDOW);
         }
     }
 }
@@ -1971,6 +2022,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         detached: RefCell::default(),
         window_routes: RefCell::default(),
         next_window_id: Cell::new(2),
+        live_windows: RefCell::default(),
         captions: RefCell::default(),
         visuals: RefCell::default(),
         initial_pending: Cell::new(true),
