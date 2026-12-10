@@ -1,0 +1,97 @@
+name: Local H264 video RAM (verification only)
+on:
+  push:
+    branches: [bench/video-ram-125c]
+    paths: [.github/workflows/video-ram-bench.yml]
+permissions:
+  contents: read
+jobs:
+  video:
+    if: github.ref == 'refs/heads/bench/video-ram-125c'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RC_SHA256: ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea
+      CEF_SHA: add9aeee0d10b0d86ff0781540449837f17a4523
+      BASELINE_SHA: ef5298fb712a012f749f71cd311d3afdfffcfba7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: add9aeee0d10b0d86ff0781540449837f17a4523
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact CEF source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:CEF_SHA) { throw 'Wrong source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Rust target failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-sdk'))
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-cef')
+      - name: Install exact public 1.2.5C into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261208_1.2.6b/Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8694272 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+            throw 'Public 1.2.5C installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -cne '261208_1.2.6b') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned 1.2.5C failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Generate one fixed synthetic H264 input and measure
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
+          New-Item -ItemType Directory $out | Out-Null
+          'UNMEASURED until both smoke and repeat succeed; staged installed CEF engine directly, not launcher.' | Set-Content "$out/status.txt"
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json | Set-Content "$out/gpu.json"
+          ffmpeg -version | Set-Content "$out/ffmpeg.txt"
+          if ($LASTEXITCODE) { throw 'ffmpeg unavailable' }
+          $video = Join-Path $env:RUNNER_TEMP 'fixed.mp4'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -t 180 -an -c:v libx264 -threads 1 -pix_fmt yuv420p -preset fast -crf 23 -map_metadata -1 -movflags +faststart $video
+          if ($LASTEXITCODE) { throw 'H264 fixture generation failed' }
+          $hash = (Get-FileHash $video -Algorithm SHA256).Hash.ToLower()
+          $common = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'video-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha',$env:CEF_SHA,'--video',$video,'--video-sha256',$hash)
+          python benchmarks/compare_video.py @common --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'video-smoke') --out "$out/smoke"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
+          python benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: repeat failed' }
+          'Measured synthetic muted H264; hardware decoding not established.' | Set-Content "$out/status.txt"
+          Get-Content "$out/repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video-ram-results-only
+          path: video-results/
+          if-no-files-found: warn
