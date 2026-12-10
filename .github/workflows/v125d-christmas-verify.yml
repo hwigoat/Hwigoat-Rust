@@ -1,0 +1,115 @@
+name: Windows 1.2.5d Christmas theme verification only
+on:
+  push:
+    branches: [dev/v1.2.5d-christmas]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 32
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract source
+        run: |
+          if (!(Test-Path hwigoat-source.zip)) { throw 'Upload the current hwigoat-source.zip to the repository root.' }
+          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare the tag correction over the exact 1.2.5C source chain
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
+          python ci/prepare_103.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Source preparation failed' }
+          python ci/prepare_104.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.4 source preparation failed' }
+          python ci/prepare_105.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.5 source preparation failed' }
+          python ci/prepare_106.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.6 source preparation failed' }
+          python ci/prepare_107.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.7 source preparation failed' }
+          python ci/prepare_108.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.0.8 source preparation failed' }
+          python ci/prepare_110.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.0 source preparation failed' }
+          python ci/prepare_111.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.1 source preparation failed' }
+          python ci/prepare_112.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.1.2 source preparation failed' }
+          python ci/prepare_120.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
+          python ci/prepare_121.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.1 source preparation failed' }
+          python ci/prepare_122.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
+          python ci/prepare_123.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.3 source preparation failed' }
+          python ci/prepare_124.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.4 source preparation failed' }
+          python ci/prepare_125.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 source preparation failed' }
+          python ci/prepare_125_polish.py work
+          if ($LASTEXITCODE -ne 0) { throw '1.2.5 polish source preparation failed' }
+          python ci/prepare_125_popup.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Download popup source preparation failed' }
+          python ci/prepare_125c.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Site icon source preparation failed' }
+          python ci/prepare_125d.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Tag preparation failed' }
+          python ci/prepare_125d_christmas.py work
+          if ($LASTEXITCODE -ne 0) { throw 'Christmas preparation failed' }
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py
+          if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
+          python work/make_brand.py
+          if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+      - name: Chromium UI regression and mouse gesture tests
+        working-directory: work
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed' }
+          python test_ui.py
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed' }
+      - name: Rust tests and optimized binary
+        working-directory: work/project
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
+          rustup target add x86_64-pc-windows-msvc --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Target setup failed' }
+          rustfmt +stable --edition 2021 --emit stdout src/main.rs | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Rust syntax preflight failed' }
+          Invoke-WebRequest 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.5/Cargo.lock' -OutFile Cargo.lock
+          if ((Get-FileHash Cargo.lock).Hash -ine '081e307adc17134410b33300b5e7bb486ab51cdf9cf3514c156672dc47d5909f') { throw 'Published dependency lockfile mismatch' }
+          $lock=(Get-Content -Raw Cargo.lock)
+          $old='(?m)(^name = "hwigoat-rust"\r?\nversion = ")1\.2\.5(")'
+          if ([regex]::Matches($lock,$old).Count -ne 1) { throw 'Root lockfile entry is not stock 1.2.5' }
+          $lock -replace $old,'${1}1.2.6${2}' | Set-Content -LiteralPath Cargo.lock -Encoding utf8NoBOM -NoNewline
+          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
+      - name: Launch actual browser with disposable profile
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'christmas-profile'
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA | Out-Null
+          $env:HWIGOAT_LAUNCH_MARK = Join-Path $env:LOCALAPPDATA 'ready.txt'
+          $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
+          $p = Start-Process -FilePath $exe -PassThru
+          try {
+            $until = [DateTime]::UtcNow.AddSeconds(45)
+            while (!(Test-Path $env:HWIGOAT_LAUNCH_MARK) -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 200 }
+            if (!(Test-Path $env:HWIGOAT_LAUNCH_MARK)) { throw 'Actual browser did not reach ready' }
+          } finally {
+            if (!$p.HasExited) { if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force; throw 'Browser did not close normally' } }
+          }
