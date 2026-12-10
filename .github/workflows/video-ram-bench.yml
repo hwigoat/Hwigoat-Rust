@@ -9,7 +9,7 @@ jobs:
   video:
     if: github.ref == 'refs/heads/bench/video-ram-125c'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -26,6 +26,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: bench-harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dbf97e113d8596bd82b05cdff98d93b510f53b26
+          path: candidate-source
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -76,6 +81,18 @@ jobs:
           if ($LASTEXITCODE) { throw 'Rust target failed' }
           $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-sdk'))
           & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-cef')
+      - name: Build exact candidate CEF source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location candidate-source
+          if ((git rev-parse HEAD) -ne 'dbf97e113d8596bd82b05cdff98d93b510f53b26') { throw 'Wrong source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Rust target failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'candidate-sdk'))
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'candidate-cef')
       - name: Install exact public 1.2.5C into a disposable test root
         run: |
           $ErrorActionPreference = 'Stop'
@@ -121,6 +138,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
           python bench-harness/benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
           if ($LASTEXITCODE) { throw 'UNMEASURED: repeat failed' }
+          $candidate = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'candidate-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha','dbf97e113d8596bd82b05cdff98d93b510f53b26','--video',$video,'--video-sha256',$hash)
+          python bench-harness/benchmarks/compare_video.py @candidate --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'candidate-smoke') --out "$out/candidate-smoke"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: candidate smoke failed' }
+          python bench-harness/benchmarks/compare_video.py @candidate --mode repeat --repeats 5 --smoke-report "$out/candidate-smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'candidate-repeat') --out "$out/candidate-repeat"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: candidate repeat failed' }
+          Get-Content "$out/candidate-repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
           'Measured synthetic muted VP9; hardware decoding not established.' | Set-Content "$out/status.txt"
           Get-Content "$out/repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4

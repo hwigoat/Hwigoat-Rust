@@ -21,7 +21,7 @@ from compare import bind
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from compare import Windows, MIB, sha
+from compare import Windows, MIB, sha, Counters, descendants
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Local video RAM</title>
 <style>body{margin:0;background:#111}video{width:100vw;height:100vh;object-fit:contain}</style>
@@ -135,7 +135,42 @@ class Fixture:
             raise RuntimeError('Missing fresh visible 1080p decoded-video evidence')
         return e
 
+def process_types():
+    # Raw command lines remain inside PowerShell; only PID and allowlisted role leave it.
+    ps=r"""$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | ForEach-Object {
+      $role='other'; if ($_.Name -in @('HwigoatRustCef.exe','msedgewebview2.exe')) {
+        $role='engine-unspecified'
+        if ($_.CommandLine -match '(?:^|\s)--type=(renderer|gpu-process|utility|crashpad-handler|broker|zygote)(?:\s|$)') {
+          $role=$Matches[1]
+          if ($role -eq 'utility' -and $_.CommandLine -match '--utility-sub-type=(network\.mojom\.NetworkService|audio\.mojom\.AudioService|storage\.mojom\.StorageService)(?:\s|$)') { $role='utility-'+$Matches[1] }
+        }
+      }; [pscustomobject]@{pid=$_.ProcessId;role=$role}
+    }) | ConvertTo-Json -Compress"""
+    data=json.loads(subprocess.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',ps],creationflags=subprocess.CREATE_NO_WINDOW))
+    return {x['pid']:x['role'] for x in data}
+
+def attributed(win,app,name,roles):
+    inventory=win.rows()
+    if app.pid not in inventory:raise RuntimeError('Browser exited before sampling')
+    tree=descendants(inventory,app.pid)
+    expected='msedgewebview2.exe' if name=='webview2' else 'hwigoatrustcef.exe'
+    if not any(pid!=app.pid and inventory[pid][1]==expected for pid in tree):raise RuntimeError('No attributable engine descendants')
+    totals={}
+    for pid in tree:
+        handle=win.open(0x1000,False,pid)
+        if not handle:raise RuntimeError('Cannot read descendant private bytes')
+        try:
+            counters=Counters();counters.size=C.sizeof(Counters)
+            if not win.memory(handle,C.byref(counters),counters.size):raise RuntimeError('Cannot read descendant private bytes')
+            role='browser-root' if pid==app.pid else roles.get(pid,'unknown-new-process')
+            totals[role]=totals.get(role,0)+counters.private
+        finally:win.close(handle)
+    total=sum(totals.values())
+    if total<=0:raise RuntimeError('Invalid Private Bytes counter')
+    return total,len(tree),{k:v/MIB for k,v in totals.items()}
+
 def sample(win,app,hwnd,fixture,name,phase,seconds):
+    roles=process_types()
     rows=[];start=time.monotonic()
     for i in range(seconds):
         if win.foreground()!=hwnd:raise RuntimeError('Foreground lost')
@@ -144,9 +179,9 @@ def sample(win,app,hwnd,fixture,name,phase,seconds):
         if phase=='play' and (e['paused'] or e['ended']):raise RuntimeError('Playback stopped')
         if phase=='play' and rows and (e['t']<=rows[-1]['time'] or e['frames']<=rows[-1]['frames']):
             raise RuntimeError('Playback time or presented frames stalled')
-        total,count=win.private_bytes(app.pid,name)
+        total,count,types=attributed(win,app,name,roles)
         rows.append(dict(phase=phase,elapsed=time.monotonic()-start,private_mib=total/MIB,
-                         processes=count,time=e['t'],frames=e['frames'],decoded=e['decoded'],dropped=e['dropped']))
+                         processes=count,types=types,time=e['t'],frames=e['frames'],decoded=e['decoded'],dropped=e['dropped']))
         time.sleep(max(0,start+i+1-time.monotonic()))
     if phase=='play':
         end=fixture.latest()
@@ -154,7 +189,7 @@ def sample(win,app,hwnd,fixture,name,phase,seconds):
             raise RuntimeError('Insufficient sustained frame/time progression')
     return rows
 
-def trial(win,video,exe,name,root,idle,settle,play):
+def trial(win,video,exe,name,root,idle,settle,play,blank=False):
     root.mkdir()
     local=root/'local';local.mkdir()
     if name=='cef':
@@ -169,9 +204,9 @@ def trial(win,video,exe,name,root,idle,settle,play):
     # No product feature preferences or switches are injected; initial URL only.
     with Fixture(video) as fixture, (root/'browser.log').open('w',encoding='utf-8') as log:
         cmd=[str(exe)]
-        if name=='cef':
+        if name=='cef' and not blank:
             cmd.append('--url='+fixture.url)
-        else:
+        elif name!='cef' and not blank:
             profile=local/'HwigoatRust'/'session.json'
             profile.parent.mkdir(parents=True)
             profile.write_text(json.dumps(dict(tabs=[dict(title='Local video RAM',url=fixture.url)],active=0)),encoding='utf-8')
@@ -179,6 +214,16 @@ def trial(win,video,exe,name,root,idle,settle,play):
         hwnd=None
         try:
             hwnd=win.get_window(app);win.focus(hwnd,app)
+            if blank:
+                time.sleep(10)
+                if name=='cef' and not (local/'HwigoatRust-Cef').is_dir():raise RuntimeError('Installed profile not confirmed')
+                roles=process_types();rows=[]
+                for i in range(5):
+                    if win.foreground()!=hwnd or app.poll() is not None:raise RuntimeError('Blank startup lost foreground or process')
+                    total,count,types=attributed(win,app,name,roles)
+                    rows.append(dict(phase='blank-startup',elapsed=i,private_mib=total/MIB,processes=count,types=types,time=0,frames=0,decoded=0,dropped=0))
+                    time.sleep(1)
+                return rows
             # Match the proven initial-navigation path; no early Ctrl+L race.
             deadline=time.monotonic()+45
             while True:
@@ -240,7 +285,12 @@ def main():
         if old['identity']!=identity or old['mode']!='smoke' or not old['complete']:p.error('Smoke report mismatch or failure')
     a.scratch=a.scratch.resolve();a.out=a.out.resolve()
     a.scratch.mkdir(parents=True,exist_ok=False);a.out.mkdir(parents=True,exist_ok=False)
-    win=Windows();results=[];failures=[]
+    win=Windows();results=[];failures=[];blank_results=[]
+    if a.mode=='repeat':
+        for name in ('baseline','cef'):
+            try:
+                blank_results.extend(dict(browser=name,**r) for r in trial(win,names['video'],names[name],'webview2' if name=='baseline' else 'cef',a.scratch/f'{name}-blank',5,0,0,blank=True))
+            except Exception as e:failures.append(dict(browser=name,phase='blank-startup',error=str(e)))
     n=1 if a.mode=='smoke' else a.repeats
     for i in range(n):
         for name in (('baseline','cef') if i%2==0 else ('cef','baseline')):
@@ -257,16 +307,20 @@ def main():
             for phase in ('idle','play'):
                 vals=[r['private_mib'] for r in results if r['browser']==name and r['phase']==phase]
                 summary[name][phase]=dict(mean_mib=statistics.mean(vals),peak_mib=max(vals))
+                group=[r for r in results if r['browser']==name and r['phase']==phase]
+                summary[name][phase]['type_mean_mib']={k:statistics.mean(r['types'].get(k,0) for r in group) for k in sorted({k for r in group for k in r['types']})}
+            group=[r for r in blank_results if r['browser']==name]
+            summary[name]['blank_startup']=dict(mean_mib=statistics.mean(r['private_mib'] for r in group),type_mean_mib={k:statistics.mean(r['types'].get(k,0) for r in group) for k in sorted({k for r in group for k in r['types']})},note='fresh no-URL launch, foreground confirmed; page contents not independently verified')
             summary[name]['playback']=[dict(repeat=i,frames=rr[-1]['frames']-rr[0]['frames'],dropped=rr[-1]['dropped']-rr[0]['dropped'],seconds=rr[-1]['time']-rr[0]['time']) for i in range(1,n+1) if (rr:=[r for r in results if r['browser']==name and r['phase']=='play' and r['repeat']==i])]
             summary[name]['play_minus_idle_mib']=summary[name]['play']['mean_mib']-summary[name]['idle']['mean_mib']
         summary['cef_minus_baseline']={phase:{k:summary['cef'][phase][k]-summary['baseline'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
     # Smoke and incomplete comparisons are never reported as benchmark results.
-    report=dict(identity=identity,mode=a.mode,complete=complete,repeats=n,failures=failures,summary=summary,video_probe=probe)
+    report=dict(identity=identity,mode=a.mode,complete=complete,repeats=n,failures=failures,summary=summary,video_probe=probe,blank_startup_samples=blank_results if complete else [])
     (a.out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     with (a.out/'samples.csv').open('w',newline='',encoding='utf-8') as f:
-        fields=['browser','repeat','phase','elapsed','private_mib','processes','time','frames','decoded','dropped']
+        fields=['browser','repeat','phase','elapsed','private_mib','processes','time','frames','decoded','dropped','types']
         writer=csv.DictWriter(f,fieldnames=fields);writer.writeheader()
-        if a.mode=='repeat' and complete:writer.writerows(results)
+        if a.mode=='repeat' and complete:writer.writerows(dict(r,types=json.dumps(r['types'],sort_keys=True)) for r in results)
     print(json.dumps(report,indent=2))
     return 0 if complete else 1
 
