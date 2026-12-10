@@ -466,5 +466,7 @@ impl NativePanel {
 }
 fn download_text(item: &super::beta_downloads::Download) -> String {
     let percent = item.percent.map(|p| format!(" · {p}%")).unwrap_or_default();
-    format!("{} · {}{percent}", item.name, item.status)
+    let note=item.resume_unavailable_note();
+    let suffix=if note.is_empty(){String::new()}else{format!(" · {note}")};
+    format!("{} · {}{percent}{suffix}", item.name, item.status)
 }

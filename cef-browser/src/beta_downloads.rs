@@ -38,6 +38,12 @@ impl Download {
     pub(super) fn revealable(&self) -> bool {
         self.status == "Complete" && self.completed_path.as_ref().is_some_and(|p| local_drive_path(p) && p.is_file())
     }
+    pub(super) fn resume_unavailable_note(&self) -> &'static str {
+        if self.status != "Interrupted" || self.supports(Operation::Resume) { return ""; }
+        if self.received <= 0 { return "받은 데이터가 없어 재개할 수 없습니다."; }
+        if self.retryable_interruption && self.callback.is_none() { return "재개 제어를 사용할 수 없습니다."; }
+        ""
+    }
     pub(super) fn supports(&self, op: Operation) -> bool {
         self.callback.is_some() && match op {
             Operation::Pause => self.active && !self.paused,

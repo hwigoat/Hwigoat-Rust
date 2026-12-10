@@ -22,6 +22,12 @@ search.append(input,go);search.onsubmit=e=>{e.preventDefault();send('navigate',i
 home.append(heading,note,search);document.body.append(home);
 window.renderState=function(s){
   originalRender(s);
+  for(const r of s.downloads||[]){
+    const n=downloadNodes.get(String(r.id));
+    if(n&&r.resume_note&&r.status==='interrupted'&&!r.can_resume){
+      n.status.textContent+=' · '+r.resume_note;
+    }
+  }
   const version=document.getElementById('upgradeVersion');
   if(version){
     const up=s.upgrade||{};
