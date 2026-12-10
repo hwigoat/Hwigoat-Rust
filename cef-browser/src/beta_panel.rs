@@ -133,7 +133,7 @@ impl NativePanel {
         super::append_button(state, &rows, "웹페이지로 돌아가기", Action::ClosePanel);
         match section {
             Section::Settings => {
-                heading(state,&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
+                heading(state,&rows, "Hwigoat Rust 1.3.0 · 통합 CEF · 설정");
                 heading(state,&rows,&state.work_status());
                 let names=if state.window_active(super::MAIN_WINDOW).is_some_and(|tab|!state.policy_private(tab)) {
                     state.work_names()
@@ -213,7 +213,11 @@ impl NativePanel {
                 self.refresh_update(state);
                 heading(state,
                     &rows,
-                    "Beta 2 전용 프로필 · WebView2 데이터는 가져오지 않습니다.",
+                    match state.profile.borrow().as_ref() {
+                        Some(p) if p.is_preview() => "미리보기 전용 CEF 프로필 · 기존 WebView2 데이터는 가져오지 않습니다.",
+                        Some(_) => "설치용 CEF 프로필 · 기존 세션 정보는 조건에 따라 가져오며, WebView2 사이트 데이터는 별도로 유지됩니다.",
+                        None => "CEF 프로필을 사용할 수 없습니다.",
+                    },
                 );
             }
             Section::Bookmarks | Section::History => {

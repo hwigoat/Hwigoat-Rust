@@ -79,7 +79,7 @@ fn take_closed_url(closed: &mut ClosedTabs, open_count: usize) -> Option<url::Ur
     Some(url)
 }
 
-const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
+const TITLE: &str = "Hwigoat Rust 1.3.0 | CEF";
 
 #[derive(Clone, Copy)]
 enum Action {

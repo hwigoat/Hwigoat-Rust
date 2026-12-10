@@ -14,7 +14,7 @@ const home=document.createElement('section');
 home.id='cefPreviewHome';
 home.style.cssText='display:none;min-height:65vh;align-items:center;justify-content:center;flex-direction:column;gap:18px;padding:24px;text-align:center';
 const heading=document.createElement('h1');heading.textContent='Hwigoat Rust';heading.style.cssText='font-size:34px;margin:0;letter-spacing:-1px';
-const note=document.createElement('p');note.textContent='새 탭 · 1.3.0 Public Beta';
+const note=document.createElement('p');note.textContent='새 탭 · 1.3.0';
 const search=document.createElement('form');search.style.cssText='width:min(520px,90%);display:flex;gap:8px';
 const input=document.createElement('input');input.placeholder='Google 검색 또는 URL 입력';input.setAttribute('aria-label','새 탭 검색');input.className='field';input.style.flex='1';
 const go=document.createElement('button');go.textContent='검색';go.type='submit';
@@ -40,7 +40,7 @@ window.renderState=function(s){
   }
   home.style.display=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview?'flex':'none';
   previewDisable();
-  const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='Public Beta 검증판 · 자동 업데이트 비활성화';
+  const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='1.3.0 · 자동 업데이트 비활성화';
   document.body.classList.toggle('cef-fullscreen',!!s.fullscreen);
   if(window.__hwigoatReadyAck!==true)send('ui_rendered');
 };

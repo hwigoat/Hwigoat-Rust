@@ -255,7 +255,7 @@ impl Chrome {
                             }; window.addEventListener('resize',emit);emit();
                         })()"#);
                     }
-                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Public Beta | CEF UI ready")));}
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 | CEF UI ready")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
