@@ -802,6 +802,39 @@ impl State {
         })
     }
 
+    // Read-only prerequisite for a future detached-window bookmark command.
+    // Captions are tab-scoped, not document-scoped: never reuse them here.
+    #[allow(dead_code)]
+    fn detached_bookmark_candidate(&self, wid: WindowId) -> Option<Entry> {
+        if wid == MAIN_WINDOW || self.fixture_origin.is_some() { return None; }
+        let id = self.window_active(wid)?;
+        let (body, address) = {
+            let routes = self.window_routes.borrow();
+            let route = routes.get(&wid)?;
+            if !route.tabs.contains(&id) { return None; }
+            (route.body.clone(), route.address.clone())
+        };
+        if address.has_focus() != 0 || self.policy_private(id) { return None; }
+        let committed = self.tabs.borrow().get(id)?.url.as_str().to_owned();
+        if committed == BLANK_TAB || !beta_profile::durable_site(&committed) { return None; }
+        let view = self.views.borrow().get(&id)?.clone();
+        let mut parent = View::from(&body);
+        if view.is_visible() == 0
+            || view.parent_view().is_none_or(|p| p.is_same(Some(&mut parent)) == 0)
+        { return None; }
+        let browser = view.browser()?;
+        if browser.is_loading() != 0 { return None; }
+        let frame = browser.main_frame()?;
+        let url = CefString::from(&frame.url()).to_string();
+        if url != committed || !beta_profile::durable_site(&url) { return None; }
+        // A retained address draft must not be mistaken for the committed page.
+        if CefString::from(&address.text()).to_string() != url { return None; }
+        if self.window_active(wid) != Some(id) || address.has_focus() != 0
+            || view.parent_view().is_none_or(|p| p.is_same(Some(&mut parent)) == 0)
+        { return None; }
+        Some(Entry { url, title: String::new() })
+    }
+
     fn history_open(self: &Shared<Self>, idx: usize, bookmark: bool) {
         let _ = bookmark;
         if let Some(address) = self.panel.link_at(idx)
