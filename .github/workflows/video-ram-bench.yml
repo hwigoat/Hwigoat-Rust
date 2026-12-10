@@ -1,0 +1,162 @@
+name: VP9 state transport candidate and renderer PID diagnostics
+on:
+  push:
+    branches: [bench/video-ram-state-candidate]
+    paths: [.github/workflows/video-ram-bench.yml, benchmarks/compare_video.py]
+concurrency:
+  group: video-ram-state-candidate
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  video:
+    if: github.ref == 'refs/heads/bench/video-ram-state-candidate'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RC_SHA256: ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea
+      CEF_SHA: 963507c8ee04e152971baa18f0f575cfb155f7dc
+      BASELINE_SHA: ef5298fb712a012f749f71cd311d3afdfffcfba7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 963507c8ee04e152971baa18f0f575cfb155f7dc
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: bench-harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5d97f0b1240fc86b3606ef61274614481ae91dd9
+          path: candidate-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify pinned FFmpeg and generate VP9 input before build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
+          New-Item -ItemType Directory $out | Out-Null
+          'UNMEASURED until both smoke and repeat succeed; staged installed CEF engine directly, not launcher.' | Set-Content "$out/status.txt"
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json | Set-Content "$out/gpu.json"
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.0.1.zip'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine 'e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673') { throw 'Pinned FFmpeg archive hash mismatch' }
+          $tools = Join-Path $env:RUNNER_TEMP 'pinned-ffmpeg'
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools
+          $bin = Join-Path $tools 'ffmpeg-8.0.1-essentials_build/bin'
+          foreach ($name in @('ffmpeg.exe','ffprobe.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $name) -PathType Leaf)) { throw "Missing pinned tool: $name" }
+          }
+          $env:PATH = "$bin;$env:PATH"
+          $bin >> $env:GITHUB_PATH
+          ffprobe -version | Set-Content "$out/ffprobe.txt"
+          if ($LASTEXITCODE) { throw 'ffprobe unavailable' }
+          ffmpeg -version | Set-Content "$out/ffmpeg.txt"
+          if ($LASTEXITCODE) { throw 'ffmpeg unavailable' }
+          $video = Join-Path $env:RUNNER_TEMP 'fixed.webm'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -t 180 -an -c:v libvpx-vp9 -threads 4 -row-mt 1 -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 0 -crf 32 -map_metadata -1 $video
+          if ($LASTEXITCODE) { throw 'VP9 fixture generation failed' }
+          $hash = (Get-FileHash $video -Algorithm SHA256).Hash.ToLower()
+          $probe = ffprobe -v error -show_streams -show_format -of json $video
+          if ($LASTEXITCODE) { throw 'Fixture probe failed' }
+          $probe | Set-Content "$out/input-probe.json"
+          $info = ($probe -join "`n") | ConvertFrom-Json
+          $streams = @($info.streams | Where-Object codec_type -eq 'video')
+          if ($streams.Count -ne 1 -or $streams[0].codec_name -ne 'vp9' -or $streams[0].width -ne 1920 -or $streams[0].height -ne 1080 -or $streams[0].avg_frame_rate -ne '30/1' -or [double]$info.format.duration -lt 180) { throw 'Invalid fixed VP9 input' }
+          $hash | Set-Content "$out/input-sha256.txt"
+          "BENCH_VIDEO=$video" >> $env:GITHUB_ENV
+          "BENCH_VIDEO_HASH=$hash" >> $env:GITHUB_ENV
+      - name: Build exact CEF source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:CEF_SHA) { throw 'Wrong source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Rust target failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-sdk'))
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'video-cef')
+      - name: Build exact candidate CEF source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $short = Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) 'hgc'
+          if (Test-Path $short) { throw 'Short candidate path already exists' }
+          Move-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'candidate-source') -Destination $short
+          Set-Location $short
+          if ((git rev-parse HEAD) -ne '5d97f0b1240fc86b3606ef61274614481ae91dd9') { throw 'Wrong source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Rust target failed' }
+          $env:CEF_PATH = Join-Path $env:RUNNER_TEMP 'video-sdk'
+          if (!(Test-Path (Join-Path $env:CEF_PATH 'archive.json'))) { throw 'Verified original SDK missing' }
+          Write-Host "Candidate source: $short; target: $short/cef-browser/target; SDK: $env:CEF_PATH"
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'candidate-cef')
+      - name: Install exact public 1.2.5C into a disposable test root
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261208_1.2.6b/Hwigoat_Rust_Setup_v261208_1.2.6b_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8694272 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+            throw 'Public 1.2.5C installer size or hash differs from the pinned baseline.'
+          }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          # A clean install has no older version ledger. The real installer
+          # deliberately skips --automatic in that state; use its normal UI
+          # entry point with a newline for its final console prompt.
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -cne '261208_1.2.6b') {
+            Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
+            throw "Pinned 1.2.5C failed to install in the runner's test profile."
+          }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Measure verified synthetic VP9 input
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
+          $video = $env:BENCH_VIDEO
+          $hash = $env:BENCH_VIDEO_HASH
+          if ((Get-FileHash -LiteralPath $video -Algorithm SHA256).Hash -ine $hash) { throw 'Fixture changed after preflight' }
+          $common = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'video-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha',$env:CEF_SHA,'--video',$video,'--video-sha256',$hash)
+          python bench-harness/benchmarks/compare_video.py @common --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'video-smoke') --out "$out/smoke"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
+          python bench-harness/benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: repeat failed' }
+          $candidate = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'candidate-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha','5d97f0b1240fc86b3606ef61274614481ae91dd9','--video',$video,'--video-sha256',$hash)
+          python bench-harness/benchmarks/compare_video.py @candidate --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'candidate-smoke') --out "$out/candidate-smoke"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: candidate smoke failed' }
+          python bench-harness/benchmarks/compare_video.py @candidate --mode repeat --repeats 5 --smoke-report "$out/candidate-smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'candidate-repeat') --out "$out/candidate-repeat"
+          if ($LASTEXITCODE) { throw 'UNMEASURED: candidate repeat failed' }
+          Get-Content "$out/candidate-repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
+          'Measured synthetic muted VP9; hardware decoding not established.' | Set-Content "$out/status.txt"
+          Get-Content "$out/repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vp9-video-ram-results-only
+          path: video-results/
+          if-no-files-found: warn
