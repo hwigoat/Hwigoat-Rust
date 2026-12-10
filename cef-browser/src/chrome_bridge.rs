@@ -3,7 +3,7 @@
 //! scheme factory. The dedicated ChromeClient intercepts all its own requests.
 use cef::*;
 use cef::wrapper::stream_resource_handler::StreamResourceHandler;
-use std::{io::Write,sync::OnceLock};
+use std::io::Write;
 pub(super) const ORIGIN:&str="https://hwigoat.localhost";
 pub(super) const DOCUMENT:&str="https://hwigoat.localhost/chrome";
 pub(super) const COMMAND:&str="https://hwigoat.localhost/command";
@@ -16,11 +16,10 @@ pub(super) fn trace(line:&str){
         }
     }
 }
-pub(super) fn html()->&'static str {
-    static HTML:OnceLock<String>=OnceLock::new();
-    HTML.get_or_init(|| {
-        build_html(include_str!("../../browser/src/ui.html"))
-    })
+fn html()->String {
+    // The trusted shell is normally loaded once. Do not retain a second
+    // heap copy of its assembled document for the entire browser lifetime.
+    build_html(include_str!("../../browser/src/ui.html"))
 }
 fn build_html(source:&str)->String {
         // Windows Git checkouts may use CRLF; normalize before matching the embedded UI markers.
@@ -42,7 +41,7 @@ pub(super) fn trusted(frame:&Frame)->bool {
     frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
 }
 pub(super) fn document_response()->Option<ResourceHandler>{
-    let mut bytes=html().as_bytes().to_vec();
+    let mut bytes=html().into_bytes();
     let stream=stream_reader_create_for_data(bytes.as_mut_ptr(),bytes.len())?;
     Some(StreamResourceHandler::new_with_stream("text/html".into(),stream))
 }
