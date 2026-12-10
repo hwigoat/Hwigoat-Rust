@@ -205,6 +205,27 @@ $f=[System.Windows.Automation.AutomationElement]::FocusedElement
         print('Chrome desktop diagnostic failed:',type(e).__name__,flush=True)
         return None
 
+def chrome_stay_signed_out(app):
+    # Only the exact ordinary first-run choice, in this disposable Chrome process.
+    ps=r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$r=[System.Windows.Automation.AutomationElement]::RootElement
+$matches=@()
+foreach($w in $r.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)){
+ if($w.Current.ProcessId -ne [int]$env:BENCH_CAPTURE_PID){continue}
+ $all=$w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+ $signin=@($all | Where-Object {$_.Current.Name -ceq 'Sign in to Chrome'})
+ if($w.Current.Name -cne 'Sign in to Chrome' -and $signin.Count -eq 0){continue}
+ $matches+=@($all | Where-Object {$_.Current.Name -ceq 'Stay signed out' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen})
+}
+if($matches.Count -ne 1){throw 'Exact visible Stay signed out button on sign-in screen not uniquely confirmed'}
+$pattern=$matches[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+$pattern.Invoke()
+Write-Output 'Invoked exact Stay signed out button'
+"""
+    subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',ps],env=dict(os.environ,BENCH_CAPTURE_PID=str(app.pid)),check=True,timeout=30)
+
 def trial(win,video,exe,name,root,idle,settle,play):
     root.mkdir()
     local=root/'local';local.mkdir()
@@ -253,7 +274,18 @@ def trial(win,video,exe,name,root,idle,settle,play):
                 # Do not repeat blind Ctrl+L. Navigate only when an actual enabled address edit is exposed.
                 edits=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.Edit' and c['enabled'] and 'address' in c['name'].lower()]
                 tabs=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.TabItem']
-                if len(diagnostic['windows'])!=1 or len(edits)!=1 or len(tabs)!=1:raise RuntimeError('Chrome first-run UI or single-tab/address control not confirmed; inspect desktop artifact')
+                if len(diagnostic['windows'])!=1 or len(edits)!=1 or len(tabs)!=1:
+                    chrome_stay_signed_out(app)
+                    deadline=time.monotonic()+45
+                    while True:
+                        time.sleep(2)
+                        hwnd=win.get_window(app);win.focus(hwnd,app)
+                        diagnostic=chrome_desktop(app,root,'after-signout')
+                        if diagnostic is not None:
+                            edits=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.Edit' and c['enabled'] and 'address' in c['name'].lower()]
+                            tabs=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.TabItem']
+                            if len(diagnostic['windows'])==1 and len(edits)==1 and len(tabs)==1:break
+                        if time.monotonic()>deadline or app.poll() is not None:raise RuntimeError('Normal single-tab Chrome not confirmed after Stay signed out; inspect remaining ordinary UI')
                 win.navigate(hwnd,fixture.url)
                 time.sleep(2)
                 print('Chrome after address navigation title:',title(),flush=True)
