@@ -1,4 +1,4 @@
-"""Optional Christmas palette on exact prepared 1.2.5d trusted chrome only."""
+"""1.2.6 Christmas candidate on exact prepared 1.2.5d."""
 from pathlib import Path
 import sys
 root=Path(sys.argv[1])
@@ -16,14 +16,15 @@ s=s.replace(anchor,'''<script>
 const section=document.querySelector('[data-page="appearance"]');
 if(!section)return;
 const button=document.createElement('button');
-button.id='christmasTheme';button.type='button';
+button.id='christmasTheme';button.type='button';button.setAttribute('role','switch');
 let enabled=false;
 try{enabled=localStorage.getItem('hwigoat.christmas.theme')==='1';}catch{}
-function apply(){document.body.classList.toggle('christmas',enabled);button.setAttribute('aria-pressed',String(enabled));button.textContent='크리스마스 테마 '+(enabled?'켜짐':'꺼짐');}
+function apply(){document.body.classList.toggle('christmas',enabled);button.setAttribute('aria-checked',String(enabled));button.textContent='크리스마스 테마 '+(enabled?'켜짐':'꺼짐');}
 button.onclick=()=>{enabled=!enabled;try{localStorage.setItem('hwigoat.christmas.theme',enabled?'1':'0');}catch{}apply();};
-section.append(button);apply();
+const heading=document.createElement('h2');heading.textContent='1.2.6 크리스마스 테마 업데이트';section.append(heading,button);apply();
 })();
 </script></body>''')
+s=s.replace('1.2.5d','1.2.6')
 p.write_text(s,encoding='utf-8')
 p=root/'test_ui.py'
 s=p.read_text(encoding='utf-8')
@@ -37,3 +38,4 @@ s=s.replace(anchor,'''    # Optional palette; default and toggle must not change
     assert not page.locator('body').evaluate("e=>e.classList.contains('christmas')")
 '''+anchor)
 p.write_text(s,encoding='utf-8')
+

@@ -1,4 +1,4 @@
-name: Windows 1.2.5d Christmas theme verification only
+name: Windows 1.2.6 Christmas candidate verification only
 on:
   push:
     branches: [dev/v1.2.5d-christmas]
@@ -113,3 +113,15 @@ jobs:
           } finally {
             if (!$p.HasExited) { if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force; throw 'Browser did not close normally' } }
           }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Existing updater compatibility tests (no signing or publishing)
+        working-directory: work
+        env:
+          GO111MODULE: 'off'
+        run: |
+          Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Updater compatibility tests failed' }
