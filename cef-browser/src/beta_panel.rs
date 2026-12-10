@@ -322,6 +322,9 @@ impl NativePanel {
             }
             Section::Downloads => {
                 heading(state,&rows, "이 앱 실행 중 받은 파일 · 다운로드");
+                if state.native_theme_enabled() && state.window_active(super::MAIN_WINDOW).is_some_and(|id|!state.policy_private(id)) {
+                    super::append_button(state,&rows,"완료·취소된 다운로드 기록 지우기",Action::ClearNativeFinishedDownloads);
+                }
                 if let Some(list)=panel_create(None) {
                     list.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:0,cross_axis_alignment:AxisAlignment::START,between_child_spacing:5,..Default::default()}));
                     rows.add_child_view(Some(&mut View::from(&list)));

@@ -119,6 +119,7 @@ enum Action {
     ToggleAutoUpdate,
     Download(u32, DownloadOperation),
     NativeDownload(u32, DownloadOperation),
+    ClearNativeFinishedDownloads,
     RevealNativeDownload(u32),
     CheckUpdate,
     RestartUpdate,
@@ -1876,6 +1877,12 @@ impl State {
                 let path=self.downloads.borrow().entries.get(&id).filter(|d|d.revealable()).and_then(|d|d.completed_path.clone());
                 if let Some(path)=path { if beta_downloads::reveal_completed_download(&path).is_err(){chrome_bridge::trace("native-download: reveal failed");} }
                 else { self.panel.disable_reveal(id); }
+            }
+            Action::ClearNativeFinishedDownloads => {
+                if !self.native_theme_enabled() || self.panel.section.get()!=Some(Section::Downloads)
+                    || self.window_active(MAIN_WINDOW).is_none_or(|tab|self.policy_private(tab)) {return;}
+                self.downloads.borrow_mut().clear_finished();
+                self.refresh_download_label();
             }
             Action::NativeDownload(id, op) => {
                 if self.chrome.borrow().is_some() || self.panel.section.get()!=Some(Section::Downloads)
