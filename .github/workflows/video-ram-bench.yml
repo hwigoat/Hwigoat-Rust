@@ -5,7 +5,7 @@ on:
     paths: [.github/workflows/video-ram-bench.yml, benchmarks/compare_video.py]
 concurrency:
   group: video-ram-125c-diagnostic
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -87,14 +87,19 @@ jobs:
       - name: Build exact candidate CEF source
         run: |
           $ErrorActionPreference = 'Stop'
-          Set-Location candidate-source
+          $short = Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) 'hgc'
+          if (Test-Path $short) { throw 'Short candidate path already exists' }
+          Move-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'candidate-source') -Destination $short
+          Set-Location $short
           if ((git rev-parse HEAD) -ne 'dbf97e113d8596bd82b05cdff98d93b510f53b26') { throw 'Wrong source SHA' }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           rustup target add x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { throw 'Rust target failed' }
-          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'candidate-sdk'))
+          $env:CEF_PATH = Join-Path $env:RUNNER_TEMP 'video-sdk'
+          if (!(Test-Path (Join-Path $env:CEF_PATH 'archive.json'))) { throw 'Verified original SDK missing' }
+          Write-Host "Candidate source: $short; target: $short/cef-browser/target; SDK: $env:CEF_PATH"
           & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'candidate-cef')
       - name: Install exact public 1.2.5C into a disposable test root
         run: |
