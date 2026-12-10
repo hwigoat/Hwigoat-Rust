@@ -22,6 +22,11 @@ search.append(input,go);search.onsubmit=e=>{e.preventDefault();send('navigate',i
 home.append(heading,note,search);document.body.append(home);
 window.renderState=function(s){
   originalRender(s);
+  const version=document.getElementById('upgradeVersion');
+  if(version){
+    const up=s.upgrade||{};
+    version.textContent='현재 버전 1.3.0'+(s.auto_update!==false&&up.version?' · 새 버전 '+up.version:'');
+  }
   let recovery=document.getElementById('cefWorkRecovery');
   if(!recovery){
     recovery=document.createElement('div');recovery.id='cefWorkRecovery';
