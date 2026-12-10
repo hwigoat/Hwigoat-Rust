@@ -960,7 +960,13 @@ impl State {
 
     fn select(self: &Shared<Self>, id: TabId) {
         if self.detached.borrow().contains_key(&id) { return; }
-        if self.active_tab()!=Some(id){self.hide_recent();}
+        if self.active_tab()!=Some(id){
+            self.hide_recent();
+            if self.native_theme_enabled() && self.recent_panel.borrow().is_some(){
+                let mut task=ReleaseHiddenRecent::new(Shared::downgrade(self));
+                let _=post_task(ThreadId::UI,Some(&mut task));
+            }
+        }
         if self.panel.section.get().is_some() {
             self.page_panel(None);
         }
@@ -2314,6 +2320,19 @@ wrap_window_delegate! {
         }
         fn on_window_destroyed(&self,_window:Option<&mut Window>){
             self.state.window_destroyed(self.wid);
+        }
+    }
+}
+
+wrap_task! {
+    struct ReleaseHiddenRecent { state:std::rc::Weak<State> }
+    impl Task {
+        fn execute(&self){
+            let Some(state)=self.state.upgrade()else{return;};
+            if state.native_theme_enabled() && state.recent_tab.get().is_none(){
+                let panel=state.recent_panel.borrow_mut().take();
+                if let Some(panel)=panel { panel.destroy(); }
+            }
         }
     }
 }

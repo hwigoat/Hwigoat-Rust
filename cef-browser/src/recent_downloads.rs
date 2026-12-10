@@ -145,6 +145,10 @@ impl RecentDownloads {
         Some(Self{panel,overlay,rows,header,close,all,target,light:Cell::new(None)})
     }
 
+    pub(super) fn destroy(&self) {
+        if self.overlay.is_valid()!=0 { self.overlay.destroy(); }
+    }
+
     pub(super) fn hide(&self) {
         if self.overlay.is_valid()!=0 && self.overlay.is_visible()!=0 {
             self.overlay.set_visible(0);
