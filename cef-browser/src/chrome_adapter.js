@@ -20,7 +20,13 @@ const input=document.createElement('input');input.placeholder='Google 검색 또
 const go=document.createElement('button');go.textContent='검색';go.type='submit';
 search.append(input,go);search.onsubmit=e=>{e.preventDefault();send('navigate',input.value);};
 home.append(heading,note,search);document.body.append(home);
+let chromeSnapshot=null;
+window.applyChromeStatePatch=function(patch){
+  if(chromeSnapshot===null){send('ready');return;}
+  window.renderState({...chromeSnapshot,...patch});
+};
 window.renderState=function(s){
+  chromeSnapshot=s;
   originalRender(s);
   for(const r of s.downloads||[]){
     const n=downloadNodes.get(String(r.id));

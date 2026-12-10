@@ -18,7 +18,7 @@ pub(super) struct Chrome {
     diagnostic_tab_close_point: Cell<Option<(i32,i32)>>,
     loading_tab: Cell<Option<TabId>>,
     nav_epoch: Cell<u64>,
-    last: RefCell<String>,
+    last: RefCell<Option<Value>>,
     syncing: Cell<bool>,
     notice: RefCell<String>,
 }
@@ -43,7 +43,7 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(None),syncing:Cell::new(false),notice:RefCell::default()})
     }
     pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
         let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
@@ -201,10 +201,16 @@ impl Chrome {
             snap["download_preview"]=json!(state.recent_tab.get().is_some());
         }
         if self.ready.get(){
-            let s=snap.to_string();
-            if self.last.borrow().as_str()!=s{
-                let script=format!("window.renderState?.({s})");
-                self.last.replace(s);
+            let mut last=self.last.borrow_mut();
+            if last.as_ref()!=Some(&snap){
+                let script=if let Some(previous)=last.as_ref(){
+                    let changes:serde_json::Map<String,Value>=snap.as_object().unwrap().iter()
+                        .filter(|(key,value)|previous.get(*key)!=Some(*value))
+                        .map(|(key,value)|(key.clone(),value.clone())).collect();
+                    format!("window.applyChromeStatePatch?.({})",Value::Object(changes))
+                }else{format!("window.renderState?.({snap})")};
+                *last=Some(snap);
+                drop(last);
                 self.js(&script);
             }
         }
@@ -220,7 +226,7 @@ impl Chrome {
         let target=if id==0{active}else{id};
         match action{
             "open_work"=>{state.open_work(value);},
-            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
+            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.replace(None);},
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
