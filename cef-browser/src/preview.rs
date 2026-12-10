@@ -86,6 +86,8 @@ enum Action {
     Add,
     RestoreClosed,
     DuplicateNativeTab,
+    OpenNativeTabs,
+    SelectNativeSearch(TabId, bool),
     OpenWork(usize),
     ToggleRecentDownloads,
     Close,
@@ -1713,6 +1715,22 @@ impl State {
             Action::Add => self.add(),
             Action::OpenWork(index)=>{let name=self.work_choices.borrow().get(index).cloned();if let Some(name)=name{self.open_work(&name);}},
             Action::ToggleRecentDownloads=>{self.toggle_recent();self.sync_chrome();},
+            Action::OpenNativeTabs => {
+                if !self.native_theme_enabled() || self.manual_fullscreen.get() || self.page_fullscreen.get().is_some() {return;}
+                let Some(id)=self.window_active(MAIN_WINDOW) else{return;};
+                let Some(url)=self.tabs.borrow().get(id).map(|t|t.url.clone()) else{return;};
+                let Some(input)=self.url_input() else{return;};
+                let expected=if url.as_str()==BLANK_TAB {""}else{url.as_str()};
+                if input.has_focus()!=0 || CefString::from(&input.text()).to_string()!=expected {return;}
+                self.page_panel(Some(Section::Tabs));
+            }
+            Action::SelectNativeSearch(id, private) => {
+                if !self.native_theme_enabled() || self.panel.section.get()!=Some(Section::Tabs)
+                    || self.window_active(MAIN_WINDOW).is_none_or(|active|self.policy_private(active)!=private)
+                    || self.policy_private(id)!=private || self.detached.borrow().contains_key(&id)
+                    || self.tabs.borrow().get(id).is_none() {return;}
+                self.select(id);
+            }
             Action::DuplicateNativeTab => {
                 if !self.native_theme_enabled() || self.panel.section.get().is_some()
                     || self.page_fullscreen.get().is_some() || self.manual_fullscreen.get() { return; }
@@ -2499,6 +2517,7 @@ wrap_window_delegate! {
             }
             if native_chrome {
                 append_button(&self.state,&toolbar,"탭 복제",Action::DuplicateNativeTab);
+                append_button(&self.state,&toolbar,"탭 검색",Action::OpenNativeTabs);
             }
             self.state.panel.install_buttons(&self.state, &toolbar, self.state.fixture_origin.is_some());
             let mut address_view = View::from(&address);
@@ -2541,7 +2560,7 @@ wrap_window_delegate! {
             window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
             window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
             window.set_accelerator(112, b'T' as i32, 1, 1, 0, 1); // Ctrl+Shift+T
-            if native_chrome {window.set_accelerator(113,b'M' as i32,1,1,0,1);} // Ctrl+Shift+M
+            if native_chrome {window.set_accelerator(115,b'A' as i32,1,1,0,1);window.set_accelerator(113,b'M' as i32,1,1,0,1);} // Ctrl+Shift+M
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();
@@ -2556,6 +2575,7 @@ wrap_window_delegate! {
             }
             if command_id==111 && self.state.dismiss_recent_downloads() {return 1;}
             let action = match command_id {
+                115 if self.state.native_theme_enabled() => Action::OpenNativeTabs,
                 101 => Action::FocusAddress,
                 102 => Action::Add,
                 103 => Action::Close,

@@ -13,6 +13,7 @@ pub(super) enum Section {
     Bookmarks,
     History,
     Downloads,
+    Tabs,
 }
 
 #[derive(Default)]
@@ -288,6 +289,37 @@ impl NativePanel {
                     }
                 }
             }
+            Section::Tabs => {
+                if !state.native_theme_enabled(){return;}
+                let Some(active)=state.window_active(super::MAIN_WINDOW) else{return;};
+                let private=state.policy_private(active);
+                heading(state,&rows,"현재 창 탭 검색");
+                let Some(results)=panel_create(None) else{return;};
+                results.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:0,cross_axis_alignment:AxisAlignment::START,between_child_spacing:5,..Default::default()}));
+                let entries:Vec<_>={
+                    let tabs=state.tabs.borrow();
+                    let captions=state.captions.borrow();
+                    tabs.iter().filter(|(id,_)|!state.detached.borrow().contains_key(id)&&state.policy_private(*id)==private)
+                        .map(|(id,t)|(id,captions.get(&id).cloned().unwrap_or_else(||t.url.host_str().unwrap_or("새 탭").to_owned()),t.url.as_str().to_owned())).collect()
+                };
+                let mut matches=Vec::new();
+                for (id,title,url) in entries {
+                    let label=format!("{}{} · {}",if id==active{"현재 · "}else{""},abbr(&title),abbr(&url));
+                    let mut delegate=super::ToolbarButton::new(state.clone(),Action::SelectNativeSearch(id,private));
+                    if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from(label.as_str()))){
+                        state.style_native_button(&button,Some(id==active));
+                        append(&results,&button);
+                        matches.push((format!("{title} {url}").to_lowercase(),button));
+                    }
+                }
+                let mut delegate=TabSearchField::new(results.clone(),matches);
+                if let Some(field)=textfield_create(Some(&mut delegate)){
+                    field.set_placeholder_text(Some(&CefString::from("제목 또는 주소 검색")));
+                    field.set_accessible_name(Some(&CefString::from("탭 검색")));
+                    rows.add_child_view(Some(&mut View::from(&field)));
+                }
+                rows.add_child_view(Some(&mut View::from(&results)));
+            }
             Section::Downloads => {
                 heading(state,&rows, "이 앱 실행 중 받은 파일 · 다운로드");
                 if let Some(list)=panel_create(None) {
@@ -464,6 +496,21 @@ impl NativePanel {
         self.root.borrow_mut().take();
     }
 }
+wrap_textfield_delegate! {
+    struct TabSearchField { results: Panel, matches: Vec<(String,LabelButton)> }
+    impl ViewDelegate {}
+    impl TextfieldDelegate {
+        fn on_after_user_action(&self,field:Option<&mut Textfield>){
+            let Some(field)=field else{return;};
+            let query=CefString::from(&field.text()).to_string().to_lowercase();
+            for (key,button) in &self.matches {
+                button.set_visible(i32::from(key.contains(query.trim())));
+            }
+            self.results.layout();
+        }
+    }
+}
+
 fn download_text(item: &super::beta_downloads::Download) -> String {
     let percent = item.percent.map(|p| format!(" · {p}%")).unwrap_or_default();
     let note=item.resume_unavailable_note();
