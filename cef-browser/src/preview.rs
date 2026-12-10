@@ -1157,6 +1157,33 @@ impl State {
         window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
     }
 
+    // Window-local result presentation for a future acknowledged bookmark write.
+    // Do not route through main chrome or reuse the live-tab close notice.
+    #[allow(dead_code)]
+    fn show_detached_bookmark_result(&self, wid: WindowId, id: TabId, result: Result<bool, ()>) {
+        if wid == MAIN_WINDOW || self.fixture_origin.is_some()
+            || self.window_active(wid) != Some(id) || self.policy_private(id)
+        { return; }
+        let body = {
+            let routes = self.window_routes.borrow();
+            let Some(route) = routes.get(&wid) else { return; };
+            if !route.tabs.contains(&id) { return; }
+            route.body.clone()
+        };
+        let Some(window) = self.detached.borrow().get(&id).cloned() else { return; };
+        let Some(view) = self.views.borrow().get(&id).cloned() else { return; };
+        let mut parent = View::from(&body);
+        if view.is_visible() == 0
+            || view.parent_view().is_none_or(|p| p.is_same(Some(&mut parent)) == 0)
+        { return; }
+        let message = match result {
+            Ok(true) => "Hwigoat Rust | 즐겨찾기 저장 완료",
+            Ok(false) => "Hwigoat Rust | 즐겨찾기 삭제 완료",
+            Err(()) => "Hwigoat Rust | 즐겨찾기 저장 실패",
+        };
+        window.set_title(Some(&CefString::from(message)));
+    }
+
     fn show_secondary_close_notice(&self,wid:WindowId,id:TabId){
         let controls={
             let mut routes=self.window_routes.borrow_mut();
