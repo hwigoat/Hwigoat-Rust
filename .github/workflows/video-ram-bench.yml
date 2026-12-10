@@ -22,6 +22,11 @@ jobs:
         with:
           ref: 963507c8ee04e152971baa18f0f575cfb155f7dc
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: bench-harness
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -112,9 +117,9 @@ jobs:
           $hash = $env:BENCH_VIDEO_HASH
           if ((Get-FileHash -LiteralPath $video -Algorithm SHA256).Hash -ine $hash) { throw 'Fixture changed after preflight' }
           $common = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'video-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha',$env:CEF_SHA,'--video',$video,'--video-sha256',$hash)
-          python benchmarks/compare_video.py @common --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'video-smoke') --out "$out/smoke"
+          python bench-harness/benchmarks/compare_video.py @common --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'video-smoke') --out "$out/smoke"
           if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
-          python benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
+          python bench-harness/benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
           if ($LASTEXITCODE) { throw 'UNMEASURED: repeat failed' }
           'Measured synthetic muted H264; hardware decoding not established.' | Set-Content "$out/status.txt"
           Get-Content "$out/repeat/report.json" >> $env:GITHUB_STEP_SUMMARY

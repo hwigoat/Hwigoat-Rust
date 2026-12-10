@@ -1,4 +1,4 @@
-"""Windows-only, ordinary-mode local H.264 video comparison. No product flags.
+"""Windows-only, ordinary-mode local H.264 video comparison. No product feature flags; initial URL only.
 Requires Python 3.12, ffprobe, interactive desktop, disposable test account.
 Run --mode smoke first; repeat requires a matching successful smoke report.
 CEF bundle is copied into a disposable installed-engine layout (not launcher).
@@ -14,6 +14,10 @@ import shutil
 import statistics
 import subprocess
 import threading
+import uuid
+import ctypes as C
+from ctypes import wintypes as W
+from compare import bind
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,14 +25,21 @@ from compare import Windows, MIB, sha
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Local video RAM</title>
 <style>body{margin:0;background:#111}video{width:100vw;height:100vh;object-fit:contain}</style>
-<video muted playsinline preload="auto" src="/video.mp4"></video>
+<video muted playsinline preload="auto" src="video.mp4"></video>
 <script>
 const v=document.querySelector('video');let frames=0,started=false,busy=false;
+const doc=crypto.randomUUID();
+const signal=(kind)=>fetch('event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,doc})}).catch(()=>{});
+addEventListener('load',()=>signal('loaded'));
+v.addEventListener('loadedmetadata',()=>signal('metadata'));
+v.addEventListener('playing',()=>signal('play'));
+v.addEventListener('error',()=>signal('error'));
+if(v.readyState>=1)signal('metadata');
 if(v.requestVideoFrameCallback){const tick=()=>{frames++;v.requestVideoFrameCallback(tick)};v.requestVideoFrameCallback(tick)}
 setInterval(async()=>{if(busy)return;busy=true;try{
 const q=v.getVideoPlaybackQuality?.();
-const r=await fetch('/probe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
- t:v.currentTime,frames,decoded:q?.totalVideoFrames??0,dropped:q?.droppedVideoFrames??0,
+const r=await fetch('probe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+ doc,t:v.currentTime,frames,decoded:q?.totalVideoFrames??0,dropped:q?.droppedVideoFrames??0,
  w:v.videoWidth,h:v.videoHeight,ready:v.readyState,paused:v.paused,ended:v.ended,
  visible:document.visibilityState==='visible',error:v.error?.code??0})});
 if((await r.text())==='play'&&!started){started=true;await v.play();}
@@ -41,6 +52,10 @@ class Fixture:
         self.lock=threading.Lock()
         self.events=[]
         self.loads=0
+        self.token=uuid.uuid4().hex
+        self.counts=dict(GET=0,loaded=0,metadata=0,play=0,error=0,probe=0)
+        self.documents=set()
+        self.loaded_documents=set()
         self.play=False
         fixture=self
         class Handler(BaseHTTPRequestHandler):
@@ -53,19 +68,29 @@ class Fixture:
                 self.end_headers()
                 self.wfile.write(body)
             def do_POST(self):
-                if self.path!='/probe': return self.send_error(404)
+                if self.path not in (f'/page/{fixture.token}/probe',f'/page/{fixture.token}/event'): return self.send_error(404)
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<4096: return self.send_error(400)
                 event=json.loads(self.rfile.read(n))
                 with fixture.lock:
-                    fixture.events.append((time.monotonic(),event))
+                    fixture.documents.add(event['doc'])
+                    if self.path.endswith('/event'):
+                        kind=event['kind']
+                        if kind not in ('loaded','metadata','play','error'):return self.send_error(400)
+                        fixture.counts[kind]+=1
+                        if kind=='loaded':fixture.loaded_documents.add(event['doc'])
+                    else:
+                        fixture.counts['probe']+=1
+                        fixture.events.append((time.monotonic(),event))
                     play=fixture.play
                 self.reply(b'play' if play else b'wait')
             def do_GET(self):
-                if self.path=='/':
-                    with fixture.lock: fixture.loads+=1
+                if self.path==f'/page/{fixture.token}/index.html':
+                    with fixture.lock:
+                        fixture.loads+=1
+                        fixture.counts['GET']+=1
                     return self.reply(PAGE,'text/html')
-                if self.path!='/video.mp4': return self.send_error(404)
+                if self.path!=f'/page/{fixture.token}/video.mp4': return self.send_error(404)
                 size=fixture.video.stat().st_size
                 start,end=0,size-1
                 header=self.headers.get('Range')
@@ -95,10 +120,13 @@ class Fixture:
     def __exit__(self,*args):
         self.server.shutdown();self.server.server_close();self.thread.join()
     @property
-    def url(self):return f'http://127.0.0.1:{self.server.server_port}/'
+    def url(self):return f'http://127.0.0.1:{self.server.server_port}/page/{self.token}/index.html'
+    def diagnostic(self,app):
+        with self.lock:
+            return dict(counts=dict(self.counts),documents=len(self.documents),loaded_documents=len(self.loaded_documents),last=self.events[-1][1] if self.events else None,alive=app.poll() is None,exit_code=app.poll())
     def latest(self):
         with self.lock:
-            if self.loads!=1 or not self.events:raise RuntimeError('Expected exactly one loaded video document')
+            if self.loads!=1 or len(self.documents)!=1 or len(self.loaded_documents)!=1 or self.counts['loaded']!=1 or not self.events:raise RuntimeError('Expected exactly one loaded video document')
             stamp,e=self.events[-1]
         if time.monotonic()-stamp>2 or e['error'] or not e['visible'] or (e['w'],e['h'])!=(1920,1080) or e['ready']<2:
             raise RuntimeError('Missing fresh visible 1080p decoded-video evidence')
@@ -135,13 +163,20 @@ def trial(win,video,exe,name,root,idle,settle,play):
         if key.upper().startswith(('HWIGOAT_','WEBVIEW2_','CEF_','CHROME_','CHROMIUM_')):
             del env[key]
     env.update(LOCALAPPDATA=str(local))
-    # No product preferences or command-line switches are injected.
+    # No product feature preferences or switches are injected; initial URL only.
     with Fixture(video) as fixture, (root/'browser.log').open('w',encoding='utf-8') as log:
-        app=subprocess.Popen([str(exe)],cwd=exe.parent,env=env,stdout=log,stderr=log)
+        cmd=[str(exe)]
+        if name=='cef':
+            cmd.append('--url='+fixture.url)
+        else:
+            profile=local/'HwigoatRust'/'session.json'
+            profile.parent.mkdir(parents=True)
+            profile.write_text(json.dumps(dict(tabs=[dict(title='Local video RAM',url=fixture.url)],active=0)),encoding='utf-8')
+        app=subprocess.Popen(cmd,cwd=exe.parent,env=env,stdout=log,stderr=log)
         hwnd=None
         try:
             hwnd=win.get_window(app);win.focus(hwnd,app)
-            win.navigate(hwnd,fixture.url)
+            # Match the proven initial-navigation path; no early Ctrl+L race.
             deadline=time.monotonic()+45
             while True:
                 try:fixture.latest();break
@@ -163,6 +198,8 @@ def trial(win,video,exe,name,root,idle,settle,play):
             time.sleep(settle)
             rows+=sample(win,app,hwnd,fixture,name,'play',play)
             return rows
+        except Exception as e:
+            raise RuntimeError(str(e)+'; fixture='+json.dumps(fixture.diagnostic(app))) from None
         finally:
             if app.poll() is None:
                 if hwnd:win.message(hwnd,0x0010,0,0)
@@ -193,7 +230,7 @@ def main():
     if len(streams)!=1 or (streams[0]['codec_name'],streams[0]['width'],streams[0]['height'])!=('h264',1920,1080):p.error('Exactly one H.264 1080p stream required')
     if float(probe['format']['duration'])<180:p.error('Video must be at least 180 seconds')
     identity=dict(baseline_sha=a.baseline_sha,cef_sha=a.cef_sha,hashes={k:sha(v) for k,v in names.items()},
-                  windows=platform.platform(),machine=platform.node(),tabs=1,mode_description='ordinary defaults, muted local video, fresh isolated profiles, staged installed CEF engine, not launcher')
+                  windows=platform.platform(),machine=platform.node(),tabs=1,mode_description='ordinary defaults, muted local video, fresh isolated profiles, initial URL only via baseline session and CEF --url, staged installed CEF engine, not launcher')
     if a.mode=='repeat':
         if not a.smoke_report:p.error('Successful matching smoke report required')
         old=json.loads(a.smoke_report.read_text(encoding='utf-8'))
@@ -217,6 +254,7 @@ def main():
             for phase in ('idle','play'):
                 vals=[r['private_mib'] for r in results if r['browser']==name and r['phase']==phase]
                 summary[name][phase]=dict(mean_mib=statistics.mean(vals),peak_mib=max(vals))
+            summary[name]['playback']=[dict(repeat=i,frames=rr[-1]['frames']-rr[0]['frames'],dropped=rr[-1]['dropped']-rr[0]['dropped'],seconds=rr[-1]['time']-rr[0]['time']) for i in range(1,n+1) if (rr:=[r for r in results if r['browser']==name and r['phase']=='play' and r['repeat']==i])]
             summary[name]['play_minus_idle_mib']=summary[name]['play']['mean_mib']-summary[name]['idle']['mean_mib']
         summary['cef_minus_baseline']={phase:{k:summary['cef'][phase][k]-summary['baseline'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
     # Smoke and incomplete comparisons are never reported as benchmark results.
