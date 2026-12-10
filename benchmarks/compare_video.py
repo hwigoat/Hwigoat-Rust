@@ -170,6 +170,41 @@ def sample(win,app,hwnd,fixture,name,phase,seconds):
             raise RuntimeError('Insufficient sustained frame/time progression')
     return rows
 
+def chrome_desktop(app,root,stage):
+    # Disposable runner only. Capture before closing the browser; no user profile.
+    out=Path(os.environ['BENCH_DESKTOP_DIAGNOSTICS'])
+    out.mkdir(parents=True,exist_ok=True)
+    prefix=out/(root.name+'-'+stage)
+    ps=r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
+$bounds=[System.Windows.Forms.SystemInformation]::VirtualScreen
+$bmp=New-Object System.Drawing.Bitmap($bounds.Width,$bounds.Height)
+$g=[System.Drawing.Graphics]::FromImage($bmp)
+try { $g.CopyFromScreen($bounds.Location,[System.Drawing.Point]::Empty,$bounds.Size); $bmp.Save($env:BENCH_CAPTURE+'.png',[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose();$bmp.Dispose() }
+$root=[System.Windows.Automation.AutomationElement]::RootElement
+$windows=$root.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
+$items=@()
+foreach($w in $windows) {
+  if($w.Current.ProcessId -ne [int]$env:BENCH_CAPTURE_PID){continue}
+  $controls=@()
+  foreach($c in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){
+    if($controls.Count -ge 200){break}
+    try{$controls+=@{type=$c.Current.ControlType.ProgrammaticName;name=$c.Current.Name;focused=$c.Current.HasKeyboardFocus;enabled=$c.Current.IsEnabled}}catch{}
+  }
+  $items+=@{title=$w.Current.Name;class=$w.Current.ClassName;controls=$controls}
+}
+$f=[System.Windows.Automation.AutomationElement]::FocusedElement
+@{windows=$items;focus=@{pid=$f.Current.ProcessId;type=$f.Current.ControlType.ProgrammaticName;name=$f.Current.Name}} | ConvertTo-Json -Depth 8 | Set-Content ($env:BENCH_CAPTURE+'.json') -Encoding utf8
+"""
+    env=dict(os.environ,BENCH_CAPTURE=str(prefix),BENCH_CAPTURE_PID=str(app.pid))
+    try:
+        subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',ps],env=env,check=True,timeout=30)
+        return json.loads(prefix.with_suffix('.json').read_text(encoding='utf-8-sig'))
+    except Exception as e:
+        print('Chrome desktop diagnostic failed:',type(e).__name__,flush=True)
+        return None
+
 def trial(win,video,exe,name,root,idle,settle,play):
     root.mkdir()
     local=root/'local';local.mkdir()
@@ -213,6 +248,12 @@ def trial(win,video,exe,name,root,idle,settle,play):
                     time.sleep(1)
                 else:raise RuntimeError('Chrome first window not stable; title='+last)
                 print('Chrome initial window title:',last,flush=True)
+                diagnostic=chrome_desktop(app,root,'initial')
+                if diagnostic is None:raise RuntimeError('Chrome initial desktop diagnostic unavailable')
+                # Do not repeat blind Ctrl+L. Navigate only when an actual enabled address edit is exposed.
+                edits=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.Edit' and c['enabled'] and 'address' in c['name'].lower()]
+                tabs=[c for w in diagnostic['windows'] for c in w['controls'] if c['type']=='ControlType.TabItem']
+                if len(diagnostic['windows'])!=1 or len(edits)!=1 or len(tabs)!=1:raise RuntimeError('Chrome first-run UI or single-tab/address control not confirmed; inspect desktop artifact')
                 win.navigate(hwnd,fixture.url)
                 time.sleep(2)
                 print('Chrome after address navigation title:',title(),flush=True)
@@ -239,6 +280,7 @@ def trial(win,video,exe,name,root,idle,settle,play):
             rows+=sample(win,app,hwnd,fixture,name,'play',play)
             return rows
         except Exception as e:
+            if name=='chrome':chrome_desktop(app,root,'failure')
             raise RuntimeError(str(e)+'; fixture='+json.dumps(fixture.diagnostic(app))) from None
         finally:
             if app.poll() is None:
