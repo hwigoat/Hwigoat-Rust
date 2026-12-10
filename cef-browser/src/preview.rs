@@ -85,6 +85,7 @@ const TITLE: &str = "Hwigoat Rust 1.3.0 | CEF";
 enum Action {
     Add,
     RestoreClosed,
+    DuplicateNativeTab,
     OpenWork(usize),
     ToggleRecentDownloads,
     Close,
@@ -1712,6 +1713,16 @@ impl State {
             Action::Add => self.add(),
             Action::OpenWork(index)=>{let name=self.work_choices.borrow().get(index).cloned();if let Some(name)=name{self.open_work(&name);}},
             Action::ToggleRecentDownloads=>{self.toggle_recent();self.sync_chrome();},
+            Action::DuplicateNativeTab => {
+                if !self.native_theme_enabled() || self.panel.section.get().is_some()
+                    || self.page_fullscreen.get().is_some() || self.manual_fullscreen.get() { return; }
+                let Some(id)=self.window_active(MAIN_WINDOW) else{return;};
+                let Some(url)=self.tabs.borrow().get(id).map(|t|t.url.clone()) else{return;};
+                let Some(input)=self.url_input() else{return;};
+                let expected=if url.as_str()==BLANK_TAB {""}else{url.as_str()};
+                if input.has_focus()!=0 || CefString::from(&input.text()).to_string()!=expected {return;}
+                self.create_tab(url,self.policy_private(id));
+            }
             Action::RestoreClosed => {
                 let Some(id) = self.active_tab() else { return };
                 if self.policy_private(id) { return; }
@@ -2485,6 +2496,9 @@ wrap_window_delegate! {
             if self.state.fixture_origin.is_some() {
                 append_button(&self.state, &toolbar, "Reclaim fixture tabs", Action::TrimFixtures);
                 address.set_read_only(1);
+            }
+            if native_chrome {
+                append_button(&self.state,&toolbar,"탭 복제",Action::DuplicateNativeTab);
             }
             self.state.panel.install_buttons(&self.state, &toolbar, self.state.fixture_origin.is_some());
             let mut address_view = View::from(&address);
