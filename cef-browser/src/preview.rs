@@ -1724,6 +1724,7 @@ impl State {
                 let expected=if url.as_str()==BLANK_TAB {""}else{url.as_str()};
                 if input.has_focus()!=0 || CefString::from(&input.text()).to_string()!=expected {return;}
                 self.page_panel(Some(Section::Tabs));
+                self.panel.focus_tab_search();
             }
             Action::SelectNativeSearch(id, private) => {
                 if !self.native_theme_enabled() || self.panel.section.get()!=Some(Section::Tabs)

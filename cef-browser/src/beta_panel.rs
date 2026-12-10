@@ -32,6 +32,7 @@ pub(super) struct NativePanel {
     update_unavailable: Cell<Option<&'static str>>,
     restart_button: RefCell<Option<LabelButton>>,
     clear_armed: Cell<bool>,
+    search_field: RefCell<Option<Textfield>>,
     visible_links: RefCell<Vec<String>>,
 }
 
@@ -105,7 +106,14 @@ impl NativePanel {
         self.update_unavailable.set(None);
         self.restart_button.borrow_mut().take();
         self.visible_links.borrow_mut().clear();
+        self.search_field.borrow_mut().take();
         if let Some(root)=root { root.remove_all_child_views(); }
+    }
+
+    pub(super) fn focus_tab_search(&self) {
+        if self.section.get()!=Some(Section::Tabs){return;}
+        let field=self.search_field.borrow().clone();
+        if let Some(field)=field{field.request_focus();}
     }
 
     pub(super) fn paint(&self, state: &Rc<State>, section: Section) {
@@ -309,14 +317,15 @@ impl NativePanel {
                     if let Some(button)=label_button_create(Some(&mut delegate),Some(&CefString::from(label.as_str()))){
                         state.style_native_button(&button,Some(id==active));
                         append(&results,&button);
-                        matches.push((format!("{title} {url}").to_lowercase(),button));
+                        matches.push((format!("{title} {url}").to_lowercase(),button,id));
                     }
                 }
-                let mut delegate=TabSearchField::new(results.clone(),matches);
+                let mut delegate=TabSearchField::new(results.clone(),matches,Rc::downgrade(state),private);
                 if let Some(field)=textfield_create(Some(&mut delegate)){
                     field.set_placeholder_text(Some(&CefString::from("제목 또는 주소 검색")));
                     field.set_accessible_name(Some(&CefString::from("탭 검색")));
                     rows.add_child_view(Some(&mut View::from(&field)));
+                    self.search_field.replace(Some(field));
                 }
                 rows.add_child_view(Some(&mut View::from(&results)));
             }
@@ -500,13 +509,25 @@ impl NativePanel {
     }
 }
 wrap_textfield_delegate! {
-    struct TabSearchField { results: Panel, matches: Vec<(String,LabelButton)> }
+    struct TabSearchField { results: Panel, matches: Vec<(String,LabelButton,super::TabId)>, state: std::rc::Weak<State>, private: bool }
     impl ViewDelegate {}
     impl TextfieldDelegate {
+        fn on_keyboard_event(&self,field:Option<&mut Textfield>,event:Option<&KeyboardInputEvent>)->i32 {
+            let (Some(field),Some(e))=(field,event) else{return 0;};
+            let enter:cef::sys::cef_dom_key_t=DomKey::ENTER.into();
+            if e.type_!=KeyEventType::RAWKEYDOWN || e.is_system_key!=0 || e.modifiers!=0
+                || e.windows_key_code!=13 || e.dom_key!=enter as u32 {return 0;}
+            let Some(state)=self.state.upgrade() else{return 0;};
+            let query=CefString::from(&field.text()).to_string().to_lowercase();
+            if let Some((_,_,id))=self.matches.iter().find(|(key,_,_)|key.contains(query.trim())){
+                state.act(Action::SelectNativeSearch(*id,self.private));
+            }
+            1
+        }
         fn on_after_user_action(&self,field:Option<&mut Textfield>){
             let Some(field)=field else{return;};
             let query=CefString::from(&field.text()).to_string().to_lowercase();
-            for (key,button) in &self.matches {
+            for (key,button,_) in &self.matches {
                 button.set_visible(i32::from(key.contains(query.trim())));
             }
             self.results.layout();
