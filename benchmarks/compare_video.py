@@ -181,7 +181,7 @@ def sample(win,app,hwnd,fixture,name,phase,seconds):
             raise RuntimeError('Playback time or presented frames stalled')
         total,count,types=attributed(win,app,name,roles)
         rows.append(dict(phase=phase,elapsed=time.monotonic()-start,private_mib=total/MIB,
-                         processes=count,types=types,time=e['t'],frames=e['frames'],decoded=e['decoded'],dropped=e['dropped']))
+                         processes=count,types=types,can_h264=e['can_h264'],can_vp9=e['can_vp9'],time=e['t'],frames=e['frames'],decoded=e['decoded'],dropped=e['dropped']))
         time.sleep(max(0,start+i+1-time.monotonic()))
     if phase=='play':
         end=fixture.latest()
@@ -311,6 +311,7 @@ def main():
                 summary[name][phase]['type_mean_mib']={k:statistics.mean(r['types'].get(k,0) for r in group) for k in sorted({k for r in group for k in r['types']})}
             group=[r for r in blank_results if r['browser']==name]
             summary[name]['blank_startup']=dict(mean_mib=statistics.mean(r['private_mib'] for r in group),type_mean_mib={k:statistics.mean(r['types'].get(k,0) for r in group) for k in sorted({k for r in group for k in r['types']})},note='fresh no-URL launch, foreground confirmed; page contents not independently verified')
+            summary[name]['capabilities']={k:sorted({r[k] for r in results if r['browser']==name}) for k in ('can_h264','can_vp9')}
             summary[name]['playback']=[dict(repeat=i,frames=rr[-1]['frames']-rr[0]['frames'],dropped=rr[-1]['dropped']-rr[0]['dropped'],seconds=rr[-1]['time']-rr[0]['time']) for i in range(1,n+1) if (rr:=[r for r in results if r['browser']==name and r['phase']=='play' and r['repeat']==i])]
             summary[name]['play_minus_idle_mib']=summary[name]['play']['mean_mib']-summary[name]['idle']['mean_mib']
         summary['cef_minus_baseline']={phase:{k:summary['cef'][phase][k]-summary['baseline'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
@@ -318,7 +319,7 @@ def main():
     report=dict(identity=identity,mode=a.mode,complete=complete,repeats=n,failures=failures,summary=summary,video_probe=probe,blank_startup_samples=blank_results if complete else [])
     (a.out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     with (a.out/'samples.csv').open('w',newline='',encoding='utf-8') as f:
-        fields=['browser','repeat','phase','elapsed','private_mib','processes','time','frames','decoded','dropped','types']
+        fields=['browser','repeat','phase','elapsed','private_mib','processes','time','frames','decoded','dropped','types','can_h264','can_vp9']
         writer=csv.DictWriter(f,fieldnames=fields);writer.writeheader()
         if a.mode=='repeat' and complete:writer.writerows(dict(r,types=json.dumps(r['types'],sort_keys=True)) for r in results)
     print(json.dumps(report,indent=2))
