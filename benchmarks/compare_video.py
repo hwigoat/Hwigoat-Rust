@@ -21,7 +21,7 @@ from compare import bind
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from compare import Windows, MIB, sha
+from compare import Windows, MIB, sha, Counters, descendants
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Local video RAM</title>
 <style>body{margin:0;background:#111}video{width:100vw;height:100vh;object-fit:contain}</style>
@@ -144,7 +144,23 @@ def sample(win,app,hwnd,fixture,name,phase,seconds):
         if phase=='play' and (e['paused'] or e['ended']):raise RuntimeError('Playback stopped')
         if phase=='play' and rows and (e['t']<=rows[-1]['time'] or e['frames']<=rows[-1]['frames']):
             raise RuntimeError('Playback time or presented frames stalled')
-        total,count=win.private_bytes(app.pid,name)
+        if name=='chrome':
+            inventory=win.rows()
+            if app.pid not in inventory:raise RuntimeError('Chrome root exited')
+            tree=descendants(inventory,app.pid)
+            if not any(pid!=app.pid and inventory[pid][1]=='chrome.exe' for pid in tree):raise RuntimeError('No Chrome engine descendants')
+            total=0
+            for pid in tree:
+                handle=win.open(0x1000,False,pid)
+                if not handle:raise RuntimeError('Cannot read Chrome descendant')
+                try:
+                    counters=Counters();counters.size=C.sizeof(Counters)
+                    if not win.memory(handle,C.byref(counters),counters.size):raise RuntimeError('Cannot read Chrome private bytes')
+                    total+=counters.private
+                finally:win.close(handle)
+            count=len(tree)
+            if total<=0:raise RuntimeError('Invalid Chrome private bytes')
+        else:total,count=win.private_bytes(app.pid,name)
         rows.append(dict(phase=phase,elapsed=time.monotonic()-start,private_mib=total/MIB,
                          processes=count,time=e['t'],frames=e['frames'],decoded=e['decoded'],dropped=e['dropped']))
         time.sleep(max(0,start+i+1-time.monotonic()))
@@ -171,6 +187,8 @@ def trial(win,video,exe,name,root,idle,settle,play):
         cmd=[str(exe)]
         if name=='cef':
             cmd.append('--url='+fixture.url)
+        elif name=='chrome':
+            cmd.extend(['--user-data-dir='+str(local/'ChromeProfile'),fixture.url])
         else:
             profile=local/'HwigoatRust'/'session.json'
             profile.parent.mkdir(parents=True)
@@ -214,10 +232,11 @@ def trial(win,video,exe,name,root,idle,settle,play):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for arg in ('baseline','cef','video','scratch','out'):
+    for arg in ('baseline','cef','chrome','video','scratch','out'):
         p.add_argument('--'+arg,type=Path,required=True)
     for arg in ('baseline-sha','cef-sha','video-sha256'):
         p.add_argument('--'+arg,required=True)
+    p.add_argument('--chrome-version',required=True)
     p.add_argument('--mode',choices=['smoke','repeat'],required=True)
     p.add_argument('--smoke-report',type=Path)
     p.add_argument('--repeats',type=int,default=5)
@@ -225,14 +244,14 @@ def main():
     if os.name!='nt':p.error('Interactive Windows required')
     if not all(re.fullmatch('[0-9a-fA-F]{40}',x) for x in (a.baseline_sha,a.cef_sha)):p.error('Full source SHAs required')
     if not 1<=a.repeats<=20:p.error('Repeats must be 1..20')
-    names={k:getattr(a,k).resolve(strict=True) for k in ('baseline','cef','video')}
+    names={k:getattr(a,k).resolve(strict=True) for k in ('baseline','cef','chrome','video')}
     if names['cef'].name.lower()!='hwigoatrustcef.exe':p.error('CEF engine executable required')
     if sha(names['video'])!=a.video_sha256.lower():p.error('Video hash mismatch')
     probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(names['video'])]))
     streams=[s for s in probe['streams'] if s['codec_type']=='video']
     if len(streams)!=1 or (streams[0]['codec_name'],streams[0]['width'],streams[0]['height'])!=('vp9',1920,1080):p.error('Exactly one VP9 1080p stream required')
     if float(probe['format']['duration'])<180:p.error('Video must be at least 180 seconds')
-    identity=dict(baseline_sha=a.baseline_sha,cef_sha=a.cef_sha,hashes={k:sha(v) for k,v in names.items()},
+    identity=dict(chrome_version=a.chrome_version,baseline_sha=a.baseline_sha,cef_sha=a.cef_sha,hashes={k:sha(v) for k,v in names.items()},
                   windows=platform.platform(),machine=platform.node(),tabs=1,mode_description='ordinary defaults, muted local video, fresh isolated profiles, initial URL only via baseline session and CEF --url, staged installed CEF engine, not launcher')
     if a.mode=='repeat':
         if not a.smoke_report:p.error('Successful matching smoke report required')
@@ -243,16 +262,17 @@ def main():
     win=Windows();results=[];failures=[]
     n=1 if a.mode=='smoke' else a.repeats
     for i in range(n):
-        for name in (('baseline','cef') if i%2==0 else ('cef','baseline')):
+        order=('baseline','cef','chrome')
+        for name in order[i%3:]+order[:i%3]:
             try:
-                rows=trial(win,names['video'],names[name],'webview2' if name=='baseline' else 'cef',a.scratch/f'{name}-{i+1}',*( (5,3,5) if a.mode=='smoke' else (30,30,120)))
+                rows=trial(win,names['video'],names[name],'webview2' if name=='baseline' else name,a.scratch/f'{name}-{i+1}',*( (5,3,5) if a.mode=='smoke' else (30,30,120)))
                 results.extend(dict(browser=name,repeat=i+1,**r) for r in rows)
             except Exception as e:
                 failures.append(dict(browser=name,repeat=i+1,error=str(e)))
     complete=not failures and bool(results)
     summary={}
     if complete and a.mode=='repeat':
-        for name in ('baseline','cef'):
+        for name in ('baseline','cef','chrome'):
             summary[name]={}
             for phase in ('idle','play'):
                 vals=[r['private_mib'] for r in results if r['browser']==name and r['phase']==phase]
@@ -260,6 +280,8 @@ def main():
             summary[name]['playback']=[dict(repeat=i,frames=rr[-1]['frames']-rr[0]['frames'],dropped=rr[-1]['dropped']-rr[0]['dropped'],seconds=rr[-1]['time']-rr[0]['time']) for i in range(1,n+1) if (rr:=[r for r in results if r['browser']==name and r['phase']=='play' and r['repeat']==i])]
             summary[name]['play_minus_idle_mib']=summary[name]['play']['mean_mib']-summary[name]['idle']['mean_mib']
         summary['cef_minus_baseline']={phase:{k:summary['cef'][phase][k]-summary['baseline'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
+        summary['chrome_minus_baseline']={phase:{k:summary['chrome'][phase][k]-summary['baseline'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
+        summary['cef_minus_chrome']={phase:{k:summary['cef'][phase][k]-summary['chrome'][phase][k] for k in ('mean_mib','peak_mib')} for phase in ('idle','play')}
     # Smoke and incomplete comparisons are never reported as benchmark results.
     report=dict(identity=identity,mode=a.mode,complete=complete,repeats=n,failures=failures,summary=summary,video_probe=probe)
     (a.out/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')

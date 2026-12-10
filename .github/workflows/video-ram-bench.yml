@@ -1,15 +1,18 @@
-name: Local VP9 video RAM (verification only)
+name: Chrome Stable and Hwigoat VP9 comparison
 on:
   push:
-    branches: [bench/video-ram-125c]
+    branches: [bench/video-ram-chrome-stable]
     paths: [.github/workflows/video-ram-bench.yml]
+concurrency:
+  group: video-ram-chrome-stable
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   video:
-    if: github.ref == 'refs/heads/bench/video-ram-125c'
+    if: github.ref == 'refs/heads/bench/video-ram-chrome-stable'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -65,6 +68,20 @@ jobs:
           $hash | Set-Content "$out/input-sha256.txt"
           "BENCH_VIDEO=$video" >> $env:GITHUB_ENV
           "BENCH_VIDEO_HASH=$hash" >> $env:GITHUB_ENV
+      - name: Verify official installed Chrome Stable
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
+          $exe = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Official runner Chrome not found' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Google LLC(?:,|$)') { throw 'Chrome signature verification failed' }
+          $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          $stable = Invoke-RestMethod 'https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?page_size=100'
+          if ($version -notin @($stable.versions.version)) { throw "Runner Chrome version not listed in official Stable history: $version" }
+          @{version=$version; source='GitHub-hosted windows-latest preinstalled Google Chrome'; stable_reference='https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions'; signature=$sig.Status.ToString(); signer=$sig.SignerCertificate.Subject; sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()} | ConvertTo-Json | Set-Content "$out/chrome-provenance.json"
+          "BENCH_CHROME=$exe" >> $env:GITHUB_ENV
+          "BENCH_CHROME_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build exact CEF source
         run: |
           $ErrorActionPreference = 'Stop'
@@ -116,7 +133,7 @@ jobs:
           $video = $env:BENCH_VIDEO
           $hash = $env:BENCH_VIDEO_HASH
           if ((Get-FileHash -LiteralPath $video -Algorithm SHA256).Hash -ine $hash) { throw 'Fixture changed after preflight' }
-          $common = @('--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'video-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha',$env:CEF_SHA,'--video',$video,'--video-sha256',$hash)
+          $common = @('--chrome',$env:BENCH_CHROME,'--chrome-version',$env:BENCH_CHROME_VERSION,'--baseline',$env:BENCH_RC,'--cef',(Join-Path $env:RUNNER_TEMP 'video-cef/HwigoatRustCef.exe'),'--baseline-sha',$env:BASELINE_SHA,'--cef-sha',$env:CEF_SHA,'--video',$video,'--video-sha256',$hash)
           python bench-harness/benchmarks/compare_video.py @common --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'video-smoke') --out "$out/smoke"
           if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
           python bench-harness/benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
@@ -126,6 +143,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vp9-video-ram-results-only
+          name: chrome-stable-vp9-results-only
           path: video-results/
           if-no-files-found: warn
