@@ -88,6 +88,7 @@ enum Action {
     DuplicateNativeTab,
     OpenNativeTabs,
     SelectNativeSearch(TabId, bool),
+    RestoreNativeClosed(ClosedTabId),
     OpenWork(usize),
     ToggleRecentDownloads,
     Close,
@@ -1742,6 +1743,22 @@ impl State {
                 let expected=if url.as_str()==BLANK_TAB {""}else{url.as_str()};
                 if input.has_focus()!=0 || CefString::from(&input.text()).to_string()!=expected {return;}
                 self.create_tab(url,self.policy_private(id));
+            }
+            Action::RestoreNativeClosed(key) => {
+                if !self.native_theme_enabled() || self.panel.section.get()!=Some(Section::Tabs)
+                    || self.window_active(MAIN_WINDOW).is_none_or(|id|self.policy_private(id))
+                    || self.tabs.borrow().iter().count()>=MAX_TABS {return;}
+                let url={
+                    let closed=self.closed_tabs.borrow();
+                    closed.entries.iter().find(|(id,_)|*id==key)
+                        .and_then(|(_,entry)|beta_profile::durable_site(&entry.url).then(||web_address(&entry.url)).flatten())
+                };
+                let Some(url)=url else{return;};
+                let before=self.tabs.borrow().iter().count();
+                self.create_tab(url,false);
+                if self.tabs.borrow().iter().count()>before {
+                    self.closed_tabs.borrow_mut().consume(key);
+                }
             }
             Action::RestoreClosed => {
                 let Some(id) = self.active_tab() else { return };

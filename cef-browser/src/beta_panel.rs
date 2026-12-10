@@ -328,6 +328,20 @@ impl NativePanel {
                     self.search_field.replace(Some(field));
                 }
                 rows.add_child_view(Some(&mut View::from(&results)));
+                if !private {
+                    heading(state,&rows,"최근 닫은 일반 탭");
+                    let closed=state.closed_tabs.borrow();
+                    if closed.entries.is_empty(){heading(state,&rows,"최근 닫은 탭이 없습니다.");}
+                    else if state.tabs.borrow().iter().count()>=super::MAX_TABS {
+                        heading(state,&rows,"탭 상한에 도달했습니다.");
+                    } else {
+                        for (id,entry) in closed.entries.iter().rev(){
+                            if !super::beta_profile::durable_site(&entry.url){continue;}
+                            let label=format!("복원: {}",abbr(&entry.url));
+                            super::append_button(state,&rows,&label,Action::RestoreNativeClosed(*id));
+                        }
+                    }
+                }
             }
             Section::Downloads => {
                 heading(state,&rows, "이 앱 실행 중 받은 파일 · 다운로드");
