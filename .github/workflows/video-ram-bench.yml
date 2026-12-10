@@ -2,7 +2,10 @@ name: Local VP9 video RAM (verification only)
 on:
   push:
     branches: [bench/video-ram-125c]
-    paths: [.github/workflows/video-ram-bench.yml]
+    paths: [.github/workflows/video-ram-bench.yml, benchmarks/compare_video.py]
+concurrency:
+  group: video-ram-125c-diagnostic
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
