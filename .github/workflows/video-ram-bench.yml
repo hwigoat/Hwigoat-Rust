@@ -1,4 +1,4 @@
-name: Local H264 video RAM (verification only)
+name: Local VP9 video RAM (verification only)
 on:
   push:
     branches: [bench/video-ram-125c]
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify pinned FFmpeg and generate H264 input before build
+      - name: Verify pinned FFmpeg and generate VP9 input before build
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
@@ -52,16 +52,16 @@ jobs:
           if ($LASTEXITCODE) { throw 'ffprobe unavailable' }
           ffmpeg -version | Set-Content "$out/ffmpeg.txt"
           if ($LASTEXITCODE) { throw 'ffmpeg unavailable' }
-          $video = Join-Path $env:RUNNER_TEMP 'fixed.mp4'
-          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -t 180 -an -c:v libx264 -threads 1 -pix_fmt yuv420p -preset fast -crf 23 -map_metadata -1 -movflags +faststart $video
-          if ($LASTEXITCODE) { throw 'H264 fixture generation failed' }
+          $video = Join-Path $env:RUNNER_TEMP 'fixed.webm'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -t 180 -an -c:v libvpx-vp9 -threads 4 -row-mt 1 -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 0 -crf 32 -map_metadata -1 $video
+          if ($LASTEXITCODE) { throw 'VP9 fixture generation failed' }
           $hash = (Get-FileHash $video -Algorithm SHA256).Hash.ToLower()
           $probe = ffprobe -v error -show_streams -show_format -of json $video
           if ($LASTEXITCODE) { throw 'Fixture probe failed' }
           $probe | Set-Content "$out/input-probe.json"
           $info = ($probe -join "`n") | ConvertFrom-Json
           $streams = @($info.streams | Where-Object codec_type -eq 'video')
-          if ($streams.Count -ne 1 -or $streams[0].codec_name -ne 'h264' -or $streams[0].width -ne 1920 -or $streams[0].height -ne 1080 -or $streams[0].avg_frame_rate -ne '30/1' -or [double]$info.format.duration -lt 180) { throw 'Invalid fixed H264 input' }
+          if ($streams.Count -ne 1 -or $streams[0].codec_name -ne 'vp9' -or $streams[0].width -ne 1920 -or $streams[0].height -ne 1080 -or $streams[0].avg_frame_rate -ne '30/1' -or [double]$info.format.duration -lt 180) { throw 'Invalid fixed VP9 input' }
           $hash | Set-Content "$out/input-sha256.txt"
           "BENCH_VIDEO=$video" >> $env:GITHUB_ENV
           "BENCH_VIDEO_HASH=$hash" >> $env:GITHUB_ENV
@@ -109,7 +109,7 @@ jobs:
             if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
           }
           "BENCH_RC=$exe" >> $env:GITHUB_ENV
-      - name: Measure verified synthetic H264 input
+      - name: Measure verified synthetic VP9 input
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
@@ -121,11 +121,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'UNMEASURED: smoke failed (inspect playback evidence; codec or desktop may be unavailable)' }
           python bench-harness/benchmarks/compare_video.py @common --mode repeat --repeats 5 --smoke-report "$out/smoke/report.json" --scratch (Join-Path $env:RUNNER_TEMP 'video-repeat') --out "$out/repeat"
           if ($LASTEXITCODE) { throw 'UNMEASURED: repeat failed' }
-          'Measured synthetic muted H264; hardware decoding not established.' | Set-Content "$out/status.txt"
+          'Measured synthetic muted VP9; hardware decoding not established.' | Set-Content "$out/status.txt"
           Get-Content "$out/repeat/report.json" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: video-ram-results-only
+          name: vp9-video-ram-results-only
           path: video-results/
           if-no-files-found: warn

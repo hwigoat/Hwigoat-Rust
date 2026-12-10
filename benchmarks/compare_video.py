@@ -1,4 +1,4 @@
-"""Windows-only, ordinary-mode local H.264 video comparison. No product feature flags; initial URL only.
+"""Windows-only, ordinary-mode local VP9 video comparison. No product feature flags; initial URL only.
 Requires Python 3.12, ffprobe, interactive desktop, disposable test account.
 Run --mode smoke first; repeat requires a matching successful smoke report.
 CEF bundle is copied into a disposable installed-engine layout (not launcher).
@@ -25,7 +25,7 @@ from compare import Windows, MIB, sha
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Local video RAM</title>
 <style>body{margin:0;background:#111}video{width:100vw;height:100vh;object-fit:contain}</style>
-<video muted playsinline preload="auto" src="video.mp4"></video>
+<video muted playsinline preload="auto" src="video.webm"></video>
 <script>
 const v=document.querySelector('video');let frames=0,started=false,busy=false;
 const doc=crypto.randomUUID();
@@ -41,7 +41,7 @@ const q=v.getVideoPlaybackQuality?.();
 const r=await fetch('probe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
  doc,t:v.currentTime,frames,decoded:q?.totalVideoFrames??0,dropped:q?.droppedVideoFrames??0,
  w:v.videoWidth,h:v.videoHeight,ready:v.readyState,paused:v.paused,ended:v.ended,
- visible:document.visibilityState==='visible',error:v.error?.code??0})});
+ visible:document.visibilityState==='visible',error:v.error?.code??0,error_message:v.error?.message??'',can_h264:v.canPlayType('video/mp4; codecs="avc1.640028"'),can_vp9:v.canPlayType('video/webm; codecs="vp9"')})});
 if((await r.text())==='play'&&!started){started=true;await v.play();}
 }catch(e){}finally{busy=false}},250);
 </script>"""
@@ -54,6 +54,7 @@ class Fixture:
         self.loads=0
         self.token=uuid.uuid4().hex
         self.counts=dict(GET=0,loaded=0,metadata=0,play=0,error=0,probe=0)
+        self.media_requests=[]
         self.documents=set()
         self.loaded_documents=set()
         self.play=False
@@ -90,7 +91,7 @@ class Fixture:
                         fixture.loads+=1
                         fixture.counts['GET']+=1
                     return self.reply(PAGE,'text/html')
-                if self.path!=f'/page/{fixture.token}/video.mp4': return self.send_error(404)
+                if self.path!=f'/page/{fixture.token}/video.webm': return self.send_error(404)
                 size=fixture.video.stat().st_size
                 start,end=0,size-1
                 header=self.headers.get('Range')
@@ -99,8 +100,10 @@ class Fixture:
                     if not m: return self.send_error(416)
                     start=int(m[1]);end=min(end,int(m[2])) if m[2] else end
                     if not 0<=start<=end: return self.send_error(416)
+                with fixture.lock:
+                    if len(fixture.media_requests)<128:fixture.media_requests.append(dict(range=header,status=206 if header else 200,start=start,end=end,size=size,mime='video/webm'))
                 self.send_response(206 if header else 200)
-                self.send_header('Content-Type','video/mp4')
+                self.send_header('Content-Type','video/webm')
                 self.send_header('Accept-Ranges','bytes')
                 self.send_header('Content-Length',str(end-start+1))
                 if header:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
@@ -123,7 +126,7 @@ class Fixture:
     def url(self):return f'http://127.0.0.1:{self.server.server_port}/page/{self.token}/index.html'
     def diagnostic(self,app):
         with self.lock:
-            return dict(counts=dict(self.counts),documents=len(self.documents),loaded_documents=len(self.loaded_documents),last=self.events[-1][1] if self.events else None,alive=app.poll() is None,exit_code=app.poll())
+            return dict(media_requests=list(self.media_requests),counts=dict(self.counts),documents=len(self.documents),loaded_documents=len(self.loaded_documents),last=self.events[-1][1] if self.events else None,alive=app.poll() is None,exit_code=app.poll())
     def latest(self):
         with self.lock:
             if self.loads!=1 or len(self.documents)!=1 or len(self.loaded_documents)!=1 or self.counts['loaded']!=1 or not self.events:raise RuntimeError('Expected exactly one loaded video document')
@@ -227,7 +230,7 @@ def main():
     if sha(names['video'])!=a.video_sha256.lower():p.error('Video hash mismatch')
     probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(names['video'])]))
     streams=[s for s in probe['streams'] if s['codec_type']=='video']
-    if len(streams)!=1 or (streams[0]['codec_name'],streams[0]['width'],streams[0]['height'])!=('h264',1920,1080):p.error('Exactly one H.264 1080p stream required')
+    if len(streams)!=1 or (streams[0]['codec_name'],streams[0]['width'],streams[0]['height'])!=('vp9',1920,1080):p.error('Exactly one VP9 1080p stream required')
     if float(probe['format']['duration'])<180:p.error('Video must be at least 180 seconds')
     identity=dict(baseline_sha=a.baseline_sha,cef_sha=a.cef_sha,hashes={k:sha(v) for k,v in names.items()},
                   windows=platform.platform(),machine=platform.node(),tabs=1,mode_description='ordinary defaults, muted local video, fresh isolated profiles, initial URL only via baseline session and CEF --url, staged installed CEF engine, not launcher')
