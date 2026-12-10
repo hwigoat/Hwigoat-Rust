@@ -82,6 +82,12 @@ jobs:
           @{version=$version; source='GitHub-hosted windows-latest preinstalled Google Chrome'; stable_reference='https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions'; signature=$sig.Status.ToString(); signer=$sig.SignerCertificate.Subject; sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()} | ConvertTo-Json | Set-Content "$out/chrome-provenance.json"
           "BENCH_CHROME=$exe" >> $env:GITHUB_ENV
           "BENCH_CHROME_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Chrome-only smoke before CEF build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'video-results'
+          python bench-harness/benchmarks/compare_video.py --chrome-only --chrome "$env:BENCH_CHROME" --chrome-version "$env:BENCH_CHROME_VERSION" --baseline-sha "$env:BASELINE_SHA" --cef-sha "$env:CEF_SHA" --video "$env:BENCH_VIDEO" --video-sha256 "$env:BENCH_VIDEO_HASH" --mode smoke --scratch (Join-Path $env:RUNNER_TEMP 'chrome-preflight') --out "$out/chrome-preflight"
+          if ($LASTEXITCODE) { throw 'Chrome-only first-window smoke failed before CEF build' }
       - name: Build exact CEF source
         run: |
           $ErrorActionPreference = 'Stop'

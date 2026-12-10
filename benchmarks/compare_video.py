@@ -188,7 +188,7 @@ def trial(win,video,exe,name,root,idle,settle,play):
         if name=='cef':
             cmd.append('--url='+fixture.url)
         elif name=='chrome':
-            cmd.extend(['--user-data-dir='+str(local/'ChromeProfile'),fixture.url])
+            cmd.extend(['--user-data-dir='+str(local/'ChromeProfile'),'about:blank'])
         else:
             profile=local/'HwigoatRust'/'session.json'
             profile.parent.mkdir(parents=True)
@@ -197,6 +197,25 @@ def trial(win,video,exe,name,root,idle,settle,play):
         hwnd=None
         try:
             hwnd=win.get_window(app);win.focus(hwnd,app)
+            if name=='chrome':
+                get_title=bind(C.WinDLL('user32'),'GetWindowTextW',C.c_int,W.HWND,W.LPWSTR,C.c_int)
+                def title():
+                    buf=C.create_unicode_buffer(512);get_title(hwnd,buf,len(buf));return buf.value
+                deadline=time.monotonic()+45
+                last='';stable=0
+                while time.monotonic()<deadline:
+                    current=title()
+                    if current and current==last and win.foreground()==hwnd:stable+=1
+                    else:stable=0
+                    last=current
+                    if stable>=5:break
+                    if app.poll() is not None:raise RuntimeError('Chrome exited during first launch')
+                    time.sleep(1)
+                else:raise RuntimeError('Chrome first window not stable; title='+last)
+                print('Chrome initial window title:',last,flush=True)
+                win.navigate(hwnd,fixture.url)
+                time.sleep(2)
+                print('Chrome after address navigation title:',title(),flush=True)
             # Match the proven initial-navigation path; no early Ctrl+L race.
             deadline=time.monotonic()+45
             while True:
@@ -232,8 +251,11 @@ def trial(win,video,exe,name,root,idle,settle,play):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for arg in ('baseline','cef','chrome','video','scratch','out'):
+    for arg in ('chrome','video','scratch','out'):
         p.add_argument('--'+arg,type=Path,required=True)
+    for arg in ('baseline','cef'):
+        p.add_argument('--'+arg,type=Path)
+    p.add_argument('--chrome-only',action='store_true')
     for arg in ('baseline-sha','cef-sha','video-sha256'):
         p.add_argument('--'+arg,required=True)
     p.add_argument('--chrome-version',required=True)
@@ -244,8 +266,8 @@ def main():
     if os.name!='nt':p.error('Interactive Windows required')
     if not all(re.fullmatch('[0-9a-fA-F]{40}',x) for x in (a.baseline_sha,a.cef_sha)):p.error('Full source SHAs required')
     if not 1<=a.repeats<=20:p.error('Repeats must be 1..20')
-    names={k:getattr(a,k).resolve(strict=True) for k in ('baseline','cef','chrome','video')}
-    if names['cef'].name.lower()!='hwigoatrustcef.exe':p.error('CEF engine executable required')
+    names={k:getattr(a,k).resolve(strict=True) for k in (('chrome','video') if a.chrome_only else ('baseline','cef','chrome','video'))}
+    if not a.chrome_only and names['cef'].name.lower()!='hwigoatrustcef.exe':p.error('CEF engine executable required')
     if sha(names['video'])!=a.video_sha256.lower():p.error('Video hash mismatch')
     probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(names['video'])]))
     streams=[s for s in probe['streams'] if s['codec_type']=='video']
@@ -253,6 +275,7 @@ def main():
     if float(probe['format']['duration'])<180:p.error('Video must be at least 180 seconds')
     identity=dict(chrome_version=a.chrome_version,baseline_sha=a.baseline_sha,cef_sha=a.cef_sha,hashes={k:sha(v) for k,v in names.items()},
                   windows=platform.platform(),machine=platform.node(),tabs=1,mode_description='ordinary defaults, muted local video, fresh isolated profiles, initial URL only via baseline session and CEF --url, staged installed CEF engine, not launcher')
+    if a.chrome_only and a.mode!='smoke':p.error('Chrome-only is smoke only')
     if a.mode=='repeat':
         if not a.smoke_report:p.error('Successful matching smoke report required')
         old=json.loads(a.smoke_report.read_text(encoding='utf-8'))
@@ -262,8 +285,8 @@ def main():
     win=Windows();results=[];failures=[]
     n=1 if a.mode=='smoke' else a.repeats
     for i in range(n):
-        order=('baseline','cef','chrome')
-        for name in order[i%3:]+order[:i%3]:
+        order=('chrome',) if a.chrome_only else ('baseline','cef','chrome')
+        for name in order[i%len(order):]+order[:i%len(order)]:
             try:
                 rows=trial(win,names['video'],names[name],'webview2' if name=='baseline' else name,a.scratch/f'{name}-{i+1}',*( (5,3,5) if a.mode=='smoke' else (30,30,120)))
                 results.extend(dict(browser=name,repeat=i+1,**r) for r in rows)
