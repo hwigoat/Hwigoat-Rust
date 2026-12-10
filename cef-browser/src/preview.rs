@@ -140,7 +140,7 @@ struct WindowRoute {
     body: Panel,
     address: Textfield,
 }
-struct State {
+pub(super) struct State {
     chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
     recent_panel: RefCell<Option<recent_downloads::RecentDownloads>>,
     recent_tab: Cell<Option<TabId>>,
@@ -429,7 +429,7 @@ impl State {
         self.set_address(address.as_deref().filter(|s| *s != BLANK_TAB).unwrap_or(""));
     }
 
-    fn address_edited(&self, input: &Textfield) {
+    fn address_edited(self: &Shared<Self>, input: &Textfield) {
         let Some(tab) = self.active_tab() else { return };
         if self.fixture_origin.is_some() || input.has_focus() == 0 {
             return;
@@ -781,7 +781,7 @@ impl State {
             row.set_background_color(if i==0{frame}else{toolbar});
         }
         if let Some(root)=self.panel.root.borrow().as_ref(){root.set_background_color(panel);}
-        if let Some(input)=self.url_input(){input.set_background_color(field);input.set_text_color(fg);}
+        if let Some(input)=self.url_input(){input.set_background_color(field);input.apply_text_color(fg,None);}
         for (id,(button,close)) in self.native_tabs.borrow().iter(){
             let active=self.active_tab()==Some(*id);
             self.style_native_button(button,Some(active));

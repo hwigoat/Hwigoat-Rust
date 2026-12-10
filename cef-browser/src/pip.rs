@@ -1,4 +1,4 @@
-use super::preview::{State, WindowId};
+use super::preview::{State as PreviewState, WindowId};
 use crate::{Hold, TabId};
 use cef::*;
 use serde_json::Value as Json;
@@ -31,7 +31,7 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    pub(super) fn new(state: Weak<State>, tab: TabId, host: &BrowserHost, browser_id: i32) -> Option<Self> {
+    pub(super) fn new(state: Weak<PreviewState>, tab: TabId, host: &BrowserHost, browser_id: i32) -> Option<Self> {
         let pending = Shared::new(Cell::new(None));
         let cleanup = Shared::new(RefCell::new(None));
         let mut observer = ResultObserver::new(state, tab, pending.clone(), cleanup.clone());
@@ -147,7 +147,7 @@ fn status(body: &Json) -> (&'static str, Option<bool>) {
 
 wrap_dev_tools_message_observer! {
     struct ResultObserver {
-        state: Weak<State>,
+        state: Weak<PreviewState>,
         tab: TabId,
         pending: Shared<Cell<Option<Pending>>>,
         cleanup: Shared<RefCell<Option<Shared<()>>>>,
@@ -196,7 +196,7 @@ wrap_dev_tools_message_observer! {
 }
 
 wrap_task! {
-    struct ReleaseClosedPip { state: Weak<State>, tab: TabId, ticket: Shared<()> }
+    struct ReleaseClosedPip { state: Weak<PreviewState>, tab: TabId, ticket: Shared<()> }
     impl Task {
         fn execute(&self) {
             if let Some(state) = self.state.upgrade() {
