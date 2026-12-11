@@ -18,6 +18,8 @@ jobs:
       - name: Extract source
         run: |
           if (!(Test-Path hwigoat-source.zip)) { throw 'Upload the current hwigoat-source.zip to the repository root.' }
+          python -c "import hashlib,pathlib,zipfile; p=pathlib.Path('hwigoat-source.zip'); b=p.read_bytes(); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist())"
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source archive integrity failed' }
           Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
       - uses: actions/setup-python@v5
         with:
@@ -70,6 +72,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+      - name: Preserve generated source only (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-generated-source
+          retention-days: 3
+          path: |
+            work/project/src/*.rs
+            work/project/src/*.html
+            work/project/src/*.js
+            work/project/Cargo.toml
+            work/project/build.rs
+            work/test_ui.py
+            work/*.go
+          if-no-files-found: error
       - name: Chromium UI regression and mouse gesture tests
         working-directory: work
         run: |
