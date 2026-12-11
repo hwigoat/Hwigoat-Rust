@@ -89,11 +89,15 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $r=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:TEST_HWND))
 $c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$env:TEST_NAME)
 $items=@($r.FindAll([System.Windows.Automation.TreeScope]::Descendants,$c) | Where-Object {$_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0})
-if($items.Count -ne 1){throw ('Expected one visible control: '+$env:TEST_NAME+'; got '+$items.Count)}
+$matchedTypes=($items | ForEach-Object {$_.Current.ControlType.ProgrammaticName}) -join ', '
+if($env:TEST_SWITCH -eq '1'){
+    $items=@($items | Where-Object {$_.Current.ControlType.ProgrammaticName -in @('ControlType.Button','ControlType.CheckBox')})
+}
+if($items.Count -ne 1){throw ('Expected one visible actionable control: '+$env:TEST_NAME+'; got '+$items.Count+'; matched types: '+$matchedTypes)}
 $b=$items[0].Current.BoundingRectangle
 @{x=$b.X+$b.Width/2;y=$b.Y+$b.Height/2;type=$items[0].Current.ControlType.ProgrammaticName} | ConvertTo-Json -Compress
 '''
-    data=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],env=dict(os.environ,TEST_HWND=str(hwnd),TEST_NAME=name),timeout=15,creationflags=sp.CREATE_NO_WINDOW)
+    data=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],env=dict(os.environ,TEST_HWND=str(hwnd),TEST_NAME=name,TEST_SWITCH='1' if name in (THEME,SNOW) else '0'),timeout=15,creationflags=sp.CREATE_NO_WINDOW)
     return json.loads(data.decode('utf-8-sig'))
 
 def click_ui(name):
