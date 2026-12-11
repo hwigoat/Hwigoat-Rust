@@ -65,3 +65,4 @@ p.write_text(s,encoding='utf-8')
 # Complete the same candidate with native snow and live-source address handling.
 import runpy
 runpy.run_path(str(Path(__file__).with_name('prepare_126_host.py')),run_name='__main__')
+runpy.run_path(str(Path(__file__).with_name('prepare_126_keyboard.py')),run_name='__main__')
