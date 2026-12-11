@@ -42,3 +42,22 @@ s=s.replace(anchor,'''    # Optional palette; default and toggle must not change
 '''+anchor)
 p.write_text(s,encoding='utf-8')
 
+
+# Extend the already verified native download overlay path to suggestions.
+p=root/'project/src/main.rs'
+s=p.read_text(encoding='utf-8')
+def edit(old,new):
+    global s
+    assert s.count(old)==1,(old,s.count(old))
+    s=s.replace(old,new,1)
+edit('self.suggest_height+if self.upgrade_banner&&self.suggest_height==0{76}else{0}', 'if self.upgrade_banner{76}else{0}')
+edit('last_layout:Cell<Option<(u32,u32,u64,u32,bool,bool)>>','last_layout:Cell<Option<(u32,u32,u64,u32,bool,bool,u32)>>')
+edit('let key=(size.width,size.height,self.window.scale_factor().to_bits(),bar,self.panel,popup);','let suggestion=if self.panel||self.fullscreen.active()||popup{0}else{self.suggest_height};\n    let key=(size.width,size.height,self.window.scale_factor().to_bits(),bar,self.panel,popup,suggestion);')
+edit('|(w,h,d,b,p,_)|(w,h,d,b,p)','|(w,h,d,b,p,_,_)|(w,h,d,b,p)')
+edit('Some(bar+if popup{264}else{0})','Some(bar+if popup{264}else{suggestion})')
+p.write_text(s,encoding='utf-8')
+p=root/'project/src/ui.html'
+s=p.read_text(encoding='utf-8')
+edit('#suggestions{height:180px;', '#suggestions{position:absolute;z-index:79;left:0;right:0;top:var(--suggestion-top,88px);height:180px;')
+edit("if(preview)$('downloadPreview').style.setProperty", "document.body.style.setProperty('--suggestion-top',(Number(s.download_preview_top)||88)+'px');\n    if(preview)$('downloadPreview').style.setProperty")
+p.write_text(s,encoding='utf-8')
