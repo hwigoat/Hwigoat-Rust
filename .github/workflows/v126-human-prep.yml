@@ -1,0 +1,72 @@
+name: 1.2.6 human handoff preparation - no site access or publishing
+on:
+  push:
+    branches: [prep/v1.2.6-human-handoff]
+    paths:
+      - tools/126-human-review/**
+      - .github/workflows/v126-human-prep.yml
+permissions:
+  contents: read
+concurrency:
+  group: v126-human-handoff-prep
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/prep/v1.2.6-human-handoff'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 9b1d623145c6a38d9092e41e2301e6a3195523fd
+          path: exact-candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Check evidence validators without launching a website
+        run: |
+          python -m py_compile tools/126-human-review/prepare.py tools/126-human-review/review.py tools/126-human-review/test_review.py
+          if ($LASTEXITCODE) { throw 'Python syntax failed' }
+          python -m unittest discover -s tools/126-human-review -p 'test_*.py' -v
+          if ($LASTEXITCODE) { throw 'Evidence validation tests failed' }
+          foreach($file in @('Start-Review.ps1','Offline-Update-Checks.ps1')) {
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE "tools/126-human-review/$file"),[ref]$tokens,[ref]$errors)
+            if ($errors) { throw "PowerShell syntax failed: $file" }
+          }
+      - name: Rebuild exact candidate, keep executable on disposable runner only
+        run: |
+          $root=Join-Path $env:RUNNER_TEMP 'hr126'
+          & ./tools/126-human-review/Start-Review.ps1 -SourceRoot (Resolve-Path exact-candidate).Path -OutputRoot $root -PrepareOnly
+          New-Item -ItemType Directory -Path prep-results | Out-Null
+          $manifest=Get-Content -Raw "$root/candidate/build-manifest.json" | ConvertFrom-Json
+          $manifest | Select-Object source_sha,binary_sha256,prior_binary_sha256,byte_identical_to_prior_run,rust,lock_sha256,generated_source_artifact,scope,release_approved | ConvertTo-Json | Set-Content prep-results/build-identity.json -Encoding utf8NoBOM
+          "HR_BUILD_MANIFEST=$root/candidate/build-manifest.json" >> $env:GITHUB_ENV
+      - name: Existing signature trust and altered-manifest rejection, no production signing
+        env:
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          python -m pip install 'cryptography==46.0.3'
+          if ($LASTEXITCODE) { throw 'Local signature verifier unavailable' }
+          & ./tools/126-human-review/Offline-Update-Checks.ps1 -BuildManifest "$env:HR_BUILD_MANIFEST" -Results (Join-Path $env:GITHUB_WORKSPACE 'prep-results')
+      - name: Publish diagnostic JSON only - no executable, installer, profile or secrets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v126-preparation-reports-only
+          retention-days: 3
+          path: |
+            prep-results/build-identity.json
+            prep-results/update-readiness.json
+          if-no-files-found: warn

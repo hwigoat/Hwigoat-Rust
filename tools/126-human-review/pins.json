@@ -1,0 +1,33 @@
+{
+  "source_sha": "9b1d623145c6a38d9092e41e2301e6a3195523fd",
+  "source_zip_git_blob": "fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58",
+  "cargo_lock_sha256": "081e307adc17134410b33300b5e7bb486ab51cdf9cf3514c156672dc47d5909f",
+  "rust_toolchain": "1.100.1",
+  "prior_run": 48694610283,
+  "prior_binary_sha256": "acd6e1e5bf758b91189a8b097219dac3768ffee5eca1e992d5ef0944bbb4c554",
+  "generated_artifact_id": 16478256524,
+  "generated_artifact_sha256": "a6c02ef9a2802fe4945a0fd9ff54c392cf96cf1ebcbad305e134ffc9a64566f8",
+  "generated_source_normalized_sha256": {
+    "lock_other.go": "0cc72241d5f06972dd482b8c2e384236fcb9e7bcc973236059151f9cfa5cafb4",
+    "lock_windows.go": "75411f33a716456f236e1ad230eebf089c594e49aca7bac930c198ac15eae78a",
+    "project/Cargo.toml": "6768aedda3ee710c0f5c1b74cc4e8107bad87e5b78bf62017cd5e2a561097364",
+    "project/build.rs": "32a75eea4e17fba754027b20a4a7fc299fd7867390f7e32314be0ba5ae7241f1",
+    "project/src/actions_run_status.js": "e910755b4de4f214f9a19cb411368c4ca69b332c846184048a8c302cd2bef150",
+    "project/src/christmas_snow.rs": "8289b6e789e4a5f3ba336ed5e84ff0c0d33120a69bfa0a2abd42a05c08f26c21",
+    "project/src/features_122.rs": "a53f2659672c15c38908a3a4bef1f78a840137edc4a83ef35f26c846f46ab2cb",
+    "project/src/main.rs": "ef5c2fe76e635dffca3988ce5f4cb6509193bb9fde0aaf5c2a8930c9945340b3",
+    "project/src/tab_visual.rs": "32cfced1edc789b86667fb28c7a013cfa349d17761d02a21aa033907031ab26b",
+    "project/src/ui.html": "9fb2e9ab70804ab8f6bb95109e66bd0c3220b0630efa24d28659bf53f7fa60e4",
+    "replace_other.go": "3c2d7c4133e10cf39e1f713a037f27aee021d040f5a91ab60a308ed72b88a01b",
+    "replace_windows.go": "ed1ea5257e66450d8208aa71c1de6855c1e765844cefc7bf59109354c2dce7ea",
+    "setup.go": "11376d6979e0f5af86f75eb6714494f58d38142381fc3bb6d742eb9191f869a9",
+    "setup_test.go": "d015518d218659ba6a6a7e56ea35aeb9e7661dc2fab26888d66279458437247c",
+    "test_ui.py": "05f868d199391bb32f9da7ee9db3228a9342ea34442acb819448750a4d684ed5",
+    "update.go": "052ea5c7504eec843e7cf1560ad368fa8d7d6c927dda7b9fd383f2cdce48d1c9",
+    "update_test.go": "79610e5ee4a443f91e2b19c4824b34c0bcfecf0a6852ad1799e16edd92ac7636",
+    "upgrade_123.go": "c4c561ae6c9c2ebee072f8c7017d3b08cd41620fee59f8a1bb20bca6d087c06f",
+    "upgrade_123_test.go": "e3d3e1819766e28ad0367348808762645cdb432e273f814b71589c8dca56445c",
+    "upgrade_other.go": "c1a0f3ef65939d78dcd6513dae902917665bc67cc05566423d2305aa1494f128",
+    "upgrade_windows.go": "19e375391eefcb4183a09584099273910233e465cfbaf7d81f15c912c39e3d31"
+  }
+}
