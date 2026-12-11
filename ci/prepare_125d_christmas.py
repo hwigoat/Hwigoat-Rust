@@ -61,3 +61,7 @@ s=p.read_text(encoding='utf-8')
 edit('#suggestions{height:180px;', '#suggestions{position:absolute;z-index:79;left:0;right:0;top:var(--suggestion-top,88px);height:180px;')
 edit("if(preview)$('downloadPreview').style.setProperty", "document.body.style.setProperty('--suggestion-top',(Number(s.download_preview_top)||88)+'px');\n    if(preview)$('downloadPreview').style.setProperty")
 p.write_text(s,encoding='utf-8')
+
+# Complete the same candidate with native snow and live-source address handling.
+import runpy
+runpy.run_path(str(Path(__file__).with_name('prepare_126_host.py')),run_name='__main__')
