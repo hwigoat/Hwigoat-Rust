@@ -28,6 +28,9 @@ s=s.replace('1.2.5d','1.2.6')
 p.write_text(s,encoding='utf-8')
 p=root/'test_ui.py'
 s=p.read_text(encoding='utf-8')
+old="    assert 'Hwigoat Rust 1.2.5d' in diag and 'naver.com' not in diag"
+assert s.count(old)==1, "Unexpected diagnostic regression assertion"
+s=s.replace(old,"    assert 'Hwigoat Rust 1.2.6' in diag, 'Candidate diagnostic version mismatch'\n    assert 'naver.com' not in diag, 'Diagnostic leaked browsing URL'",1)
 anchor="    # Real browser mouse gestures"
 assert s.count(anchor)==1
 s=s.replace(anchor,'''    # Optional palette; default and toggle must not change the ordinary theme.
