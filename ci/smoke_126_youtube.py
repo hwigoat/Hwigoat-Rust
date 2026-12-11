@@ -34,14 +34,14 @@ class Blocked(RuntimeError):pass
 
 def snapshot(label=None):
     global last_snapshot
-    raw=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-File',str(Path(__file__).with_name('uia_126_snapshot.ps1'))],
-        env=dict(os.environ,TEST_HWND=str(hwnd)),timeout=20,creationflags=sp.CREATE_NO_WINDOW)
-    data=json.loads(raw.decode('utf-8-sig'));last_snapshot=data
     if label:
-        (out/(label+'.json')).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
         from PIL import ImageGrab
         r=W.RECT()
         if w.rect(hwnd,C.byref(r)):ImageGrab.grab(bbox=(r.left,r.top,r.right,r.bottom)).save(out/(label+'.png'))
+    raw=sp.check_output([sys.executable,str(Path(__file__).with_name('uia_126_snapshot.py')),str(hwnd)],
+        timeout=20,creationflags=sp.CREATE_NO_WINDOW)
+    data=json.loads(raw.decode('utf-8-sig'));last_snapshot=data
+    if label:(out/(label+'.json')).write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
     return data
 
 def address(data):
@@ -50,7 +50,8 @@ def address(data):
     return rows[0]
 
 def restricted(data):
-    text='\n'.join(x['name'] for x in data['items']).casefold()
+    # Normalize punctuation only for detection. Preserve original UI text in artifacts.
+    text=('\n'.join(x['name'] for x in data['items'])+'\n'+(data.get('focus') or {}).get('name','')).casefold().replace('\u2019',"'").replace('\u2018',"'")
     restrictions=("confirm you're not a bot",'unusual traffic','verify you are human','access denied','sign in to confirm your age',
         '\ub85c\ubd07\uc774 \uc544\ub2d8','\ube44\uc815\uc0c1\uc801\uc778 \ud2b8\ub798\ud53d','\uc561\uc138\uc2a4\uac00 \uac70\ubd80')
     for term in restrictions:
@@ -109,11 +110,9 @@ def verify_watch(chosen,label):
     identity=watch_id(chosen['href'])
     data=wait_view(lambda d:d if watch_id(address(d)['value'])==identity and not address(d)['focused'] else None,
         'Chosen YouTube watch URL was not visible before address focus')
-    data=snapshot(label+'-before-address-click');field=address(data)
+    data=snapshot(label+'-before-address-click');restricted(data);field=address(data)
     shown=field['value']
     documents=[x['value'] for x in data['items'] if x['type']=='ControlType.Document' and watch_id(x['value'])==identity]
-    # Independent evidence: exact native accessibility document URL, or exact
-    # full URL of the real link clicked. Never discard query/fragment to pass.
     expected=documents[0] if len(set(documents))==1 else chosen['href']
     if shown!=expected:raise AssertionError('Full pre-click URL differs from the accessible document/link URL')
     if field['focused']:raise AssertionError('Address was focused before the pre-click assertion')
@@ -143,10 +142,9 @@ try:
     current_stage='youtube-home'
     data=wait_view(lambda d:d if 'youtube.com' in address(d)['value'] else None,'YouTube home did not load')
     time.sleep(3);data=snapshot('home');restricted(data)
-    # Normal privacy-preserving consent choice only, no login or verification.
     reject=[x for x in data['items'] if x['type']=='ControlType.Button' and x['enabled'] and x['name'] in ('Reject all','\ubaa8\ub450 \uac70\ubd80')]
     if len(reject)==1:
-        click(reject[0]);steps.append(dict(stage='consent',choice=reject[0]['name']));time.sleep(2);data=snapshot('home-after-consent')
+        click(reject[0]);steps.append(dict(stage='consent',choice=reject[0]['name']));time.sleep(2);data=snapshot('home-after-consent');restricted(data)
     candidates=links(data)
     if not candidates:
         search=[x for x in data['items'] if x['type'] in ('ControlType.Edit','ControlType.ComboBox') and x['enabled'] and x['name'] in ('Search','\uac80\uc0c9')]
@@ -157,8 +155,6 @@ try:
         candidates=wait_view(lambda d:links(d),'YouTube search exposed no accessible public watch links')
     chosen=candidates[0];click(chosen);first=verify_watch(chosen,'watch')
     current_stage='recommendation'
-    # Choose a genuine visible recommendation on the watch page, not a URL typed
-    # directly into the bar and not the same video or an account action.
     data=snapshot('watch-recommendations');restricted(data)
     r=W.RECT();w.rect(hwnd,C.byref(r));cut=r.left+(r.right-r.left)*.55
     recommended=[x for x in links(data,first) if x['x']>=cut]

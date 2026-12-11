@@ -1,4 +1,4 @@
-name: Windows 1.2.6 Christmas candidate verification only
+name: Windows 1.2.6 Christmas verified release
 on:
   push:
     branches: [dev/v1.2.5d-christmas]
@@ -6,8 +6,9 @@ permissions:
   contents: read
 jobs:
   verify:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/dev/v1.2.5d-christmas'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -24,21 +25,24 @@ jobs:
           python -c "import hashlib,pathlib,zipfile; p=pathlib.Path('hwigoat-source.zip'); b=p.read_bytes(); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist())"
           if ($LASTEXITCODE -ne 0) { throw 'Pinned source archive integrity failed' }
           Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
-      - name: Prepare exact historical source chain and 1.2.6 host features
+      - name: Prepare exact source chain and unique 1.2.6 delivery identity
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install pillow comtypes==1.4.8
           if ($LASTEXITCODE -ne 0) { throw 'Test dependency installation failed' }
           python ci/uia_126_snapshot.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Native UI Automation preflight failed' }
-          foreach ($version in @('103','104','105','106','107','108','110','111','112','120','121','122','123','124','125','125_polish','125_popup','125c','125d','125d_christmas')) {
+          foreach ($version in @('103','104','105','106','107','108','110','111','112','120','121','122','123','124','125','125_polish','125_popup','125c','125d','125d_christmas','126_delivery')) {
             python "ci/prepare_$version.py" work
             if ($LASTEXITCODE -ne 0) { throw "Source preparation failed at $version" }
           }
-          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py ci/smoke_126_youtube.py ci/uia_126_snapshot.py
-          if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py ci/smoke_126_youtube.py ci/uia_126_snapshot.py ci/sign_126.py ci/publish_126.py
+          if ($LASTEXITCODE -ne 0) { throw 'Python syntax check failed' }
           python work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ci/rehearse_126.ps1),[ref]$tokens,[ref]$errors)
+          if ($errors) { throw 'Signed update rehearsal script syntax failed' }
       - name: Preserve generated source only (not a release)
         uses: actions/upload-artifact@v4
         with:
@@ -101,7 +105,7 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Existing updater compatibility tests (no signing or publishing)
+      - name: Existing updater compatibility and new delivery anti-replay tests
         working-directory: work
         env:
           GO111MODULE: 'off'
@@ -129,6 +133,51 @@ jobs:
           python ci/smoke_126_youtube.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-youtube-results')
           if ($LASTEXITCODE -eq 2) { throw 'Real YouTube path blocked or unavailable; do not count as passed or bypass restrictions' }
           if ($LASTEXITCODE -ne 0) { throw 'Real YouTube address verification failed' }
+      - name: Package the exact tested binary with the existing updater public key
+        working-directory: work
+        env:
+          GO111MODULE: 'off'
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if (!$env:UPDATE_PUBLIC_KEY -or [Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY).Length -ne 32) { throw 'Existing update public key is required' }
+          Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe -Force
+          go vet ./...
+          if ($LASTEXITCODE) { throw 'Installer vet failed' }
+          New-Item -ItemType Directory dist | Out-Null
+          go build -trimpath -ldflags "-s -w -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY" -o dist/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe .
+          if ($LASTEXITCODE) { throw 'Final installer build failed' }
+          Copy-Item project/Cargo.lock dist/Cargo.lock
+      - name: Fetch exact already-shipped 1.2.5d trust anchor
+        run: |
+          $ErrorActionPreference='Stop'
+          $anchor=Join-Path $env:RUNNER_TEMP 'christmas-shipped-anchor'
+          New-Item -ItemType Directory -Path $anchor | Out-Null
+          $pins=@{
+            'Hwigoat_Rust_Setup_v1.2.5d_pb_x64.exe'='90850329efd3cf8f824c9e92560d9f28d4fcd3316577772caa1634485f1e4893'
+            'update.json'='44b7b94ec4e1d6c14a4865e875072363c0cbfa6440154f1b6b321865de37436a'
+            'update.sig'='fab2249fbcec9371d8a01d69cef902e16ce759b3b48ed7295757fd583e782266'
+          }
+          foreach($name in $pins.Keys){
+            $target=Join-Path $anchor $name
+            Invoke-WebRequest "https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.2.5d_pb/$name" -OutFile $target
+            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $pins[$name]) { throw "Shipped anchor hash mismatch: $name" }
+          }
+          "CHRISTMAS_ANCHOR=$anchor" >> $env:GITHUB_ENV
+          python -m pip install cryptography
+          if ($LASTEXITCODE) { throw 'Signature verifier installation failed' }
+      - name: Sign only after all required checks with the existing deployment key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          $ErrorActionPreference='Stop'
+          python ci/sign_126.py work/dist work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe "$env:CHRISTMAS_ANCHOR" christmas-native-results/report.json christmas-youtube-results/report.json
+          if ($LASTEXITCODE) { throw 'Signed final candidate verification failed' }
+      - name: Real shipped-agent signature rejection and signed automatic patch rehearsal
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./ci/rehearse_126.ps1 -WorkRoot (Resolve-Path work).Path -AnchorRoot "$env:CHRISTMAS_ANCHOR"
       - name: Preserve native verification evidence only
         if: always()
         uses: actions/upload-artifact@v4
@@ -139,3 +188,42 @@ jobs:
             christmas-native-results/
             christmas-youtube-results/
           if-no-files-found: warn
+      - name: Preserve only the fully verified signed release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-126-signed-candidate
+          retention-days: 5
+          path: |
+            work/dist/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe
+            work/dist/update.json
+            work/dist/update.sig
+            work/dist/SHA256.txt
+            work/dist/Cargo.lock
+            work/dist/release-proof.json
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/dev/v1.2.5d-christmas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: christmas-126-signed-candidate
+          path: dist
+      - name: Publish new unique release only after signed in-place rehearsal
+        run: |
+          set -euo pipefail
+          python -m pip install cryptography
+          python ci/publish_126.py dist "$GITHUB_SHA"
