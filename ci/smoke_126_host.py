@@ -95,16 +95,18 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $r=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:TEST_HWND))
 $c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$env:TEST_NAME)
 if($env:TEST_ADDRESS -eq '1'){
-    $c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
+    $edit=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
+    $combo=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ComboBox)
+    $c=[System.Windows.Automation.OrCondition]::new($edit,$combo)
 }
 $items=@($r.FindAll([System.Windows.Automation.TreeScope]::Descendants,$c) | Where-Object {$_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0})
+$matchedTypes=($items | ForEach-Object {$_.Current.ControlType.ProgrammaticName}) -join ', '
 if($env:TEST_ADDRESS -eq '1'){
     $items=@($items | Where-Object {
         $pattern=$null
         $_.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and $pattern.Current.Value -ceq $env:TEST_NAME
     })
 }
-$matchedTypes=($items | ForEach-Object {$_.Current.ControlType.ProgrammaticName}) -join ', '
 if($env:TEST_SWITCH -eq '1'){
     $items=@($items | Where-Object {$_.Current.ControlType.ProgrammaticName -in @('ControlType.Button','ControlType.CheckBox')})
 }
