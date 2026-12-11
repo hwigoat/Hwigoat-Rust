@@ -33,6 +33,7 @@ to_screen=bind(u,'ClientToScreen',W.BOOL,W.HWND,C.POINTER(W.POINT))
 dpi=bind(u,'GetDpiForWindow',W.UINT,W.HWND)
 clip_open=bind(u,'OpenClipboard',W.BOOL,W.HWND)
 clip_close=bind(u,'CloseClipboard',W.BOOL)
+clip_sequence=bind(u,'GetClipboardSequenceNumber',W.DWORD)
 clip_get=bind(u,'GetClipboardData',W.HANDLE,W.UINT)
 lock=bind(k,'GlobalLock',C.c_void_p,W.HANDLE)
 unlock=bind(k,'GlobalUnlock',W.BOOL,W.HANDLE)
@@ -69,26 +70,40 @@ def key(vk):w.keys((vk,0,0),(vk,0,2))
 def chord(*vks):w.keys(*[(v,0,0) for v in vks],*[(v,0,2) for v in reversed(vks)])
 
 def clipboard():
-    until(lambda:clip_open(None),'Clipboard unavailable',3)
+    if not clip_open(None):return None
     try:
-        handle=clip_get(13);check(bool(handle),'Unicode clipboard contains selected address')
-        ptr=lock(handle);check(bool(ptr),'Unicode clipboard can be read')
+        handle=clip_get(13)
+        if not handle:return None
+        ptr=lock(handle)
+        if not ptr:return None
         try:return C.wstring_at(ptr)
         finally:unlock(handle)
     finally:clip_close()
 
-def copy_address():
-    w.ctrl(hwnd,0x4c);time.sleep(.35);w.ctrl(hwnd,0x43);time.sleep(.1)
-    return clipboard()
+def copy_address(expected):
+    point=uia(expected,address=True);click_point(point['x'],point['y'])
+    time.sleep(.15)
+    sequence=clip_sequence();w.ctrl(hwnd,0x43)
+    return until(lambda:clipboard() if clip_sequence()!=sequence else None,
+        'Native address click and Ctrl+C did not produce a new Unicode clipboard value',3)
 
-def uia(name):
+def uia(name, address=False):
     script=r'''
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $r=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:TEST_HWND))
 $c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$env:TEST_NAME)
+if($env:TEST_ADDRESS -eq '1'){
+    $c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
+}
 $items=@($r.FindAll([System.Windows.Automation.TreeScope]::Descendants,$c) | Where-Object {$_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0})
+if($env:TEST_ADDRESS -eq '1'){
+    $items=@($items | Where-Object {
+        $pattern=$null
+        $_.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and $pattern.Current.Value -ceq $env:TEST_NAME
+    })
+}
 $matchedTypes=($items | ForEach-Object {$_.Current.ControlType.ProgrammaticName}) -join ', '
 if($env:TEST_SWITCH -eq '1'){
     $items=@($items | Where-Object {$_.Current.ControlType.ProgrammaticName -in @('ControlType.Button','ControlType.CheckBox')})
@@ -97,7 +112,7 @@ if($items.Count -ne 1){throw ('Expected one visible actionable control: '+$env:T
 $b=$items[0].Current.BoundingRectangle
 @{x=$b.X+$b.Width/2;y=$b.Y+$b.Height/2;type=$items[0].Current.ControlType.ProgrammaticName} | ConvertTo-Json -Compress
 '''
-    data=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],env=dict(os.environ,TEST_HWND=str(hwnd),TEST_NAME=name,TEST_SWITCH='1' if name in (THEME,SNOW) else '0'),timeout=15,creationflags=sp.CREATE_NO_WINDOW)
+    data=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],env=dict(os.environ,TEST_HWND=str(hwnd),TEST_NAME=name,TEST_ADDRESS='1' if address else '0',TEST_SWITCH='1' if name in (THEME,SNOW) else '0'),timeout=15,creationflags=sp.CREATE_NO_WINDOW)
     return json.loads(data.decode('utf-8-sig'))
 
 def click_ui(name):
@@ -209,11 +224,11 @@ try:
         until(lambda:not overlays(),'Input did not immediately remove snow',1)
         expected=origin+'/watch?v=fixture_NEXT&list=Mix%2F1&t=17&dup=1&dup=2#chapter'
         until(lambda:last()['url']==expected,'Same-document navigation did not occur')
-        check(copy_address()==expected,'Native address selection/copy preserves full engine URL and query')
+        check(copy_address(expected)==expected,'Native address selection/copy preserves full engine URL and query')
         chord(0x12,0x25);time.sleep(.4)
-        check(copy_address()==initial,'Native Back restores the full engine URL')
+        check(copy_address(initial)==initial,'Native Back restores the full engine URL')
         chord(0x12,0x27);time.sleep(.4)
-        check(copy_address()==expected,'Native Forward restores the full engine URL')
+        check(copy_address(expected)==expected,'Native Forward restores the full engine URL')
         key(0x1b)
         # Clear focus via a real content click, then scroll the existing document.
         click_ui('Local page draft');w.keys(*[(0,ord(ch),fl) for ch in 'keep draft' for fl in (4,6)])
@@ -252,11 +267,11 @@ try:
         w.navigate(hwnd,other)
         until(lambda:last() and last()['url']==other and last()['visible'],'Second active tab did not load')
         check(not overlays(),'New active tab does not inherit snow from the old tab')
-        check(copy_address()==other,'Address copy is scoped to the second active tab')
+        check(copy_address(other)==other,'Address copy is scoped to the second active tab')
         w.ctrl(hwnd,9);time.sleep(.3)
         until(lambda:last()['token']==first_token and last()['visible'],'Original live tab was not restored')
         check(not overlays() and last()['draft']=='keep draft','Tab switch removes snow and preserves original live input')
-        check(copy_address()==expected,'Returning tab keeps its own full URL')
+        check(copy_address(expected)==expected,'Returning tab keeps its own full URL')
         click_ui('Local page draft')
         # F11 follows the same owning-window path, never a site overlay injection.
         key(0x7a);time.sleep(.4);check(not overlays(),'Fullscreen transition clears old snow geometry')
