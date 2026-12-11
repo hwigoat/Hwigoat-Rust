@@ -9,6 +9,7 @@ import subprocess as sp
 import sys
 import tempfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from release_126_exception import APP_SHA, RUN, JOB, POLICY, PRIOR_REPORT, ARCHIVES
 
 VERSION='261211_1.2.6';TAG='v'+VERSION
 root=Path(sys.argv[1]);commit=sys.argv[2];repo=os.environ['GITHUB_REPOSITORY']
@@ -29,7 +30,14 @@ key.verify(base64.b64decode(assets['update.sig'].read_bytes(),validate=True),man
 if not 0<size<=128*1024*1024 or json.loads(manifest)!=dict(Version=VERSION,SHA256=digest,Size=size,File=installer.name):raise SystemExit('Signed manifest mismatch')
 if assets['SHA256.txt'].read_text().strip()!=f'{digest}  {installer.name}':raise SystemExit('Incorrect checksum')
 proof=json.loads(assets['release-proof.json'].read_text())
-if proof.get('source_sha')!=commit or proof.get('deployment')!=VERSION or proof.get('installer_sha256')!=digest or proof.get('signed_upgrade_rehearsal')!='passed' or proof.get('shipped_agent_signature_rejection')!='passed':raise SystemExit('Native/site/signed upgrade proof missing')
+if proof.get('source_sha')!=commit or proof.get('deployment')!=VERSION or proof.get('installer_sha256')!=digest or proof.get('signed_upgrade_rehearsal')!='passed' or proof.get('shipped_agent_signature_rejection')!='passed':raise SystemExit('Native/signed upgrade proof missing')
+exception=proof.get('youtube_release_exception',{})
+expected=dict(policy=POLICY,recommendation_status='unverified',first_watch_status='passed_in_prior_run',
+    app_source_sha=APP_SHA,evidence_run_id=RUN,evidence_job_id=JOB,evidence_report_sha256=PRIOR_REPORT,
+    evidence_artifact_id=ARCHIVES['verification.zip'][0],evidence_archive_sha256=ARCHIVES['verification.zip'][1],
+    generated_source_files_identical=21,current_exe_sha256=proof.get('candidate_exe_sha256'),site_reaccessed=False)
+if proof.get('app_source_sha')!=APP_SHA or any(exception.get(k)!=v for k,v in expected.items()):
+    raise SystemExit('Missing exact, explicit UNVERIFIED recommendation exception evidence')
 # Never update, replace or move any existing tag or release, including v1.2.6.
 for route in (f'releases/tags/{TAG}',f'git/ref/tags/{TAG}'):
     p=sp.run(['gh','api',f'repos/{repo}/{route}','--include'],text=True,capture_output=True)

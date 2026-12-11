@@ -1,4 +1,4 @@
-# Existing shipped agent must reject altered signed bytes, then install the exact candidate.
+# Shipped agent must reject altered bytes, then install the exact signed candidate.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$WorkRoot,[Parameter(Mandatory)][string]$AnchorRoot)
 $ErrorActionPreference='Stop'
@@ -15,7 +15,7 @@ Remove-Item Env:HWIGOAT_SMOKE_FILE -ErrorAction SilentlyContinue
 $prefDir=Join-Path $lab 'HwigoatRust'
 New-Item -ItemType Directory -Path $prefDir | Out-Null
 $pref=Join-Path $prefDir 'session.json'
-'{"auto_update":false,"auto_release":false,"bookmarks":[{"title":"Preserved delivery bookmark","url":"https://example.org/"}],"light":true}' | Set-Content -LiteralPath $pref -Encoding utf8NoBOM
+'{"auto_update":false,"auto_release":false,"tabs":[{"url":"about:blank","title":"Offline patch rehearsal"}],"active":0,"windows":[{"tabs":[{"url":"about:blank","title":"Offline patch rehearsal"}],"active":0}],"bookmarks":[{"title":"Preserved delivery bookmark","url":"https://example.org/"}],"light":true}' | Set-Content -LiteralPath $pref -Encoding utf8NoBOM
 $stdin=Join-Path $lab 'finish.txt'
 "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
 $oldInstaller=Join-Path $anchor 'Hwigoat_Rust_Setup_v1.2.5d_pb_x64.exe'
@@ -27,7 +27,20 @@ $ledger=Join-Path $setup 'installed-version.txt'
 if (!(Test-Path $exe) -or (Get-Content -Raw $ledger).Trim() -cne '261209_1.2.6b') { throw 'Wrong baseline installation receipt' }
 function Close-TestBrowser {
   foreach($process in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe})) {
-    if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Exact disposable browser did not close normally' }
+    # Same normal-close readiness fix verified by preparation run 48698381338.
+    # Never force-terminate a browser and report that as a successful close.
+    $deadline=[DateTime]::UtcNow.AddSeconds(45);$accepted=$false
+    while (!$process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+      $process.Refresh()
+      if ($process.HasExited) { break }
+      if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+        $accepted=$process.CloseMainWindow()
+        if ($accepted) { break }
+      }
+      Start-Sleep -Milliseconds 150
+    }
+    if (!$process.HasExited -and !$accepted) { throw 'Exact disposable window did not accept normal close' }
+    if (!$process.HasExited -and !$process.WaitForExit(15000)) { throw 'Exact disposable browser did not close normally' }
   }
 }
 Close-TestBrowser
@@ -69,6 +82,6 @@ $proof=Get-Content -Raw (Join-Path $dist 'release-proof.json') | ConvertFrom-Jso
 $proof | Add-Member -NotePropertyName signed_upgrade_rehearsal -NotePropertyValue 'passed'
 $proof | Add-Member -NotePropertyName shipped_agent_signature_rejection -NotePropertyValue 'passed'
 $proof | Add-Member -NotePropertyName preserved_previous_binary -NotePropertyValue $oldHash.ToLower()
-$proof | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $dist 'release-proof.json') -Encoding utf8NoBOM
+$proof | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $dist 'release-proof.json') -Encoding utf8NoBOM
 Remove-Item Env:HWIGOAT_LAUNCH_MARK -ErrorAction SilentlyContinue
 Write-Output 'PASS: shipped agent rejected altered signature bytes, installed exact signed candidate, preserved rollback/profile, and relaunched 1.2.6'

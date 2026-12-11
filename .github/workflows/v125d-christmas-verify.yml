@@ -9,6 +9,9 @@ jobs:
     if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/dev/v1.2.5d-christmas'
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: pwsh
@@ -19,6 +22,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify pinned prior evidence for owner-authorized recommendation exception
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          git fetch --no-tags --depth=1 origin 9b1d623145c6a38d9092e41e2301e6a3195523fd
+          if ($LASTEXITCODE) { throw 'Exact app source history unavailable' }
+          python ci/release_126_exception.py fetch release-evidence
+          if ($LASTEXITCODE) { throw 'Pinned historical evidence failed; no exception granted' }
+          python -m unittest discover -s ci -p test_release_126_exception.py -v
+          if ($LASTEXITCODE) { throw 'Narrow exception policy tests failed' }
       - name: Extract verified source
         run: |
           $ErrorActionPreference = 'Stop'
@@ -36,10 +50,12 @@ jobs:
             python "ci/prepare_$version.py" work
             if ($LASTEXITCODE -ne 0) { throw "Source preparation failed at $version" }
           }
-          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py ci/smoke_126_youtube.py ci/uia_126_snapshot.py ci/sign_126.py ci/publish_126.py
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py ci/smoke_126_youtube.py ci/uia_126_snapshot.py ci/sign_126.py ci/publish_126.py ci/release_126_exception.py
           if ($LASTEXITCODE -ne 0) { throw 'Python syntax check failed' }
           python work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
+          python ci/release_126_exception.py sources work release-evidence
+          if ($LASTEXITCODE) { throw 'App source differs from 9b1d623; exception is invalid' }
           $tokens=$null; $errors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ci/rehearse_126.ps1),[ref]$tokens,[ref]$errors)
           if ($errors) { throw 'Signed update rehearsal script syntax failed' }
@@ -119,20 +135,13 @@ jobs:
           ref: c1d3595caff613612ddbbacf43768498609fb0e0
           path: native-test-support
           persist-credentials: false
-      - name: Actual Windows snow switches, full source copy and unchanged content bounds
+      - name: Actual Windows features bound to the exact release executable (no YouTube access)
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
-          python ci/smoke_126_host.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-native-results')
-          if ($LASTEXITCODE -ne 0) { throw 'Actual 1.2.6 native functional verification failed; see report and screenshots' }
-      - name: Real signed-out YouTube home, watch and recommendation address checks
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.support.outcome == 'success' }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
-          python ci/smoke_126_youtube.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-youtube-results')
-          if ($LASTEXITCODE -eq 2) { throw 'Real YouTube path blocked or unavailable; do not count as passed or bypass restrictions' }
-          if ($LASTEXITCODE -ne 0) { throw 'Real YouTube address verification failed' }
+          python ci/release_126_exception.py native $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-native-results') release-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'Current native functionality or binary binding failed' }
+          'YouTube recommendation: UNVERIFIED under explicit one-release owner authorization. Prior first-watch evidence retained; no site re-access.' >> $env:GITHUB_STEP_SUMMARY
       - name: Package the exact tested binary with the existing updater public key
         working-directory: work
         env:
@@ -166,7 +175,7 @@ jobs:
           "CHRISTMAS_ANCHOR=$anchor" >> $env:GITHUB_ENV
           python -m pip install cryptography
           if ($LASTEXITCODE) { throw 'Signature verifier installation failed' }
-      - name: Sign only after all required checks with the existing deployment key
+      - name: Sign exact candidate with existing key and explicit UNVERIFIED site exception
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
@@ -188,7 +197,7 @@ jobs:
             christmas-native-results/
             christmas-youtube-results/
           if-no-files-found: warn
-      - name: Preserve only the fully verified signed release bundle
+      - name: Preserve signed release bundle only after all mandatory security checks
         uses: actions/upload-artifact@v4
         with:
           name: christmas-126-signed-candidate
