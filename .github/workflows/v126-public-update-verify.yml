@@ -1,0 +1,54 @@
+name: Stock 1.2.5d public discovery to 1.2.6 - verification only
+on:
+  push:
+    branches: [verify/v1.2.6-public-autoupdate]
+    paths:
+      - ci/verify_126_public_update.py
+      - .github/workflows/v126-public-update-verify.yml
+permissions:
+  contents: read
+concurrency:
+  group: stock-125d-public-update-126-verification
+  cancel-in-progress: false
+jobs:
+  public-update:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/v1.2.6-public-autoupdate'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c1d3595caff613612ddbbacf43768498609fb0e0
+          path: native-test-support
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare read-only native UI verification tools
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install comtypes==1.4.8 cryptography==46.0.3
+          if ($LASTEXITCODE) { throw 'Verification dependencies failed' }
+          python -m py_compile ci/verify_126_public_update.py ci/uia_126_snapshot.py
+          if ($LASTEXITCODE) { throw 'Verification syntax failed' }
+          python ci/uia_126_snapshot.py --self-test
+          if ($LASTEXITCODE) { throw 'Native UI Automation unavailable' }
+      - name: Stock app discovers, downloads, verifies and installs through its real UI
+        run: |
+          $ErrorActionPreference='Stop'
+          python ci/verify_126_public_update.py public-update-results native-test-support/benchmarks
+          if ($LASTEXITCODE) { throw 'Stock public update verification failed; see sanitized report' }
+      - name: Preserve public URLs and sanitized verdict only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-125d-to-126-public-update-result
+          retention-days: 5
+          path: public-update-results/report.json
+          if-no-files-found: warn
