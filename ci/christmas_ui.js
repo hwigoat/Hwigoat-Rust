@@ -2,9 +2,11 @@
 (()=>{
     const section=document.querySelector('[data-page="appearance"]');
     if(!section)return;
+    const group=document.createElement('section');group.className='section';
     const heading=document.createElement('h2');
     heading.textContent='1.2.6 \ud06c\ub9ac\uc2a4\ub9c8\uc2a4 \ud14c\ub9c8 \uc5c5\ub370\uc774\ud2b8';
-    section.append(heading);
+    group.append(heading);
+    section.insertBefore(group,section.children[1]||null);
     const controls=[];
     for(const [key,id,label,detail] of [
         ['christmas_theme','christmasTheme','\ud06c\ub9ac\uc2a4\ub9c8\uc2a4 \ud14c\ub9c8','\ub044\uba74 \uc774\uc804 \ud14c\ub9c8\ub85c \ub3cc\uc544\uac11\ub2c8\ub2e4.'],
@@ -19,7 +21,7 @@
         button.setAttribute('role','switch');button.setAttribute('aria-label',label);
         button.setAttribute('aria-checked','false');button.append(document.createElement('span'));
         button.onclick=()=>send(key,button.getAttribute('aria-checked')==='true'?'off':'on');
-        row.append(words,button);section.append(row);controls.push([key,button]);
+        row.append(words,button);group.append(row);controls.push([key,button]);
     }
     const render=window.renderState;
     window.renderState=s=>{

@@ -7,7 +7,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 32
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -15,60 +15,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Extract source
-        run: |
-          if (!(Test-Path hwigoat-source.zip)) { throw 'Upload the current hwigoat-source.zip to the repository root.' }
-          python -c "import hashlib,pathlib,zipfile; p=pathlib.Path('hwigoat-source.zip'); b=p.read_bytes(); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist())"
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned source archive integrity failed' }
-          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare the tag correction over the exact 1.2.5C source chain
+      - name: Extract verified source
         run: |
+          $ErrorActionPreference = 'Stop'
+          python -c "import hashlib,pathlib,zipfile; p=pathlib.Path('hwigoat-source.zip'); b=p.read_bytes(); assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert all(not pathlib.PurePosixPath(n).is_absolute() and '..' not in pathlib.PurePosixPath(n).parts for n in z.namelist())"
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned source archive integrity failed' }
+          Expand-Archive -LiteralPath hwigoat-source.zip -DestinationPath work
+      - name: Prepare exact historical source chain and 1.2.6 host features
+        run: |
+          $ErrorActionPreference = 'Stop'
           python -m pip install pillow
           if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
-          python ci/prepare_103.py work
-          if ($LASTEXITCODE -ne 0) { throw 'Source preparation failed' }
-          python ci/prepare_104.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.0.4 source preparation failed' }
-          python ci/prepare_105.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.0.5 source preparation failed' }
-          python ci/prepare_106.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.0.6 source preparation failed' }
-          python ci/prepare_107.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.0.7 source preparation failed' }
-          python ci/prepare_108.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.0.8 source preparation failed' }
-          python ci/prepare_110.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.1.0 source preparation failed' }
-          python ci/prepare_111.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.1.1 source preparation failed' }
-          python ci/prepare_112.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.1.2 source preparation failed' }
-          python ci/prepare_120.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.0 source preparation failed' }
-          python ci/prepare_121.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.1 source preparation failed' }
-          python ci/prepare_122.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.2 source preparation failed' }
-          python ci/prepare_123.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.3 source preparation failed' }
-          python ci/prepare_124.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.4 source preparation failed' }
-          python ci/prepare_125.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.5 source preparation failed' }
-          python ci/prepare_125_polish.py work
-          if ($LASTEXITCODE -ne 0) { throw '1.2.5 polish source preparation failed' }
-          python ci/prepare_125_popup.py work
-          if ($LASTEXITCODE -ne 0) { throw 'Download popup source preparation failed' }
-          python ci/prepare_125c.py work
-          if ($LASTEXITCODE -ne 0) { throw 'Site icon source preparation failed' }
-          python ci/prepare_125d.py work
-          if ($LASTEXITCODE -ne 0) { throw 'Tag preparation failed' }
-          python ci/prepare_125d_christmas.py work
-          if ($LASTEXITCODE -ne 0) { throw 'Christmas preparation failed' }
-          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py
+          foreach ($version in @('103','104','105','106','107','108','110','111','112','120','121','122','123','124','125','125_polish','125_popup','125c','125d','125d_christmas')) {
+            python "ci/prepare_$version.py" work
+            if ($LASTEXITCODE -ne 0) { throw "Source preparation failed at $version" }
+          }
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
@@ -141,3 +106,22 @@ jobs:
           Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe
           go test ./...
           if ($LASTEXITCODE -ne 0) { throw 'Updater compatibility tests failed' }
+      - uses: actions/checkout@v4
+        with:
+          ref: c1d3595caff613612ddbbacf43768498609fb0e0
+          path: native-test-support
+          persist-credentials: false
+      - name: Actual Windows snow switches, full source copy and unchanged content bounds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
+          python ci/smoke_126_host.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-native-results')
+          if ($LASTEXITCODE -ne 0) { throw 'Actual 1.2.6 native functional verification failed; see report and screenshots' }
+      - name: Preserve synthetic native verification evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: christmas-native-verification
+          retention-days: 5
+          path: christmas-native-results/
+          if-no-files-found: warn
