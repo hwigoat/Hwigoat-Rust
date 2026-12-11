@@ -33,7 +33,7 @@ jobs:
             python "ci/prepare_$version.py" work
             if ($LASTEXITCODE -ne 0) { throw "Source preparation failed at $version" }
           }
-          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py
+          python -m py_compile ci/smoke_125c_icons.py work/test_ui.py work/make_brand.py ci/smoke_125_popup.py ci/smoke_126_host.py ci/smoke_126_youtube.py
           if ($LASTEXITCODE -ne 0) { throw 'Generated Python syntax check failed' }
           python work/make_brand.py
           if ($LASTEXITCODE -ne 0) { throw 'Resource build failed' }
@@ -61,6 +61,7 @@ jobs:
           python test_ui.py
           if ($LASTEXITCODE -ne 0) { throw 'UI tests failed' }
       - name: Rust tests and optimized binary
+        id: build
         working-directory: work/project
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt
@@ -107,6 +108,7 @@ jobs:
           go test ./...
           if ($LASTEXITCODE -ne 0) { throw 'Updater compatibility tests failed' }
       - uses: actions/checkout@v4
+        id: support
         with:
           ref: c1d3595caff613612ddbbacf43768498609fb0e0
           path: native-test-support
@@ -117,11 +119,21 @@ jobs:
           $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
           python ci/smoke_126_host.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-native-results')
           if ($LASTEXITCODE -ne 0) { throw 'Actual 1.2.6 native functional verification failed; see report and screenshots' }
-      - name: Preserve synthetic native verification evidence only
+      - name: Real signed-out YouTube home, watch and recommendation address checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.support.outcome == 'success' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe).Path
+          python ci/smoke_126_youtube.py $exe (Resolve-Path native-test-support/benchmarks).Path (Join-Path $env:GITHUB_WORKSPACE 'christmas-youtube-results')
+          if ($LASTEXITCODE -eq 2) { throw 'Real YouTube path blocked or unavailable; do not count as passed or bypass restrictions' }
+          if ($LASTEXITCODE -ne 0) { throw 'Real YouTube address verification failed' }
+      - name: Preserve native verification evidence only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: christmas-native-verification
           retention-days: 5
-          path: christmas-native-results/
+          path: |
+            christmas-native-results/
+            christmas-youtube-results/
           if-no-files-found: warn
