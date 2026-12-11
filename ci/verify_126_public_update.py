@@ -57,8 +57,20 @@ def sha(path):
     with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
 def read_json(path):
-    try:return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    # Do not use CRT fopen here: its sharing flags can deny atomic replacement.
+    # Match the app's nonexclusive reader, including FILE_SHARE_DELETE.
+    k=C.WinDLL('kernel32',use_last_error=True)
+    create=k.CreateFileW;create.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE];create.restype=W.HANDLE
+    read=k.ReadFile;read.argtypes=[W.HANDLE,C.c_void_p,W.DWORD,C.POINTER(W.DWORD),C.c_void_p];read.restype=W.BOOL
+    close=k.CloseHandle;close.argtypes=[W.HANDLE];close.restype=W.BOOL
+    h=create(str(path),0x80000000,7,None,3,0x80,None)
+    if h in (None,C.c_void_p(-1).value):return {}
+    try:
+        buf=C.create_string_buffer(65537);count=W.DWORD()
+        if not read(h,buf,len(buf),C.byref(count),None) or count.value>65536:return {}
+        return json.loads(buf.raw[:count.value].decode('utf-8-sig'))
     except (OSError,ValueError):return {}
+    finally:close(h)
 
 class PublicRedirects(HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -257,6 +269,17 @@ def main():
         report.update(status='failed',stage=stage,error=str(error) if isinstance(error,Failure) else 'test_error_'+type(error).__name__)
         raw=str(state().get('message','')).casefold()
         report['stock_agent_phase']=state().get('phase','not_observed')
+        p=pending/NEW_FILE
+        report['downloaded_payload_present_at_failure']=p.is_file()
+        if p.is_file():
+            report['downloaded_payload_size_at_failure']=p.stat().st_size
+            report['downloaded_payload_sha256_at_failure']=sha(p)
+        report['ledger_is_still_stock_at_failure']=ledger.exists() and ledger.read_text().strip()==OLD_ID
+        try:
+            known={'update-agent-'+OLD_ID+'.exe':'stock_update_agent','hwigoat_rust_setup_v261211_1.2.6_x64.exe':'candidate_installer'}
+            report['live_process_roles_at_failure']=sorted({known[name] for _,name in w.rows().values() if name in known})
+            report['ui_reports_update_error']=any(x['name']=='\uc5c5\ub370\uc774\ud2b8\ub97c \uc644\ub8cc\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc885\ub8cc \uc2dc \ub2e4\uc2dc \ud655\uc778\ud569\ub2c8\ub2e4.' for x in snap()['items'])
+        except Exception:report['failure_diagnostic_complete']=False
         if match:=re.search(r'http (\d{3})',raw):report['public_http_status']=int(match[1])
         for term,label in [('signature invalid','signature_invalid'),('untrusted','untrusted_url'),('timeout','network_timeout'),('no such host','dns_error'),('signing key','embedded_key_missing'),('tag mismatch','signed_tag_mismatch'),('size mismatch','size_mismatch')]:
             if term in raw:report['stock_agent_error_kind']=label;break
