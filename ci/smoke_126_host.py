@@ -37,7 +37,7 @@ clip_sequence=bind(u,'GetClipboardSequenceNumber',W.DWORD)
 clip_get=bind(u,'GetClipboardData',W.HANDLE,W.UINT)
 lock=bind(k,'GlobalLock',C.c_void_p,W.HANDLE)
 unlock=bind(k,'GlobalUnlock',W.BOOL,W.HANDLE)
-checks=[];events=[];guard=threading.Lock();app=None;hwnd=None
+checks=[];events=[];requests=[];stages=[];guard=threading.Lock();app=None;hwnd=None
 
 def check(value,message):
     if not value:raise AssertionError(message)
@@ -123,6 +123,67 @@ $b=$items[0].Current.BoundingRectangle
 def click_ui(name):
     point=uia(name);clicked=click_point(point['x'],point['y']);time.sleep(.3);return clicked
 
+def browser_state():
+    """Read chrome controls without focusing/editing them or querying page JS."""
+    script=r'''
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$r=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:TEST_HWND))
+$all=$r.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+$names=@([string][char]0xc8fc+[char]0xc18c+[char]0xcc3d)
+$fields=@($all | Where-Object { $_.Current.Name -in $names -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+$address=$null
+foreach($f in $fields){
+  $v=$null
+  if($f.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$v)){
+    $b=$f.Current.BoundingRectangle
+    $address=@{value=$v.Current.Value;focused=$f.Current.HasKeyboardFocus;x=$b.X+$b.Width/2;y=$b.Y+$b.Height/2;top=$b.Y;type=$f.Current.ControlType.ProgrammaticName}
+    break
+  }
+}
+$tabs=@()
+foreach($t in $all){
+  if($t.Current.ControlType -ne [System.Windows.Automation.ControlType]::TabItem -or $t.Current.IsOffscreen){continue}
+  if($null -ne $address -and $t.Current.BoundingRectangle.Y -ge $address.top){continue}
+  $v=$null;$selected=$null
+  if($t.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$v)){$selected=$v.Current.IsSelected}
+  $tabs+=@{name=$t.Current.Name;selected=$selected}
+}
+$f=[System.Windows.Automation.AutomationElement]::FocusedElement
+@{title=$r.Current.Name;address=$address;tabs=$tabs;focus=if($null -ne $f){@{pid=$f.Current.ProcessId;type=$f.Current.ControlType.ProgrammaticName;name=$f.Current.Name}}else{$null}} | ConvertTo-Json -Depth 6 -Compress
+'''
+    raw=sp.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],
+        env=dict(os.environ,TEST_HWND=str(hwnd)),timeout=15,creationflags=sp.CREATE_NO_WINDOW)
+    return json.loads(raw.decode('utf-8-sig'))
+
+def stage(name):
+    state=browser_state()
+    with guard:
+        latest={e['token']:e.copy() for e in events}
+        report=dict(stage=name,ui=state,requests=list(requests),documents=list(latest.values()),
+            alive=app is not None and app.poll() is None)
+    stages.append(report)
+    print('NAVIGATION_STAGE:',json.dumps(report,ensure_ascii=True),flush=True)
+    return state
+
+def page_signal(*,url=None,token=None,visible=None,since=0):
+    # Never select an old visible report after that document became hidden.
+    with guard:
+        latest={e['token']:e for e in events}
+        for e in reversed(list(latest.values())):
+            if e['received']<max(since,time.monotonic()-2):continue
+            if url is not None and e['url']!=url:continue
+            if token is not None and e['token']!=token:continue
+            if visible is not None and e['visible']!=visible:continue
+            return e.copy()
+    return None
+
+def has_tabs(count):
+    data=browser_state()
+    return data if len(data['tabs'])==count and sum(t['selected'] is True for t in data['tabs'])==1 else None
+
+
 MENU='\uc124\uc815 \ubc0f \uae30\ub85d'
 BACK='\uc6f9\ud398\uc774\uc9c0\ub85c \ub3cc\uc544\uac00\uae30'
 THEME='\ud06c\ub9ac\uc2a4\ub9c8\uc2a4 \ud14c\ub9c8'
@@ -151,13 +212,15 @@ addEventListener('resize',()=>resizes++);addEventListener('click',()=>clicks++);
 document.getElementById('next').onclick=()=>history.pushState({},'', '/watch?v=fixture_NEXT&list=Mix%2F1&t=17&dup=1&dup=2#chapter');
 document.getElementById('hash').onclick=()=>location.hash='new-fragment';
 document.getElementById('full').onclick=()=>v.requestFullscreen();
-setInterval(()=>fetch('/sample',{method:'POST',body:JSON.stringify({token,url:location.href,w:innerWidth,h:innerHeight,scroll:scrollY,resizes,frames,time:v.currentTime,paused:v.paused,clicks,visible:document.visibilityState==='visible',draft:document.getElementById('draft').value})}).catch(()=>{}),100);
+const report=()=>fetch('/sample',{method:'POST',body:JSON.stringify({token,url:location.href,w:innerWidth,h:innerHeight,scroll:scrollY,resizes,frames,time:v.currentTime,paused:v.paused,clicks,visible:document.visibilityState==='visible',draft:document.getElementById('draft').value})}).catch(()=>{});
+setInterval(report,100);addEventListener('load',report);document.addEventListener('visibilitychange',report);
 </script>'''
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
         if not self.path.startswith(('/watch','/start')):return self.send_error(404)
+        with guard:requests.append(dict(path=self.path,received=time.monotonic()))
         self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(BODY)));self.end_headers();self.wfile.write(BODY)
     def do_POST(self):
         n=int(self.headers.get('Content-Length','0'))
@@ -273,15 +336,44 @@ try:
         set_motion(True);key(0x10);time.sleep(5.4);until(lambda:overlays(),'Snow did not resume after motion preference allowed')
         # A second tab must reset the timer and leave the first live document intact.
         first_token=last()['token']
-        w.ctrl(hwnd,0x54);time.sleep(.5)
+        stage('before-second-tab-after-native-dialog')
+        # Foreground restoration need not restore a WebView child keyboard focus.
+        # Re-enter through an actual visible page input, not parent HWND keys.
+        click_ui('Local page draft')
+        focused=stage('second-tab-content-focus')
+        check(focused['focus'] and focused['focus']['name']=='Local page draft',
+            'Second-tab shortcut begins in the actual content WebView')
+        check(len(focused['tabs'])==1,'Exactly one tab precedes Ctrl+T')
+        mark=time.monotonic();w.ctrl(hwnd,0x54)
+        until(lambda:not overlays(),'New-tab input did not immediately stop old snow',1)
+        until(lambda:has_tabs(2),'Ctrl+T did not create/select a second tab')
+        stage('second-tab-created')
         other=origin+'/watch?v=SECOND&list=other#second'
-        w.navigate(hwnd,other)
-        until(lambda:last() and last()['url']==other and last()['visible'],'Second active tab did not load')
-        check(not overlays(),'New active tab does not inherit snow from the old tab')
+        address=browser_state()['address']
+        check(address is not None,'Second tab exposes the real browser address field')
+        click_point(address['x'],address['y']);w.ctrl(hwnd,0x41)
+        w.keys(*[(0,ord(ch),fl) for ch in other for fl in (4,6)])
+        entered=browser_state()['address']
+        check(entered is not None and entered['value']==other,'Second-tab address input contains the exact test URL')
+        navigating=time.monotonic();key(13)
+        until(lambda:any(r['path']=='/watch?v=SECOND&list=other' and r['received']>=navigating for r in requests),
+            'Second-tab navigation did not request the expected loopback document')
+        stage('second-tab-get-received')
+        second=until(lambda:page_signal(url=other,since=navigating),
+            'Second-tab GET arrived but its document did not report its actual URL')
+        check(second['token']!=first_token,'Second tab has a distinct document identity')
+        until(lambda:page_signal(token=second['token'],visible=True,since=navigating),
+            'Second-tab document reports its URL but is not visible')
+        until(lambda:page_signal(token=first_token,visible=False,since=mark),
+            'Old tab did not report becoming hidden')
+        until(lambda:browser_state()['address'] and browser_state()['address']['value']==other,
+            'Active second-tab engine URL is not displayed in the address field')
+        stage('second-tab-visible-and-address-confirmed')
         check(copy_address(other)==other,'Address copy is scoped to the second active tab')
-        w.ctrl(hwnd,9);time.sleep(.3)
-        until(lambda:last()['token']==first_token and last()['visible'],'Original live tab was not restored')
-        check(not overlays() and last()['draft']=='keep draft','Tab switch removes snow and preserves original live input')
+        switched=time.monotonic();w.ctrl(hwnd,9)
+        until(lambda:not overlays(),'Tab switch did not immediately remove snow',1)
+        until(lambda:page_signal(token=first_token,visible=True,since=switched),'Original live tab was not restored')
+        check(page_signal(token=first_token,visible=True)['draft']=='keep draft','Tab switch preserves original live input')
         check(copy_address(expected)==expected,'Returning tab keeps its own full URL')
         click_ui('Local page draft')
         # F11 follows the same owning-window path, never a site overlay injection.
@@ -303,10 +395,12 @@ try:
         click_ui(MENU);click_ui(THEME);until(lambda:prefs().get('christmas_theme') is False,'Theme reset not saved');click_ui(BACK)
         close()
         server.shutdown();thread.join(timeout=5)
-    (out/'report.json').write_text(json.dumps(dict(status='passed',checks=checks,scope='actual WebView2 normal entry; synthetic local media/History API; not YouTube service playback'),indent=2),encoding='utf-8')
+    (out/'report.json').write_text(json.dumps(dict(status='passed',checks=checks,navigation_stages=stages,scope='actual WebView2 normal entry; synthetic local media/History API; not YouTube service playback'),indent=2),encoding='utf-8')
 except Exception as error:
     capture('failure')
-    (out/'report.json').write_text(json.dumps(dict(status='failed',error=str(error),checks=checks,last=last(),alive=app is not None and app.poll() is None),indent=2),encoding='utf-8')
+    try:stage('failure')
+    except Exception as diagnostic_error:print('Navigation diagnostic unavailable:',str(diagnostic_error),flush=True)
+    (out/'report.json').write_text(json.dumps(dict(status='failed',error=str(error),checks=checks,navigation_stages=stages,last=last(),alive=app is not None and app.poll() is None),indent=2),encoding='utf-8')
     raise
 finally:
     spi(0x1043,0,C.c_void_p(original_motion.value),2)
