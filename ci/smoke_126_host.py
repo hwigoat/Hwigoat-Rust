@@ -81,6 +81,9 @@ def clipboard():
     finally:clip_close()
 
 def copy_address(expected):
+    # A click in an already focused address is legitimately caret placement.
+    # Exercise the requested page -> address click path without Ctrl+A or IPC.
+    click_ui('Local page draft')
     point=uia(expected,address=True);click_point(point['x'],point['y'])
     time.sleep(.15)
     sequence=clip_sequence();w.ctrl(hwnd,0x43)
@@ -236,9 +239,11 @@ try:
         click_ui('Local page draft');w.keys(*[(0,ord(ch),fl) for ch in 'keep draft' for fl in (4,6)])
         mouse(0x800,0,0,C.c_uint32(-360).value,0);time.sleep(.3)
         baseline=last();check(baseline['draft']=='keep draft','Page input entered normally')
-        w.ctrl(hwnd,0x4c)
+        point=uia(expected,address=True);click_point(point['x'],point['y']);time.sleep(.15)
         w.keys(*[(0,ord(ch),fl) for ch in '127.0.0.2' for fl in (4,6)])
         time.sleep(.6)
+        check(bool(uia('\uc8fc\uc18c \ucd94\ucc9c')),'Suggestion list is visible through native accessibility')
+        capture('suggestions-open')
         after=last()
         check((after['token'],after['w'],after['h'],after['scroll'],after['resizes'])==(baseline['token'],baseline['w'],baseline['h'],baseline['scroll'],baseline['resizes']),'Suggestion open keeps the same WebView bounds, scroll and document')
         key(0x28);key(0x26);key(0x1b);time.sleep(.3)
@@ -251,13 +256,17 @@ try:
         time.sleep(.2);w.focus(hwnd,app)
         check(not overlays(),'Restored window starts a new idle period')
         time.sleep(5.4);until(lambda:overlays(),'Restored active window did not resume snow')
+        dh=None
         dialog=sp.Popen([sys.executable,'-c',"import ctypes; ctypes.windll.user32.MessageBoxW(0,'Disposable focus fixture','Christmas focus fixture',0)"],creationflags=sp.CREATE_NO_WINDOW)
         try:
             dh=w.get_window(dialog);w.fore(dh)
             until(lambda:w.foreground()!=hwnd,'Focus fixture failed')
             until(lambda:not overlays(),'Inactive window retained snow',1)
         finally:
-            if dialog.poll() is None:w.message(dh,0x0010,0,0);dialog.wait(timeout=5)
+            if dialog.poll() is None:
+                if dh:w.message(dh,0x0010,0,0)
+                else:dialog.terminate()
+                dialog.wait(timeout=5)
         w.focus(hwnd,app)
         set_motion(False);key(0x10);time.sleep(5.4)
         check(not overlays(),'Reduced-motion OS preference suppresses snow')
