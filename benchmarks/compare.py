@@ -16,7 +16,8 @@ import threading
 import time
 
 MIB = 1 << 20
-BASELINE_SHA = "d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63"
+BASELINE_SHA = os.environ.get("BENCH_BASELINE_SHA", "d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63")
+BASELINE_LABEL = os.environ.get("BENCH_BASELINE_LABEL", "1.2.4 RC")
 ARTIFACT_RUN = os.environ.get("GITHUB_RUN_ID", "local")
 ARTIFACT_ID = os.environ.get("BETA_ARTIFACT_ID", "same-run build")
 URL = re.compile(r"^/(page|paint)/([a-z0-9-]{1,60})/([1-9]|1[0-9]|20)(?:/([a-f0-9]{12}))?$")
@@ -437,12 +438,12 @@ def report(results, failures):
     lines = [
         "# Hwigoat Rust same-runner browser benchmark",
         "",
-        f"1.2.4 RC installer SHA-256 `{BASELINE_SHA}`; Beta 3 artifact `{ARTIFACT_ID}` from run `{ARTIFACT_RUN}`.",
+        f"{BASELINE_LABEL} installer SHA-256 `{BASELINE_SHA}`; Beta 3 artifact `{ARTIFACT_ID}` from run `{ARTIFACT_RUN}`.",
         "Fresh local profiles, default balanced/no-reclaim policies, identical loopback pages, alternating run order.",
         "Memory is the median of per-trial medians (six 1-second Private Bytes samples after settling), totaling the complete application-descendant process tree.",
         "Warm switching is reported only when every switch was observed as the expected new pixel in the foreground window. This includes keyboard dispatch and display sampling (~8 ms polling), not browser-internal time.",
         "",
-        "| Resident tabs | Verified trials per browser | 1.2.4 RC Private MiB | Beta 3 Private MiB | Beta vs RC | RC warm pixel median | Beta warm pixel median |",
+        f"| Resident tabs | Verified trials per browser | {BASELINE_LABEL} Private MiB | Beta 3 Private MiB | Beta vs baseline | Baseline warm pixel median | Beta warm pixel median |",
         "| ---: | :--- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for count in sorted({row["tabs"] for row in results} | {1, 5, 20}):
@@ -460,7 +461,7 @@ def report(results, failures):
         lines.append(f"| {count} | 3 / 3 | {x:.1f} | {y:.1f} | {(y / x - 1) * 100:+.1f}% | {text_a} | {text_b} |")
     first = {name:[r["first_paint_ms"] for r in results if r["browser"]==name and r["tabs"]==1] for name in ("webview2","cef")}
     if all(len(values)==3 for values in first.values()):
-        lines += ["",f"Launch to first visible loopback paint acknowledgement (median of three fresh-profile launches): 1.2.4 {S.median(first['webview2']):.0f} ms; Beta 3 {S.median(first['cef']):.0f} ms."]
+        lines += ["",f"Launch to first visible loopback paint acknowledgement (median of three fresh-profile launches): {BASELINE_LABEL} {S.median(first['webview2']):.0f} ms; Beta 3 {S.median(first['cef']):.0f} ms."]
     else:
         lines += ["","Startup comparison incomplete; no inferred numbers."]
     lines += ["", "One Windows CI machine and synthetic pages only. Startup includes process creation, engine initialization, first page rendering, foreground state and fixture acknowledgement; no conclusion on real websites, video/PiP, battery or CPU."]
@@ -506,10 +507,12 @@ def main():
     document = report(results, failures)
     (args.out / "report.md").write_text(document, encoding="utf-8")
     (args.out / "samples.json").write_text(json.dumps({"results": results, "failures": failures,
+        "baseline_label": BASELINE_LABEL, "baseline_installer_sha256": BASELINE_SHA,
         "binary_sha256": {name: sha(path) for name, path in names.items()}}, indent=2), encoding="utf-8")
     print(document)
     return 0 if all(
-        sum(r["browser"] == name and r["tabs"] == 1 for r in results) == 3 for name in names) else 1
+        sum(r["browser"] == name and r["tabs"] == count for r in results) == 3
+        for name in names for count in (1, 5, 20)) else 1
 
 
 if __name__ == "__main__":
