@@ -1,14 +1,27 @@
 name: Hwigoat Rust 1.3.0 Public Beta candidate (verification only)
 on:
   push:
-    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay, verify/v1.3.0-tab-visuals, verify/v1.3.0-tab-recovery]
+    branches: [develop/1.3.0-beta3-shell, develop/1.3.0-public-beta-upgrade, verify/v1.3.0-125-parity, verify/v1.3.0-download-clear, verify/v1.3.0-dated-profile, verify/v1.3.0-recent-download-overlay, verify/v1.3.0-tab-visuals, verify/v1.3.0-tab-recovery, verify/v1.3.0-integration-rebaseline]
 permissions:
   contents: read
 concurrency:
   group: hwigoat-beta3-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  adapter-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check beta home behavior and benchmark syntax
+        run: |
+          node --check cef-browser/src/chrome_adapter.js
+          node --test cef-browser/tools/test-beta-home.cjs
+          python -m py_compile benchmarks/compare.py cef-browser/tools/smoke-tab-recovery.py
   beta2-windows:
+    needs: adapter-tests
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -113,17 +126,17 @@ jobs:
           path: shell-diagnostics/
           if-no-files-found: warn
       - name: Verify native recent downloads does not resize the active page
-        if: github.ref == 'refs/heads/verify/v1.3.0-recent-download-overlay' || github.ref == 'refs/heads/verify/v1.3.0-tab-visuals'
+        if: github.ref == 'refs/heads/verify/v1.3.0-recent-download-overlay' || github.ref == 'refs/heads/verify/v1.3.0-tab-visuals' || github.ref == 'refs/heads/verify/v1.3.0-integration-rebaseline'
         run: |
           python cef-browser/tools/smoke-recent-overlay.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'Native recent download popup check failed' }
       - name: Verify native and scoped CEF site visuals
-        if: github.ref == 'refs/heads/verify/v1.3.0-tab-visuals'
+        if: github.ref == 'refs/heads/verify/v1.3.0-tab-visuals' || github.ref == 'refs/heads/verify/v1.3.0-integration-rebaseline'
         run: |
           python cef-browser/tools/smoke-tab-visual.py (Resolve-Path beta2-preview/HwigoatRustCef.exe).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'CEF site visual verification failed' }
       - name: Verify physical tab recovery in the installed CEF shell
-        if: github.ref == 'refs/heads/verify/v1.3.0-tab-recovery'
+        if: github.ref == 'refs/heads/verify/v1.3.0-tab-recovery' || github.ref == 'refs/heads/verify/v1.3.0-integration-rebaseline'
         run: |
           python cef-browser/tools/smoke-tab-recovery.py (Resolve-Path beta2-preview).Path (Resolve-Path native-test-support/benchmarks).Path
           if ($LASTEXITCODE -ne 0) { throw 'Installed CEF tab-recovery verification failed' }
@@ -188,10 +201,26 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'hwigoat-bench-install'
           New-Item -ItemType Directory -Path $root | Out-Null
           $env:LOCALAPPDATA = $root
-          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v1.2.4_x64.exe'
-          $url = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.4/Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          $tag = 'v1.2.4'
+          $receipt = '1.2.4'
+          $label = '1.2.4 RC'
+          $file = 'Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+          $expectedSize = 8641536
+          $expectedHash = $env:RC_SHA256
+          $expectedExeHash = ''
+          if ($env:GITHUB_REF -eq 'refs/heads/verify/v1.3.0-integration-rebaseline') {
+            $tag = 'v261211_1.2.6'
+            $receipt = '261211_1.2.6'
+            $label = '1.2.6'
+            $file = 'Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe'
+            $expectedSize = 8720896
+            $expectedHash = 'e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21'
+            $expectedExeHash = '739e1d9d9d3c9551209b0407773b4d479a82f33da15ef6403cd128b5fae24e53'
+          }
+          $installer = Join-Path $root $file
+          $url = "https://github.com/hwigoat/Hwigoat-Rust/releases/download/$tag/$file"
           Invoke-WebRequest -Uri $url -OutFile $installer
-          if ((Get-Item $installer).Length -ne 8641536 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $env:RC_SHA256) {
+          if ((Get-Item $installer).Length -ne $expectedSize -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine $expectedHash) {
             throw 'Public RC installer size or hash differs from the pinned baseline.'
           }
           $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
@@ -206,13 +235,16 @@ jobs:
           $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
           if (!$p.WaitForExit(150000)) { throw 'The clean installer did not finish' }
           $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
-          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne '1.2.4') {
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne $receipt) {
             Get-Content (Join-Path $root 'HwigoatRustSetup/install.log') -ErrorAction Continue
             throw "Pinned RC failed to install in the runner's test profile."
           }
           foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
             if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close the exact test install' }
           }
+          if ($expectedExeHash -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $expectedExeHash) { throw "Installed baseline executable hash differs from release proof" }
+          "BENCH_BASELINE_LABEL=$label" >> $env:GITHUB_ENV
+          "BENCH_BASELINE_SHA=$expectedHash" >> $env:GITHUB_ENV
           "BENCH_RC=$exe" >> $env:GITHUB_ENV
       - name: Verify Beta 3 files and compare on the same runner
         run: |
@@ -234,14 +266,16 @@ jobs:
           $code = $LASTEXITCODE
           $summary = Join-Path $out 'report.md'
           if (Test-Path $summary) { Get-Content -Raw $summary >> $env:GITHUB_STEP_SUMMARY }
-          if ($code -ne 0) { throw 'Fewer than three matched one-tab benchmark trials passed; see logs for unmeasured cases.' }
+          if ($code -ne 0) { throw 'Incomplete 1/5/20-tab benchmark evidence; see logs for unmeasured cases.' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Hwigoat-Rust-WebView2-vs-CEF-Beta3-benchmark
           path: bench-results/
           if-no-files-found: warn
-
+      - name: Enforce 1.3.0 memory targets without publishing
+        if: github.ref == 'refs/heads/verify/v1.3.0-integration-rebaseline'
+        run: python benchmarks/check_beta_memory.py bench-results/samples.json
 
       - uses: actions/setup-go@v5
         if: github.ref == 'refs/heads/develop/1.3.0-public-beta-upgrade'
