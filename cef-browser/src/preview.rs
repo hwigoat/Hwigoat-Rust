@@ -1833,11 +1833,11 @@ wrap_focus_handler! {
 
 #[cfg(target_os = "windows")]
 wrap_task! {
-    struct RestoreFromSite { state: std::rc::Weak<State>, id: TabId }
+    struct ShortcutFromSite { state: std::rc::Weak<State>, id: TabId, action: Action }
     impl Task {
         fn execute(&self) {
             if let Some(state)=self.state.upgrade() && state.active_tab()==Some(self.id) {
-                state.act(Action::RestoreClosed);
+                state.act(self.action);
             }
         }
     }
@@ -1854,15 +1854,26 @@ wrap_keyboard_handler! {
             const REQUIRED:u32=(F::CEF_EVENTFLAG_CONTROL_DOWN.0|F::CEF_EVENTFLAG_SHIFT_DOWN.0) as u32;
             const FORBIDDEN:u32=(F::CEF_EVENTFLAG_ALT_DOWN.0|F::CEF_EVENTFLAG_COMMAND_DOWN.0|F::CEF_EVENTFLAG_ALTGR_DOWN.0) as u32;
             if event.type_!=KeyEventType::RAWKEYDOWN || event.is_system_key!=0 ||
-                event.windows_key_code!=b'T' as i32 || event.modifiers&REQUIRED!=REQUIRED ||
+                event.modifiers&REQUIRED!=REQUIRED ||
                 event.modifiers&FORBIDDEN!=0 {return 0;}
+            let action = match event.windows_key_code {
+                0x54 => Action::RestoreClosed, // Ctrl+Shift+T
+                0x4e => Action::AddPrivate,    // Ctrl+Shift+N
+                _ => return 0,
+            };
             let Some(state)=self.state.upgrade()else{return 0;};
             if state.active_tab()!=Some(self.id){return 0;}
-            // The rendered page does not share the trusted chrome accelerator.
-            // Consume exactly this browser shortcut and defer view creation.
-            if !state.policy_private(self.id) && event.modifiers&(F::CEF_EVENTFLAG_IS_REPEAT.0 as u32)==0 {
-                chrome_bridge::trace("restore: site shortcut");
-                let mut task=RestoreFromSite::new(self.state.clone(),self.id);
+            let permitted = match action {
+                Action::RestoreClosed => !state.policy_private(self.id),
+                Action::AddPrivate => state.fixture_origin.is_none(),
+                _ => false,
+            };
+            if permitted && event.modifiers&(F::CEF_EVENTFLAG_IS_REPEAT.0 as u32)==0 {
+                chrome_bridge::trace(match action {
+                    Action::RestoreClosed => "restore: site shortcut",
+                    _ => "private: site shortcut",
+                });
+                let mut task=ShortcutFromSite::new(self.state.clone(),self.id,action);
                 let _=post_task(ThreadId::UI,Some(&mut task));
             }
             1
