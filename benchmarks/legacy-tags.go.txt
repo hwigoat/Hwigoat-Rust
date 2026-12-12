@@ -1,0 +1,25 @@
+package main
+
+import "testing"
+
+// Passing confirms the limitation of the unmodified old client. This is
+// not an approval to publish, and does not simulate a successful upgrade.
+func TestWorkTagDiscovery(t *testing.T) {
+	if deploymentID != "261211_1.2.6" {
+		t.Fatal("unexpected baseline", deploymentID)
+	}
+	for _, tt := range []struct {
+		tag  string
+		want bool
+	}{
+		{"v261211_1.2.6", true}, {"1.2.5d_pb", true}, {"v1.3.0", true},
+		{"1.3.0_dev", false}, {"1.3.0_pb", false}, {"1.3.0", false},
+		{"1.3.0b_pb", false}, {"1.3.0b", false},
+	} {
+		version, ok := releaseTagVersion(tt.tag)
+		t.Logf("stock 1.2.6 tag=%q recognized=%t version=%q", tt.tag, ok, version)
+		if ok != tt.want {
+			t.Errorf("unexpected discovery result for %q", tt.tag)
+		}
+	}
+}

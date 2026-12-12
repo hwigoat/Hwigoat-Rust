@@ -34,6 +34,10 @@ func version(raw string) (releaseOrder, error) {
 			out[5] = 1
 			raw = strings.TrimSuffix(raw, "b")
 		}
+	} else if strings.HasSuffix(raw, "b") {
+		// The first lettered maintenance build follows its numeric release.
+		out[5] = 1
+		raw = strings.TrimSuffix(raw, "b")
 	}
 	parts := strings.Split(raw, ".")
 	if (len(parts) != 3 && len(parts) != 4) || (len(parts) != 3 && out[5] != 0) {

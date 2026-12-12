@@ -1,0 +1,317 @@
+"""Windows video comparison. Never score a paused, failed or mismatched stream."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import statistics
+import subprocess
+import threading
+import time
+
+from compare import MIB, Windows, descendants, prepare_profile, sha
+from compare_chrome import BASELINE_EXE
+
+LANES = ("1.2.6", "cef-html-default", "cef-native-option", "1.2.5C")
+CODECS = {"vp9": ("video/webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime",
+                                 "-cpu-used", "6", "-row-mt", "1", "-f", "webm"]),
+          "h264": ("video/mp4", ["-c:v", "libx264", "-preset", "veryfast",
+                                 "-movflags", "+faststart", "-f", "mp4"])}
+PAGE = b"""<!doctype html><meta charset="utf-8"><title>Controlled video playback</title>
+<style>*{margin:0}body{background:#111}video{width:100vw;height:100vh;object-fit:contain}</style>
+<video muted autoplay playsinline preload="auto"></video><script>
+const v=document.querySelector("video"), id=crypto.randomUUID();
+function report(data){
+ fetch(location.pathname+"/sample",{method:"POST",body:JSON.stringify({id,...data}),
+ cache:"no-store"}).catch(()=>{});
+}
+let last=-1000;
+function frame(t,f){
+ if(t-last>=230){
+  last=t;
+  const q=v.getVideoPlaybackQuality();
+  report({media:f.mediaTime, frames:f.presentedFrames, total:q.totalVideoFrames,
+   dropped:q.droppedVideoFrames, width:v.videoWidth, height:v.videoHeight,
+   rate:v.playbackRate, live:!v.paused&&!v.ended&&!document.hidden&&v.readyState>=2});
+ }
+ v.requestVideoFrameCallback(frame);
+}
+v.onerror=()=>report({error:"MediaError "+v.error?.code+" "+v.error?.message});
+v.muted=true;
+v.requestVideoFrameCallback(frame);
+v.src=location.pathname+"/stream";
+v.play().catch(e=>report({error:e.name+" "+e.message}));
+</script>"""
+
+
+def encode(path, codec):
+    import imageio_ffmpeg as ff
+    executable = ff.get_ffmpeg_exe()
+    subprocess.run([executable, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                    "testsrc2=size=1280x720:rate=30:duration=30", "-an", "-pix_fmt",
+                    "yuv420p", "-b:v", "2500k", "-g", "60", *CODECS[codec][1], str(path)],
+                   check=True, timeout=180)
+    return path.read_bytes()
+
+
+def byte_range(header, size):
+    if header is None:
+        return 0, size - 1
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+    if not m or not any(m.groups()):
+        raise ValueError("invalid range")
+    left, right = m.groups()
+    start = int(left) if left else max(0, size - int(right))
+    end = min(int(right), size - 1) if left and right else size - 1
+    if start > end:
+        raise ValueError("unsatisfiable range")
+    return start, end
+
+
+@contextmanager
+def serve(data, codec):
+    prefix = "/" + secrets.token_hex(16)
+    events = queue.Queue()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == prefix:
+                body, mime, partial = PAGE, "text/html", False
+            elif self.path == prefix + "/stream":
+                body, mime, partial = data, CODECS[codec][0], "Range" in self.headers
+            else:
+                self.send_error(404)
+                return
+            try:
+                lo, hi = byte_range(self.headers.get("Range") if partial else None, len(body))
+            except ValueError:
+                self.send_error(416)
+                return
+            self.send_response(206 if partial else 200)
+            if partial:
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(body)}")
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(hi - lo + 1))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(memoryview(body)[lo:hi+1])
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            if self.path != prefix + "/sample" or not 0 < length <= 4096:
+                self.send_error(400)
+                return
+            event = json.loads(self.rfile.read(length))
+            events.put(dict(event, wall=time.monotonic()))
+            self.send_response(204)
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}{prefix}", events
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def validate(row):
+    samples = row["samples"]
+    if len(samples) != 6:
+        raise ValueError("missing video samples")
+    previous = None
+    for s in samples:
+        if (s["live"] is not True or s["rate"] != 1 or
+                (s["width"], s["height"]) != (1280, 720) or
+                not math.isfinite(s["media"]) or not math.isfinite(s["wall"]) or
+                not 3 <= s["media"] < 30 or s["frames"] <= 0 or s["total"] < s["frames"] or
+                not 0 <= s["dropped"] < s["total"]):
+            raise ValueError("video was not playing at 720p30")
+        if previous:
+            elapsed = s["wall"] - previous["wall"]
+            advance = s["media"] - previous["media"]
+            if (s["id"] != previous["id"] or not 0.85 <= elapsed <= 1.8 or
+                    not 0.85 <= advance / elapsed <= 1.15 or
+                    s["frames"] <= previous["frames"] or s["total"] <= previous["total"] or
+                    s["dropped"] < previous["dropped"]):
+                raise ValueError("document changed, playback stalled or frame counters invalid")
+        previous = s
+        tree = {p["pid"]: (p["parent"], p["image"]) for p in s["processes"]}
+        root = row["pid"]
+        child = "hwigoatrustcef.exe" if row["lane"].startswith("cef-") else "msedgewebview2.exe"
+        if (len(tree) != len(s["processes"]) or set(tree) != descendants(tree, root) or
+                not any(pid != root and image == child for pid, (_, image) in tree.items()) or
+                any(p["private_bytes"] <= 0 or p["working_set"] <= 0 for p in s["processes"]) or
+                sum(p["private_bytes"] for p in s["processes"]) != s["private_bytes"]):
+            raise ValueError("process tree did not reconcile")
+    first, last = samples[0], samples[-1]
+    fps = (last["frames"] - first["frames"]) / (last["wall"] - first["wall"])
+    if not 28.5 <= fps <= 31.5 or last["dropped"] != first["dropped"]:
+        raise ValueError(f"unstable playback: {fps:.2f} presented fps or dropped frames")
+    return fps
+
+
+def trial(win, exe, directory, url, events, row):
+    lane = row["lane"]
+    cef = lane.startswith("cef-")
+    engine = "cef" if cef else "webview2"
+    prepare_profile(directory, engine, url)
+    trace = directory / "ui.log"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
+    env["LOCALAPPDATA"] = str(directory)
+    if cef:
+        env["HWIGOAT_CHROME_DIAGNOSTICS"] = str(trace)
+    if lane == "cef-native-option":
+        env["HWIGOAT_DEV_NATIVE_CHROME"] = "1"
+    with (directory / "browser.log").open("wb") as log:
+        app = subprocess.Popen([str(exe)] + (["--url=" + url] if cef else []),
+                               env=env, cwd=exe.parent, stdout=log, stderr=log)
+        row["pid"] = app.pid
+        hwnd = None
+        try:
+            hwnd = win.get_window(app)
+            win.focus(hwnd, app)
+            deadline = time.monotonic() + 35
+            last = 0
+            while len(row["samples"]) < 6:
+                if app.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("no confirmed playback before timeout or process exited")
+                try:
+                    s = events.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if "error" in s:
+                    raise RuntimeError(s["error"][:250])
+                if s["media"] < 3 or s["wall"] - last < 0.97 or time.monotonic() - s["wall"] > 0.25:
+                    continue
+                if win.foreground() != hwnd:
+                    raise RuntimeError("lost foreground")
+                if cef:
+                    content = trace.read_text("utf-8", errors="replace") if trace.exists() else ""
+                    native = "dev native chrome: skipping dedicated chrome BrowserView/context" in content
+                    html = "command: ui_rendered" in content
+                    if native == html or native != (lane == "cef-native-option"):
+                        raise RuntimeError("could not confirm requested browser UI")
+                total, count, tree = win.private_bytes(app.pid, engine, details=True)
+                if count != len(tree) or time.monotonic() - s["wall"] > 0.5:
+                    raise RuntimeError("stale frame or incomplete process snapshot")
+                last = s["wall"]
+                row["samples"].append(dict(s, private_bytes=total, processes=tree))
+            row["presented_fps"] = validate(row)
+        finally:
+            if hwnd and app.poll() is None:
+                win.message(hwnd, 0x0010, 0, 0)
+            try:
+                code = app.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                # The runner is disposable. Never kill a possibly active session.
+                raise SystemExit("test browser did not close, refusing contaminated trials")
+            if code:
+                raise RuntimeError(f"abnormal exit {code}")
+
+
+def summarize(rows, codec, digest):
+    results = {}
+    for lane in LANES:
+        group = [r for r in rows if r["codec"] == codec and r["lane"] == lane]
+        if sorted(r["repeat"] for r in group) != [1, 2, 3]:
+            continue
+        if any("error" in r or r["stream_sha256"] != digest for r in group):
+            continue
+        for row in group:
+            validate(row)
+        results[lane] = statistics.median(statistics.median(
+            s["private_bytes"] for s in r["samples"]) for r in group) / MIB
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for key in ("rc", "historical", "cef", "out", "scratch"):
+        parser.add_argument("--" + key, required=True, type=Path)
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("requires a Windows desktop")
+    paths = [p.resolve(strict=True) for p in (args.rc, args.cef, args.cef, args.historical)]
+    if sha(paths[0]) != BASELINE_EXE:
+        raise SystemExit("wrong 1.2.6 build")
+    files = dict(zip(LANES, paths))
+    files.update({n: paths[1].parent / n for n in ("libcef.dll", "HwigoatRustCef.dll")})
+    hashes = {key: sha(p) for key, p in files.items()}
+    scratch = args.scratch.resolve()
+    scratch.mkdir(parents=True, exist_ok=False)
+    args.out.mkdir(parents=True, exist_ok=False)
+    win = Windows()
+    rows, streams = [], {}
+    output = {"commit": os.environ.get("GITHUB_SHA"), "run": os.environ.get("GITHUB_RUN_ID"),
+              "binary_sha256": hashes, "streams": streams, "trials": rows,
+              "complete": False, "default_lower_both_codecs": False}
+    def save():
+        (args.out / "video.json").write_text(json.dumps(output, indent=2), encoding="utf-8")
+    lines = ["# 720p30 playback on a single Windows runner", "",
+             "Muted local test pattern. Entire process-tree Private Bytes in MiB. "
+             "Three runs per lane, median of six samples each. No YouTube or audio claim. "
+             "Only cef-html-default is the default CEF mode.", "",
+             "| Codec | Browser | Private MiB | vs 1.2.6 | vs 1.2.5C |",
+             "|---|---|---:|---:|---:|"]
+    complete = lower = True
+    for codec in CODECS:
+        data = encode(scratch / codec, codec)
+        digest = streams[codec] = hashlib.sha256(data).hexdigest()
+        for repeat in range(1, 4):
+            shift = (repeat - 1 + list(CODECS).index(codec)) % len(LANES)
+            for lane in LANES[shift:] + LANES[:shift]:
+                row = {"lane": lane, "repeat": repeat, "codec": codec,
+                       "stream_sha256": digest, "samples": []}
+                rows.append(row)
+                root = scratch / f"{codec}-{repeat}-{lane}"
+                root.mkdir()
+                try:
+                    with serve(data, codec) as (url, events):
+                        trial(win, files[lane], root, url, events, row)
+                    mib = statistics.median(s["private_bytes"] for s in row["samples"]) / MIB
+                    print(f"{lane} {codec} #{repeat}: {mib:.1f} MiB, {row['presented_fps']:.2f} fps", flush=True)
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    row["error"] = str(exc)
+                    print(f"UNMEASURED {lane} {codec} #{repeat}: {exc}", flush=True)
+                finally:
+                    save()
+        values = summarize(rows, codec, digest)
+        complete &= len(values) == len(LANES)
+        lower &= ("cef-html-default" in values and "1.2.6" in values and
+                  values["cef-html-default"] < values["1.2.6"])
+        for lane in LANES:
+            fmt = f"{values[lane]:.1f}" if lane in values else "UNMEASURED"
+            diffs = [f"{(values[lane]/values[base]-1)*100:+.1f}%" if
+                     lane.startswith("cef-") and lane in values and base in values else "—"
+                     for base in ("1.2.6", "1.2.5C")]
+            lines.append(f"| {codec} | {lane} | {fmt} | {' | '.join(diffs)} |")
+    if hashes != {key: sha(p) for key, p in files.items()}:
+        raise SystemExit("browser binaries changed during trials")
+    output.update(complete=complete, default_lower_both_codecs=lower)
+    save()
+    report = "\n".join(lines) + "\n"
+    print(report)
+    (args.out / "video.md").write_text(report, encoding="utf-8")
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(report)
+    return 0 if complete and lower else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

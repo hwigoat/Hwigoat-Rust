@@ -47,7 +47,7 @@ fn engine_id_matches_build(id: &str, core: &str) -> bool {
     } else {
         id
     };
-    if version == core { return true; }
+    if version == core || version.strip_suffix('b') == Some(core) { return true; }
     version.strip_prefix(core).and_then(|r| r.strip_prefix('.')).is_some_and(|rev| {
         !rev.is_empty() && rev.len() <= 6 && !rev.starts_with('0')
             && rev.as_bytes().iter().all(u8::is_ascii_digit)
@@ -483,6 +483,10 @@ mod tests {
         let engines = root.join("Programs/Hwigoat Rust/cef-engines");
         for (id, installed) in [
             (core.to_owned(), true),
+            (format!("{core}b"), true),
+            (format!("{core}_dev"), false),
+            (format!("{core}b_pb"), false),
+            (format!("v{core}"), false),
             (format!("261208_{core}"), true),
             (format!("261208_{core}b"), true),
             (format!("240229_{core}.1"), true),

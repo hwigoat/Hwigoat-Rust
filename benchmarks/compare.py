@@ -307,7 +307,7 @@ class Windows:
                     if not self.process_times(handle, C.byref(created), C.byref(exited), C.byref(kernel), C.byref(user)):
                         raise RuntimeError(f"Cannot identify descendant creation time (PID {pid})")
                     evidence.append({"pid": pid, "parent": rows[pid][0], "image": rows[pid][1],
-                                     "private_bytes": int(counters.private),
+                                     "private_bytes": int(counters.private), "working_set": int(counters.work),
                                      "created_filetime_100ns": (created.dwHighDateTime << 32) | created.dwLowDateTime})
             finally:
                 self.close(handle)

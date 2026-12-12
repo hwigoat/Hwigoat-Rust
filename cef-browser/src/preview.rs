@@ -97,6 +97,24 @@ enum Action {
 
 pub(super) type WindowId = u64;
 const MAIN_WINDOW: WindowId = 1;
+
+// Register the same browser shortcuts for HTML and native chrome. The
+// window handles the shortcut before dispatch to the focused renderer.
+fn install_main_accelerators(window: &Window) {
+    window.set_accelerator(101, b'L' as i32, 0, 1, 0, 1);
+    window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
+    window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
+    window.set_accelerator(104, 9, 0, 1, 0, 1); // Ctrl+Tab
+    window.set_accelerator(105, b'P' as i32, 1, 1, 0, 1); // Ctrl+Shift+P
+    window.set_accelerator(106, b'J' as i32, 0, 1, 0, 1); // Ctrl+J
+    window.set_accelerator(107, b'H' as i32, 0, 1, 0, 1);
+    window.set_accelerator(108, b'D' as i32, 0, 1, 0, 1);
+    window.set_accelerator(109, b'N' as i32, 1, 1, 0, 1);
+    window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
+    window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
+    window.set_accelerator(112, b'T' as i32, 1, 1, 0, 1); // Ctrl+Shift+T
+}
+
 struct WindowRoute {
     active: TabId,
     body: Panel,
@@ -1333,17 +1351,7 @@ impl State {
             self.failed.set(true);quit_message_loop();return;
         }
         window.set_title(Some(&CefString::from(TITLE)));
-        window.set_accelerator(101,b'L' as i32,0,1,0,1);
-        window.set_accelerator(102,b'T' as i32,0,1,0,1);
-        window.set_accelerator(103,b'W' as i32,0,1,0,1);
-        window.set_accelerator(104,9,0,1,0,1);
-        window.set_accelerator(105,b'P' as i32,1,1,0,1);
-        window.set_accelerator(106,b'J' as i32,0,1,0,1);
-        window.set_accelerator(107,b'H' as i32,0,1,0,1);
-        window.set_accelerator(108,b'D' as i32,0,1,0,1);
-        window.set_accelerator(109,b'N' as i32,1,1,0,1);
-        window.set_accelerator(110,0x7a,0,0,0,1);
-        window.set_accelerator(111,0x1b,0,0,0,1);
+        install_main_accelerators(window);
         self.initial_tabs();
         window.show();self.sync_chrome();
         if self.active_tab().is_some_and(|id|self.tabs.borrow().get(id).is_some_and(|t|t.url.as_str()==BLANK_TAB)){if let Some(c)=self.chrome.borrow().as_ref(){c.focus();}}
@@ -2119,18 +2127,7 @@ wrap_window_delegate! {
             if self.state.fixture_origin.is_none() {
                 self.state.omnibox.install(&self.state, window);
             }
-            window.set_accelerator(101, b'L' as i32, 0, 1, 0, 1);
-            window.set_accelerator(102, b'T' as i32, 0, 1, 0, 1);
-            window.set_accelerator(103, b'W' as i32, 0, 1, 0, 1);
-            window.set_accelerator(104, 9, 0, 1, 0, 1); // Ctrl+Tab
-            window.set_accelerator(105, b'P' as i32, 1, 1, 0, 1); // Ctrl+Shift+P
-            window.set_accelerator(106, b'J' as i32, 0, 1, 0, 1); // Ctrl+J
-            window.set_accelerator(107, b'H' as i32, 0, 1, 0, 1);
-            window.set_accelerator(108, b'D' as i32, 0, 1, 0, 1);
-            window.set_accelerator(109, b'N' as i32, 1, 1, 0, 1);
-            window.set_accelerator(110, 0x7a, 0, 0, 0, 1); // F11
-            window.set_accelerator(111, 0x1b, 0, 0, 0, 1); // Esc
-            window.set_accelerator(112, b'T' as i32, 1, 1, 0, 1); // Ctrl+Shift+T
+            install_main_accelerators(window);
             self.state.initial_tabs();
             self.state.apply_chrome_theme();
             window.show();

@@ -72,7 +72,7 @@ func verifyBetaTree(bundle *zip.Reader,dest string) error{
 // Only released legacy browser lineages supported by this transition.
 func supportedLegacyBetaVersion(version string)bool{
     switch version{
-    case "1.2.4","1.2.5","1.2.6": return true
+    case "1.2.4","1.2.5","1.2.6","261211_1.2.6": return true
     default: return false
     }
 }
@@ -149,7 +149,7 @@ func runBetaBridge()error{
     root,e:=makeBetaDirs(local,"HwigoatRustSetup");if e!=nil{return e}
     unlock,e:=acquireSetupLock(root);if e!=nil{return e};defer unlock()
     prior:=recordedVersion(root)
-    if automatic&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta automatic upgrade requires 1.2.4, 1.2.5, or 1.2.5b (1.2.6)")}
+    if automatic&&!supportedLegacyBetaVersion(prior){return errors.New("Unsupported installed version for Public Beta upgrade")}
     if prior!=""&&!supportedLegacyBetaVersion(prior){return errors.New("Public Beta will not replace this installed version")}
     if !automatic&&prior==""{
         for _,p:=range installTargets(filepath.Join(local,"Programs","Hwigoat Rust")){
@@ -213,7 +213,7 @@ func runBetaBridge()error{
 
 func betaDeploymentTag(id string)string{
     if strings.Contains(id,"_"){return id}
-    return "v"+id
+    return id+"_pb"
 }
 
 func main(){

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -23,9 +22,10 @@ const (
 )
 
 type publicRelease struct {
-	Tag    string `json:"tag_name"`
-	Draft  *bool  `json:"draft"`
-	Assets []struct {
+	Tag        string `json:"tag_name"`
+	Draft      *bool  `json:"draft"`
+	Prerelease *bool  `json:"prerelease"`
+	Assets     []struct {
 		Name  string `json:"name"`
 		State string `json:"state"`
 		Size  int64  `json:"size"`
@@ -117,14 +117,9 @@ func (f *Feed) small(ctx context.Context, raw string, limit int64) ([]byte, bool
 	return data, true, nil
 }
 
-// Dated tags are literal deployment IDs. Numeric tags keep the existing
-// v prefix. Require one canonical tag for discovery, download and withdrawal.
-func successorTag(v string) string {
-	if strings.Contains(v, "_") {
-		return v
-	}
-	return "v" + v
-}
+// This feed carries installed stable builds only. Preview tags are never
+// stripped to a stable version. Previously issued dated IDs stay literal.
+func successorTag(v string) string { return v }
 
 func successorArchive(v string) string { return "Hwigoat_Rust_CEF_Installed_v" + v + "_x64.zip" }
 
@@ -143,7 +138,8 @@ func (rel publicRelease) assetSize(name string, max int64) (int64, bool) {
 }
 
 func (rel publicRelease) offer(v string) bool {
-	if rel.Tag != successorTag(v) || rel.Draft == nil || *rel.Draft {
+	if rel.Tag != successorTag(v) || rel.Draft == nil || *rel.Draft ||
+		rel.Prerelease == nil || *rel.Prerelease {
 		return false
 	}
 	_, zip := rel.assetSize(successorArchive(v), archiveLimit)
@@ -221,10 +217,7 @@ func (f *Feed) Discover(ctx context.Context, key ed25519.PublicKey, current stri
 	highest := floor
 	var selected string
 	for _, r := range releases {
-		v := strings.TrimPrefix(r.Tag, "v")
-		if r.Tag != successorTag(v) {
-			continue
-		}
+		v := r.Tag
 		n, err := version(v)
 		if err != nil || !orderedAfter(n, highest) || !r.offer(v) {
 			continue

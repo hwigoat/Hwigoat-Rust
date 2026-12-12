@@ -72,7 +72,8 @@ def click(x,y):
         time.sleep(.08)
 
 with tempfile.TemporaryDirectory(prefix="hg-recent-") as tmp, ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
-    threading.Thread(target=server.serve_forever,daemon=True).start()
+    worker=threading.Thread(target=server.serve_forever,daemon=True)
+    worker.start()
     root=Path(tmp)
     trace=root/"chrome.log"
     env={k:v for k,v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
@@ -103,8 +104,11 @@ with tempfile.TemporaryDirectory(prefix="hg-recent-") as tmp, ThreadingHTTPServe
             p=W.POINT(dx,dy)
             assert coordinates(hwnd,C.byref(p))
             for x,y in dict.fromkeys([(p.x,p.y),(left.left+dx,left.top+dy)]):
-                assert cursor(x,y+40)
-                time.sleep(.15)
+                # Move off the button inside the same chrome renderer. The
+                # page below the toolbar is a separate BrowserView and a
+                # native popup may have intercepted its pointerleave.
+                assert cursor(x-round(96*scale),y)
+                time.sleep(.20)
                 hover=log().count("recent-test: hovered")
                 assert cursor(x,y)
                 try:
@@ -136,5 +140,7 @@ with tempfile.TemporaryDirectory(prefix="hg-recent-") as tmp, ThreadingHTTPServe
         print("Page reports:",samples[-8:],flush=True)
         raise
     finally:
+        server.shutdown()
+        worker.join(timeout=3)
         if app.poll() is None:
             sp.run(["taskkill.exe","/T","/F","/PID",str(app.pid)],timeout=10,check=False)

@@ -15,7 +15,7 @@ type feedRoundTrip func(*http.Request) (*http.Response, error)
 func (fn feedRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestFeedPublicDiscoveryAndFreshActivation(t *testing.T) {
-	for _, pair := range [][2]string{{"1.3.0", "1.3.1"}, {"261208_1.3.0", "261208_1.3.0b"}} {
+	for _, pair := range [][2]string{{"1.3.0", "1.3.0b"}, {"1.3.0b", "1.3.1"}, {"1.3.0", "1.3.1"}, {"261208_1.3.0", "261208_1.3.0b"}} {
 		t.Run(pair[1], func(t *testing.T) { testFeedPublicDiscoveryAndFreshActivation(t, pair[0], pair[1]) })
 	}
 }
@@ -30,7 +30,7 @@ func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next strin
 		return map[string]any{"name": n, "state": "uploaded", "size": size, "browser_download_url": "https://not-trusted.invalid/"}
 	}
 	release := func(v string, draft bool) map[string]any {
-		return map[string]any{"tag_name": successorTag(v), "draft": draft, "assets": []any{asset(successorArchive(v), m.Size), asset(installedManifest, int64(len(raw))), asset(installedSignature, int64(len(sig)))}}
+		return map[string]any{"tag_name": successorTag(v), "draft": draft, "prerelease": false, "assets": []any{asset(successorArchive(v), m.Size), asset(installedManifest, int64(len(raw))), asset(installedSignature, int64(len(sig)))}}
 	}
 	encode := func(v any) []byte {
 		out, err := json.Marshal(v)
@@ -40,7 +40,11 @@ func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next strin
 		return out
 	}
 	quoted := release(m.Version, false)
-	list := encode([]any{release("1.99.0", true), release("1.3.0", false), quoted, release("1.2.5", false)})
+	prerelease := release("1.95.0", false)
+	prerelease["prerelease"] = true
+	list := encode([]any{release("1.99.0", true), release("1.3.0", false), quoted,
+		release("1.2.5", false), prerelease, release("1.96.0_pb", false),
+		release("1.97.0_dev", false), release("v1.98.0", false)})
 	mode := ""
 	exactChecks := 0
 	f := NewFeed()
@@ -64,6 +68,10 @@ func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next strin
 				return response(429, nil), nil
 			case "draft":
 				b = encode(release(m.Version, true))
+			case "prerelease":
+				changed := release(m.Version, false)
+				changed["prerelease"] = true
+				b = encode(changed)
 			default:
 				b = encode(quoted)
 			}
@@ -115,7 +123,7 @@ func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next strin
 	for _, tt := range []struct {
 		mode string
 		want error
-	}{{"withdraw", ErrOfferChanged}, {"offline", ErrFeedUnavailable}, {"draft", ErrOfferChanged}, {"missing", ErrOfferChanged}, {"", nil}} {
+	}{{"withdraw", ErrOfferChanged}, {"offline", ErrFeedUnavailable}, {"draft", ErrOfferChanged}, {"prerelease", ErrOfferChanged}, {"missing", ErrOfferChanged}, {"", nil}} {
 		mode = tt.mode
 		var ran bool
 		err = s.WithFreshArchive(ctx, f.Lookup, key, current, func(Accepted, io.ReaderAt) error { ran = true; return nil })
@@ -123,13 +131,13 @@ func testFeedPublicDiscoveryAndFreshActivation(t *testing.T, current, next strin
 			t.Fatalf("%s: got %v ran=%v want %v", mode, err, ran, tt.want)
 		}
 	}
-	if exactChecks != 7 {
+	if exactChecks != 8 {
 		t.Fatalf("each discovery and activation must check the exact public tag: %d", exactChecks)
 	}
 }
 
 func TestFeedRedirectNeverLeavesOfficialAssetHost(t *testing.T) {
-	origin, _ := http.NewRequest("GET", assetsURL+"v1.3.1/archive", nil)
+	origin, _ := http.NewRequest("GET", assetsURL+"1.3.1/archive", nil)
 	for _, tt := range []struct {
 		location string
 		ok       bool
@@ -151,6 +159,14 @@ func TestFeedRedirectNeverLeavesOfficialAssetHost(t *testing.T) {
 		}
 		if got == nil && len(req.Header) != 0 {
 			t.Fatal("redirect retained sensitive headers")
+		}
+	}
+}
+
+func TestStableTagIdentity(t *testing.T) {
+	for _, id := range []string{"1.3.0", "1.3.0b", "1.3.1", "261208_1.3.0"} {
+		if successorTag(id) != id {
+			t.Errorf("non-canonical stable tag for %q", id)
 		}
 	}
 }

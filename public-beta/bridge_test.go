@@ -18,16 +18,17 @@ import (
 // job and actual CEF distribution. The real bridge verifies Ed25519 metadata
 // signed with a disposable test key and bound to the exact runtime bytes.
 func TestDatedBootstrapIdentity(t *testing.T){
-    for id,tag:=range map[string]string{"1.3.0":"v1.3.0","261208_1.3.0":"261208_1.3.0"}{
-        if !IsInitialDeployment(id)||betaDeploymentTag(id)!=tag{t.Fatalf("bad dated bridge tag: %s",id)}
+    for id,tag:=range map[string]string{"1.3.0":"1.3.0_pb","1.3.0b":"1.3.0b_pb","261208_1.3.0":"261208_1.3.0"}{
+        if betaDeploymentTag(id)!=tag{t.Fatalf("bad dated bridge tag: %s",id)}
     }
-    for _, id:=range []string{"261208_1.3.0b","261208_1.3.1","261208_1.3.0.1","261309_1.3.0","../1.3.0"}{
+    if !IsInitialDeployment("1.3.0")||!IsInitialDeployment("261208_1.3.0"){t.Fatal("bootstrap refused")}
+    for _, id:=range []string{"1.3.0b","1.3.0_dev","1.3.0_pb","261208_1.3.0b","261208_1.3.1","261208_1.3.0.1","261309_1.3.0","../1.3.0"}{
         if IsInitialDeployment(id){t.Errorf("nonbootstrap version accepted: %s",id)}
     }
 }
 
 func TestSupportedPublicBetaLegacyVersions(t *testing.T){
-    for _, v:=range []string{"1.2.4","1.2.5","1.2.6"} {
+    for _, v:=range []string{"1.2.4","1.2.5","1.2.6","261211_1.2.6"} {
         if !supportedLegacyBetaVersion(v){t.Errorf("supported version refused: %s",v)}
     }
     for _, v:=range []string{"","1.2.3","1.2.5b","1.2.6.1","1.2.7","1.3.0"} {

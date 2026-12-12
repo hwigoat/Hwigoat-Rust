@@ -248,7 +248,14 @@ impl Chrome {
                     if std::env::var_os("HWIGOAT_TEST_RECENT_OVERLAY").is_some(){
                         self.js(r#"(()=>{
                             const button=document.getElementById('downloadButton');
-                            button?.addEventListener('pointerenter',()=>send('test_download_hover'));
+                            // Re-entering this native surface can coalesce pointerenter.
+                            // Require an actual trusted pointer over the same control.
+                            const hovered=e=>{
+                              if(e.isTrusted && button.contains(document.elementFromPoint(e.clientX,e.clientY)))
+                                send('test_download_hover');
+                            };
+                            button?.addEventListener('pointerenter',hovered);
+                            button?.addEventListener('pointermove',hovered);
                             const emit=()=>{const r=button?.getBoundingClientRect();
                               if(r) send('test_download_point',Math.round(r.x+r.width/2)+','+Math.round(r.y+r.height/2));
                             }; window.addEventListener('resize',emit);emit();
