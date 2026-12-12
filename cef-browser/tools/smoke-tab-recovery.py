@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="hwigoat-recovery-") as tmp, ThreadingHT
 
         wid.ctrl(hwnd, 0x57)
         wait(app, lambda: urls() == [a], "Could not close recovered tab")
-        chord(0x50)  # The existing native private-tab accelerator.
+        chord(0x4E)  # Ctrl+Shift+N opens a private tab; Ctrl+Shift+P is PiP.
         settle_tab_transition()
         wid.navigate(hwnd, private)
         wait(app, server.private_loaded.is_set, "Private tab did not load the fixture")
