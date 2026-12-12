@@ -1,0 +1,93 @@
+name: 1.3.0 native chrome memory A-B (verification only)
+on:
+  push:
+    branches: [verify/v1.3.0-native-memory-ab]
+permissions:
+  contents: read
+concurrency:
+  group: v130-native-memory-ab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  evidence-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check benchmark syntax and evidence logic
+        run: |
+          python -m py_compile benchmarks/compare.py benchmarks/compare_chrome.py
+          python -m unittest discover -s benchmarks -p test_compare_chrome.py -v
+  native-memory:
+    needs: evidence-tests
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build a single exact sandboxed CEF candidate for both UI modes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vsPath) { throw 'MSVC build tools were not found' }
+          & (Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust target setup failed' }
+          $env:CEF_PATH = (& ./video-engine/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'native-ab-sdk'))
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'native-ab-cef')
+          & ./cef-browser/tools/stage-cef-158108-candidate.ps1 -Bundle (Join-Path $env:GITHUB_WORKSPACE 'native-ab-cef') -LinkSdk $env:CEF_PATH
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'native-ab-cef/HwigoatRustCef.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'native-ab-manifest.xml'
+          & mt.exe "-inputresource:$exe;#1" "-out:$manifest"
+          if ($LASTEXITCODE -ne 0) { throw 'CEF manifest missing' }
+          $node = ([xml](Get-Content -Raw $manifest)).SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+          if (!$node -or $node.level -ne 'asInvoker' -or $node.uiAccess -ne 'false') { throw 'Unexpected execution level' }
+      - name: Install hash-pinned public 1.2.6 in a disposable test profile
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = Join-Path $env:RUNNER_TEMP 'native-ab-baseline'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:LOCALAPPDATA = $root
+          $installer = Join-Path $root 'Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe'
+          Invoke-WebRequest -Uri 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -OutFile $installer
+          if ((Get-Item $installer).Length -ne 8720896 -or (Get-FileHash $installer -Algorithm SHA256).Hash -ine 'e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21') { throw 'Public installer digest mismatch' }
+          $profile = Join-Path $root 'HwigoatRust'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          '{"auto_update":false,"auto_release":false}' | Set-Content -LiteralPath (Join-Path $profile 'session.json') -Encoding utf8NoBOM
+          $stdin = Join-Path $root 'finish.txt'
+          "`n" | Set-Content -LiteralPath $stdin -Encoding ascii
+          $p = Start-Process -FilePath $installer -RedirectStandardInput $stdin -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'Baseline installer did not finish' }
+          $exe = Join-Path $root 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+          $ledger = Join-Path $root 'HwigoatRustSetup/installed-version.txt'
+          if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $ledger) -or (Get-Content -Raw $ledger).Trim() -ne '261211_1.2.6') { throw 'Exact public baseline installation failed' }
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine '739e1d9d9d3c9551209b0407773b4d479a82f33da15ef6403cd128b5fae24e53') { throw 'Installed executable hash mismatch' }
+          foreach ($browser in @(Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+            if (!$browser.CloseMainWindow() -or !$browser.WaitForExit(12000)) { throw 'Could not close baseline test app' }
+          }
+          "BENCH_RC=$exe" >> $env:GITHUB_ENV
+      - name: Compare all three UI lanes with fully resident 1, 5 and 20 tabs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Screenshot dependency setup failed' }
+          "Windows image: $env:ImageOS $env:ImageVersion" >> $env:GITHUB_STEP_SUMMARY
+          "CPU: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)" >> $env:GITHUB_STEP_SUMMARY
+          python benchmarks/compare_chrome.py --rc "$env:BENCH_RC" --cef (Resolve-Path native-ab-cef/HwigoatRustCef.exe).Path --scratch (Join-Path $env:RUNNER_TEMP 'native-ab-trials') --out native-ab-results
+          if ($LASTEXITCODE -ne 0) { throw 'Memory evidence incomplete or target unmet; inspect report. No publication.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-chrome-memory-ab-verification
+          path: native-ab-results/
+          if-no-files-found: warn
