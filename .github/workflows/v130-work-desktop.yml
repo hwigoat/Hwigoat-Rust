@@ -1,0 +1,105 @@
+name: Work - exact Windows desktop evidence (not a release)
+on:
+  push:
+    branches: [verify/v1.3.0-work-integration]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      reuse: ${{ steps.compare.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compare
+        name: Compare all application and packaging inputs with the measured build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse is allowed only for changes confined to the extra test harness
+          # and workflow routing. This never certifies release or RAM gates.
+          if [[ "$(git rev-parse HEAD:.github/workflows/v130-beta3-shell.yml)" == "2e4a5af5d31d8154a6638332f261debd030d22d0" ]] && \
+             [[ "$(date -u +%s)" -lt "$(date -u -d '2027-03-12T21:11:11Z' +%s)" ]] && \
+             git diff --quiet e23e5b152ab07aed0c76199b58460a1c3c0c78f4 HEAD -- . \
+            ':(exclude).github/workflows/v130-work-desktop.yml' \
+            ':(exclude).github/workflows/v130-beta3-shell.yml' \
+            ':(exclude)benchmarks/desktop_regression.py' \
+            ':(exclude)benchmarks/measure-process-audio.cpp' \
+            ':(exclude)benchmarks/smoke-background-audio.py'; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  integration:
+    needs: source
+    if: needs.source.outputs.reuse == 'false'
+    uses: ./.github/workflows/v130-beta3-shell.yml
+    permissions:
+      contents: read
+      actions: read
+
+  desktop:
+    needs: [source, integration]
+    if: ${{ !cancelled() && needs.source.result == 'success' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the exact original archive and the Windows source revision
+        if: needs.source.outputs.reuse == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $info = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16639935963" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $info.expired -or $info.workflow_run.id -ne 49026760196 -or $info.workflow_run.head_sha -cne 'e23e5b152ab07aed0c76199b58460a1c3c0c78f4' -or $info.digest -cne 'sha256:b3668367956f78b47d2707208c6ac934b2b92115b1f2ed1b3cfd10b6f222bb9f') { throw 'Wrong or expired source artifact' }
+          $zip = Join-Path $env:RUNNER_TEMP 'pinned-work.zip'
+          Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16639935963/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"} -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine 'b3668367956f78b47d2707208c6ac934b2b92115b1f2ed1b3cfd10b6f222bb9f') { throw 'Download checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath bench-cef
+      - uses: actions/download-artifact@v4
+        if: needs.source.outputs.reuse == 'false'
+        with:
+          name: Work-1.3.0-Windows-x64-UNSIGNED-diagnostics-only
+          path: bench-cef
+      - name: Confirm the isolated test installation
+        id: ready
+        run: |
+          foreach ($file in @("HwigoatRustCef.exe","HwigoatRustCef.dll","libcef.dll")) {
+            Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path bench-cef $file) | Format-List
+          }
+      - name: Hangul URL and cookie across clean restart
+        run: python benchmarks/desktop_regression.py bench-cef persistence
+      - name: Restore two windows and switch the primary tab
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python benchmarks/desktop_regression.py bench-cef multi
+      - name: Background and minimized media timeline
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python benchmarks/desktop_regression.py bench-cef playback
+      - name: Independent Windows process audio output with positive and negative controls
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools not found' }
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $meter = Join-Path $env:RUNNER_TEMP 'measure-process-audio.exe'
+          cl.exe /nologo /EHsc /std:c++17 /DNOMINMAX /W4 "/Fe:$meter" benchmarks/measure-process-audio.cpp /link Ole32.lib Mmdevapi.lib
+          if ($LASTEXITCODE -ne 0) { throw 'Could not compile the test-only audio meter' }
+          python benchmarks/smoke-background-audio.py (Resolve-Path bench-cef/HwigoatRustCef.exe).Path $meter (Resolve-Path benchmarks).Path
+          if ($LASTEXITCODE -eq 77) { throw 'UNMEASURED: no verified audio signal on this Windows runner; no product verdict' }
+          if ($LASTEXITCODE -ne 0) { throw 'Native CEF audio test failed after the Windows positive control' }
