@@ -102,7 +102,7 @@ struct WindowRoute {
     body: Panel,
     address: Textfield,
 }
-struct State {
+pub(super) struct State {
     chrome: RefCell<Option<Shared<chrome_shell::Chrome>>>,
     recent_panel: RefCell<Option<recent_downloads::RecentDownloads>>,
     recent_tab: Cell<Option<TabId>>,
@@ -679,18 +679,39 @@ impl State {
         button.set_enabled_text_colors(fg);
         button.set_text_color(ButtonState::DISABLED,if light{0xff62676f}else{0xffc4c4c4});
     }
+    // CEF 158 uses window theme IDs for a textfield's default colors.
+    // Changing the field's contents or styling its current range would miss
+    // newly typed text and can disturb IME composition.
+    fn set_address_theme(window: &Window, light: bool) {
+        use cef::sys::cef_color_id_t as Color;
+        let (bg, fg, hint) = if light {
+            (0xffeff1f3, 0xff111111, 0xff525860)
+        } else {
+            (0xff121212, 0xfffafafa, 0xffb7bdc5)
+        };
+        window.set_theme_color(Color::CEF_ColorTextfieldBackground as i32, bg);
+        window.set_theme_color(Color::CEF_ColorTextfieldForeground as i32, fg);
+        window.set_theme_color(Color::CEF_ColorTextfieldForegroundPlaceholder as i32, hint);
+    }
+
     fn apply_chrome_theme(&self) {
         if !self.native_theme_enabled(){return;}
         let light=self.native_light();
-        let (frame,toolbar,field,fg,panel)=if light{
-            (0xffe7e7e7,0xffffffff,0xffeff1f3,0xff111111,0xfff7f8fa)
-        }else{(0xff000000,0xff0a0a0a,0xff121212,0xfffafafa,0xff101010)};
-        if let Some(window)=self.window.borrow().as_ref(){window.set_background_color(frame);}
+        let (frame, toolbar, panel) = if light {
+            (0xffe7e7e7, 0xffffffff, 0xfff7f8fa)
+        } else {
+            (0xff000000, 0xff0a0a0a, 0xff101010)
+        };
+        let window = self.window.borrow().clone();
+        if let Some(window) = window {
+            Self::set_address_theme(&window, light);
+            window.theme_changed();
+            window.set_background_color(frame);
+        }
         for (i,row) in self.fullscreen_chrome.borrow().iter().enumerate(){
             row.set_background_color(if i==0{frame}else{toolbar});
         }
         if let Some(root)=self.panel.root.borrow().as_ref(){root.set_background_color(panel);}
-        if let Some(input)=self.url_input(){input.set_background_color(field);input.set_text_color(fg);}
         for (id,(button,close)) in self.native_tabs.borrow().iter(){
             let active=self.active_tab()==Some(*id);
             self.style_native_button(button,Some(active));
@@ -1997,6 +2018,14 @@ wrap_window_delegate! {
     impl PanelDelegate {}
     impl WindowDelegate {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
+        fn on_theme_colors_changed(&self, window: Option<&mut Window>, _chrome_theme: i32) {
+            if let Some(window) = window
+                && self.state.address.borrow().is_some()
+                && self.state.native_theme_enabled()
+            {
+                State::set_address_theme(window, self.state.native_light());
+            }
+        }
         // Normal browser: one integrated tab/title bar. Isolated fixtures
         // keep their existing native frame and benchmark controls.
         fn is_frameless(&self,_window:Option<&mut Window>)->i32{i32::from(self.state.fixture_origin.is_none() && !std::env::var_os("HWIGOAT_DEV_NATIVE_CHROME").is_some_and(|v| v == "1"))}
