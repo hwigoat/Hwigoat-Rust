@@ -190,6 +190,7 @@ class Windows:
         self.open = bind(k, "OpenProcess", W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
         self.close = bind(k, "CloseHandle", W.BOOL, W.HANDLE)
         self.memory = bind(p, "GetProcessMemoryInfo", W.BOOL, W.HANDLE, C.POINTER(Counters), W.DWORD)
+        self.process_times = bind(k, "GetProcessTimes", W.BOOL, W.HANDLE, *([C.POINTER(W.FILETIME)] * 4))
         bind(u, "SetProcessDPIAware", W.BOOL)()
 
     def get_window(self, app):
@@ -281,7 +282,7 @@ class Windows:
             self.close(handle)
         return result
 
-    def private_bytes(self, root, name):
+    def private_bytes(self, root, name, details=False):
         rows = self.rows()
         if root not in rows:
             raise RuntimeError("Browser exited before memory sampling")
@@ -290,7 +291,8 @@ class Windows:
         if not any(pid != root and rows[pid][1] == expected for pid in tree):
             raise RuntimeError(f"No attributable {expected} engine descendants")
         total = 0
-        for pid in tree:
+        evidence = []
+        for pid in sorted(tree):
             handle = self.open(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
             if not handle:
                 raise RuntimeError(f"Cannot read descendant private bytes (PID {pid})")
@@ -300,11 +302,18 @@ class Windows:
                 if not self.memory(handle, C.byref(counters), counters.size):
                     raise RuntimeError(f"Cannot read descendant private bytes (PID {pid})")
                 total += counters.private
+                if details:
+                    created, exited, kernel, user = (W.FILETIME() for _ in range(4))
+                    if not self.process_times(handle, C.byref(created), C.byref(exited), C.byref(kernel), C.byref(user)):
+                        raise RuntimeError(f"Cannot identify descendant creation time (PID {pid})")
+                    evidence.append({"pid": pid, "parent": rows[pid][0], "image": rows[pid][1],
+                                     "private_bytes": int(counters.private),
+                                     "created_filetime_100ns": (created.dwHighDateTime << 32) | created.dwLowDateTime})
             finally:
                 self.close(handle)
         if total <= 0:
             raise RuntimeError("Invalid Private Bytes counter")
-        return total, len(tree)
+        return (total, len(tree), evidence) if details else (total, len(tree))
 
 
 def pixel_transition(win, hwnd, tab, timeout=0.45):
@@ -329,8 +338,11 @@ def prepare_profile(base, name, url):
     profile.write_text(json.dumps(dict(seeds, auto_update=False, auto_release=False)), encoding="utf-8")
 
 
-def run_trial(win, fixture, exe, name, repeat, count, root):
-    trial = f"{name}-{repeat}-{count}"
+def run_trial(win, fixture, exe, name, repeat, count, root, *, chrome_mode=None):
+    if chrome_mode not in (None, "html", "native") or (chrome_mode is not None and name != "cef"):
+        raise ValueError("Chrome A/B requires the same CEF executable")
+    label = f"cef-{chrome_mode}" if chrome_mode else name
+    trial = f"{label}-{repeat}-{count}"
     directory = root / trial
     directory.mkdir(parents=True)
     first = fixture.address(trial, 1)
@@ -339,6 +351,11 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
     for key in list(env):
         if key.upper().startswith("HWIGOAT_"):
             del env[key]
+    trace = directory / "chrome.log"
+    if chrome_mode:
+        env["HWIGOAT_CHROME_DIAGNOSTICS"] = str(trace)
+        if chrome_mode == "native":
+            env["HWIGOAT_DEV_NATIVE_CHROME"] = "1"
     cmd = [str(exe)]
     if name == "cef":
         cmd.append("--url=" + first)
@@ -360,8 +377,8 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
             rect = W.RECT()
             if not win.rect(hwnd, C.byref(rect)):
                 raise RuntimeError("Could not obtain window capture bounds")
-            ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(root / (name+"-desktop.png"))
-        if name == "cef":
+            ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom)).save(root / (label+"-desktop.png"))
+        if name == "cef" and chrome_mode != "native":
             get_title=bind(C.WinDLL("user32"),"GetWindowTextW",C.c_int,W.HWND,W.LPWSTR,C.c_int)
             deadline=time.monotonic()+20
             while time.monotonic()<deadline and app.poll() is None:
@@ -372,6 +389,19 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
                 time.sleep(0.05)
             else:
                 raise RuntimeError("CEF shell did not acknowledge its initial render")
+        if chrome_mode:
+            native_marker = "dev native chrome: skipping dedicated chrome BrowserView/context"
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and app.poll() is None:
+                trace_text = trace.read_text(encoding="utf-8", errors="replace") if trace.exists() else ""
+                actual_native = native_marker in trace_text
+                actual_html = "command: ui_rendered" in trace_text
+                correct = (actual_native and not actual_html) if chrome_mode == "native" else (actual_html and not actual_native)
+                if correct and win.get_color(hwnd) == rgb(1):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"{chrome_mode} chrome mode or real initial paint was not confirmed")
         for tab in range(2, count + 1):
             win.ctrl(hwnd, 0x54)  # Ctrl+T
             time.sleep(0.33)
@@ -406,7 +436,7 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
         for _ in range(SAMPLES):
             for attempt in range(3):
                 try:
-                    samples.append(win.private_bytes(app.pid, name))
+                    samples.append(win.private_bytes(app.pid, name, details=bool(chrome_mode)))
                     break
                 except RuntimeError:
                     if attempt == 2:
@@ -415,8 +445,16 @@ def run_trial(win, fixture, exe, name, repeat, count, root):
             time.sleep(1)
         if not fixture.loaded_once(trial, count):
             raise RuntimeError("Unexpected tab reload during memory sampling")
-        return {"browser": name, "trial": repeat, "tabs": count, "private_bytes": [a for a, _ in samples],
-                "process_counts": [b for _, b in samples], "warm_pixels_ms": times if pixels else [], "first_paint_ms":first_paint_ms}
+        result = {"browser": label, "trial": repeat, "tabs": count, "private_bytes": [s[0] for s in samples],
+                  "process_counts": [s[1] for s in samples], "warm_pixels_ms": times if pixels else [], "first_paint_ms":first_paint_ms}
+        if chrome_mode:
+            if win.get_color(hwnd) != rgb(count):
+                raise RuntimeError("Final live page was not visible during memory sampling")
+            result["process_tree_samples"] = [s[2] for s in samples]
+            result["chrome_mode_verified"] = chrome_mode
+            if not win.message(hwnd, 0x0010, 0, 0) or app.wait(timeout=12) != 0:
+                raise RuntimeError("A/B candidate did not close cleanly")
+        return result
     finally:
         if app.poll() is None:
             if hwnd:
