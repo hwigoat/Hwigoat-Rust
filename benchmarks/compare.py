@@ -156,14 +156,35 @@ def bind(dll, name, restype, *args):
     return f
 
 
-def descendants(rows, pid):
-    """Only processes whose ancestry reaches this exact trial root."""
-    result = {pid}
-    while True:
-        expanded = result | {child for child, (parent, _) in rows.items() if parent in result}
-        if expanded == result:
-            return result
-        result = expanded
+def descendants(rows, pid, read_created):
+    """Traverse only live ancestry. Toolhelp parent PIDs can outlive their owner.
+
+    The reader gets the validated parent birth time. Never visit a subtree
+    rooted at a process older than its purported parent, even if that subtree
+    contains newer processes. Do not filter descendants by image or memory size.
+    """
+    children = {}
+    for child, (parent, _) in rows.items():
+        # A recycled PID can even point back to the measuring process.
+        # The launched root has independent identity and no incoming edge.
+        if child != pid:
+            children.setdefault(parent, []).append(child)
+    if pid not in rows:
+        raise ValueError("missing trial root")
+    pending = [(pid, 0)]
+    result = set()
+    while pending:
+        current, parent_start = pending.pop()
+        if current in result:
+            raise ValueError("cycle in process ancestry")
+        start = read_created(current, parent_start)
+        if not isinstance(start, int) or start <= 0:
+            raise ValueError("missing process creation time")
+        if start < parent_start:
+            continue
+        result.add(current)
+        pending.extend((child, start) for child in children.get(current, ()))
+    return result
 
 
 class Windows:
@@ -286,31 +307,39 @@ class Windows:
         rows = self.rows()
         if root not in rows:
             raise RuntimeError("Browser exited before memory sampling")
-        tree = descendants(rows, root)
-        expected = "msedgewebview2.exe" if name == "webview2" else "hwigoatrustcef.exe"
-        if not any(pid != root and rows[pid][1] == expected for pid in tree):
-            raise RuntimeError(f"No attributable {expected} engine descendants")
         total = 0
         evidence = []
-        for pid in sorted(tree):
+
+        def sample(pid, parent_start):
+            nonlocal total
             handle = self.open(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
             if not handle:
-                raise RuntimeError(f"Cannot read descendant private bytes (PID {pid})")
+                raise RuntimeError(f"Cannot open descendant (PID {pid})")
             try:
+                created, exited, kernel, user = (W.FILETIME() for _ in range(4))
+                if not self.process_times(handle, C.byref(created), C.byref(exited), C.byref(kernel), C.byref(user)):
+                    raise RuntimeError(f"Cannot identify descendant creation time (PID {pid})")
+                start = (created.dwHighDateTime << 32) | created.dwLowDateTime
+                if start < parent_start:
+                    print(f"STALE-PARENT child={pid} parent={rows[pid][0]} older_by_100ns={parent_start-start}")
+                    return start
                 counters = Counters()
                 counters.size = C.sizeof(Counters)
                 if not self.memory(handle, C.byref(counters), counters.size):
                     raise RuntimeError(f"Cannot read descendant private bytes (PID {pid})")
                 total += counters.private
                 if details:
-                    created, exited, kernel, user = (W.FILETIME() for _ in range(4))
-                    if not self.process_times(handle, C.byref(created), C.byref(exited), C.byref(kernel), C.byref(user)):
-                        raise RuntimeError(f"Cannot identify descendant creation time (PID {pid})")
                     evidence.append({"pid": pid, "parent": rows[pid][0], "image": rows[pid][1],
                                      "private_bytes": int(counters.private), "working_set": int(counters.work),
-                                     "created_filetime_100ns": (created.dwHighDateTime << 32) | created.dwLowDateTime})
+                                     "created_filetime_100ns": start})
+                return start
             finally:
                 self.close(handle)
+
+        tree = descendants(rows, root, sample)
+        expected = "msedgewebview2.exe" if name == "webview2" else "hwigoatrustcef.exe"
+        if not any(pid != root and rows[pid][1] == expected for pid in tree):
+            raise RuntimeError(f"No attributable {expected} engine descendants")
         if total <= 0:
             raise RuntimeError("Invalid Private Bytes counter")
         return (total, len(tree), evidence) if details else (total, len(tree))
@@ -436,7 +465,7 @@ def run_trial(win, fixture, exe, name, repeat, count, root, *, chrome_mode=None)
         for _ in range(SAMPLES):
             for attempt in range(3):
                 try:
-                    samples.append(win.private_bytes(app.pid, name, details=bool(chrome_mode)))
+                    samples.append(win.private_bytes(app.pid, name, details=True))
                     break
                 except RuntimeError:
                     if attempt == 2:
@@ -447,10 +476,10 @@ def run_trial(win, fixture, exe, name, repeat, count, root, *, chrome_mode=None)
             raise RuntimeError("Unexpected tab reload during memory sampling")
         result = {"browser": label, "trial": repeat, "tabs": count, "private_bytes": [s[0] for s in samples],
                   "process_counts": [s[1] for s in samples], "warm_pixels_ms": times if pixels else [], "first_paint_ms":first_paint_ms}
+        result["process_tree_samples"] = [s[2] for s in samples]
         if chrome_mode:
             if win.get_color(hwnd) != rgb(count):
                 raise RuntimeError("Final live page was not visible during memory sampling")
-            result["process_tree_samples"] = [s[2] for s in samples]
             result["chrome_mode_verified"] = chrome_mode
             if not win.message(hwnd, 0x0010, 0, 0) or app.wait(timeout=12) != 0:
                 raise RuntimeError("A/B candidate did not close cleanly")

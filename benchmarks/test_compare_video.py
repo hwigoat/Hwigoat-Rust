@@ -13,9 +13,9 @@ def recording():
                 {"id": "doc", "live": True, "width": 1280, "height": 720, "rate": 1,
                  "frames": i * 30, "total": i * 30, "dropped": 0, "media": i, "wall": i, "current": i,
                  "private_bytes": 300, "processes": [
-                    {"pid": 10, "parent": 1, "image": "hwigoatrustcef.exe",
+                    {"pid": 10, "parent": 1, "created_filetime_100ns": 123, "image": "hwigoatrustcef.exe",
                      "private_bytes": 100, "working_set": 120},
-                    {"pid": 11, "parent": 10, "image": "hwigoatrustcef.exe",
+                    {"pid": 11, "parent": 10, "created_filetime_100ns": 124, "image": "hwigoatrustcef.exe",
                      "private_bytes": 200, "working_set": 245}]}
                 for i in range(4, 10)]}
 
@@ -56,7 +56,8 @@ class VideoTests(unittest.TestCase):
 
     def test_rejects_missing_or_unrelated_processes(self):
         for key, value in (("pid", 10), ("parent", 46), ("image", "other.exe"),
-                           ("working_set", 0)):
+                           ("working_set", 0), ("created_filetime_100ns", 122),
+                           ("created_filetime_100ns", 125)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 row = recording()
                 row["samples"][1]["processes"][1][key] = value

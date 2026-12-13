@@ -20,9 +20,21 @@ jobs:
         name: Compare all application and packaging inputs with the measured build
         shell: bash
         env:
+          MEASURE_JOB: ${{ contains(github.event.head_commit.message, '[measure-only]') }}
           SOURCE_JOB: ${{ contains(github.event.head_commit.message, '[sdk-only]') }}
         run: |
           set -euo pipefail
+          if [[ "${MEASURE_JOB,,}" == "true" ]]; then
+            # Only the measuring instruments may change. Both executables are
+            # retrieved by their immutable artifact IDs and SHA-256 digests.
+            git diff --quiet c46a13a4ca0d243d58d5b8cfd20921e31d0b020f HEAD -- . \
+              ':(exclude).github/workflows/v130-work-desktop.yml' \
+              ':(exclude)benchmarks/compare.py' ':(exclude)benchmarks/compare_video.py' \
+              ':(exclude)benchmarks/test_compare_video.py' ':(exclude)benchmarks/test_process_tree.py' \
+              ':(exclude)benchmarks/replay_video_tree.py' ':(exclude)benchmarks/video_evidence.py' || exit 1
+            echo "control=measure-only" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # A source-only SDK experiment uses the immutable e23e5b1 DLL.
           # Do not rebuild or cancel the integration run for that experiment.
           if [[ "${SOURCE_JOB,,}" == "true" ]]; then
@@ -62,7 +74,7 @@ jobs:
 
   integration:
     needs: source
-    if: needs.source.outputs.reuse == 'false' && !contains(github.event.head_commit.message, '[sdk-only]')
+    if: needs.source.outputs.reuse == 'false' && needs.source.outputs.control == ''
     uses: ./.github/workflows/v130-beta3-shell.yml
     permissions:
       contents: read
@@ -90,7 +102,7 @@ jobs:
         run: |
           ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
       - uses: actions/download-artifact@v4
-        if: needs.source.outputs.reuse == 'false' && !contains(github.event.head_commit.message, '[sdk-only]')
+        if: needs.source.outputs.reuse == 'false' && needs.source.outputs.control == ''
         with:
           name: Work-1.3.0-Windows-x64-UNSIGNED-diagnostics-only
           path: bench-cef
@@ -229,3 +241,78 @@ jobs:
           path: video-results/
           if-no-files-found: warn
 
+  process-memory:
+    needs: source
+    if: needs.source.outputs.control == 'measure-only'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify immutable Beta 3, candidate and prior samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          ./benchmarks/fetch-beta3.ps1 -Destination beta3-control
+          function Receive-PinnedEvidence([long]$Id,[string]$Digest,[string]$Destination) {
+            $info = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$Id" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $info.expired -or $info.workflow_run.id -ne 49106542323 -or
+                $info.workflow_run.head_sha -cne '6a005ead35eae32c9ceafece756302dd40ae0fe9' -or
+                $info.digest -cne "sha256:$Digest") { throw 'Candidate artifact metadata mismatch' }
+            $zip = Join-Path $env:RUNNER_TEMP "$Id.zip"
+            Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$Id/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"} -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine $Digest) { throw 'Artifact digest mismatch' }
+            Expand-Archive -LiteralPath $zip -DestinationPath $Destination
+          }
+          Receive-PinnedEvidence 16673552494 'a4586bd4d4bb9c0b2f07947852d3441d9e12a969747d513bede95e0535786d76' 'bench-cef'
+          Receive-PinnedEvidence 16674075564 'd346879e3e8aa75a2d41c4ab5009ec2eb27c328ea0706cf6256584a39c190cdf' 'original'
+          if ((Get-FileHash bench-cef/HwigoatRustCef.dll).Hash -ine 'a45361bcae74002e100768fb8adf05f8c753312672b089376ac9e4b001de591b') { throw 'Application DLL mismatch' }
+      - name: Test attribution and replay every raw video sample before fresh trials
+        run: |
+          python -m unittest discover -s benchmarks -v
+          if ($LASTEXITCODE -ne 0) { throw 'Attribution tests failed' }
+          python benchmarks/replay_video_tree.py original/video.json
+      - name: Install hash-pinned public 1.2.6 in a disposable test root
+        run: ./benchmarks/install-baseline.ps1
+      - name: Install hash-pinned 1.2.5C in a separate test root
+        id: inputs
+        run: ./benchmarks/install-baseline.ps1 -Historical
+      - name: Measure both codecs separately on a single desktop
+        run: |
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator digest check failed' }
+          python benchmarks/compare_video.py --rc "$env:BENCH_RC" --historical "$env:HISTORICAL_EXE" --cef bench-cef/HwigoatRustCef.exe --beta3 beta3-control/HwigoatRustCef.exe --out video-results --scratch (Join-Path $env:RUNNER_TEMP 'video-trials')
+          if ($LASTEXITCODE -ne 0) { throw 'Video proof incomplete or default memory did not decrease for both codecs' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Process-memory-live-video
+          path: video-results/
+          if-no-files-found: warn
+
+
+
+      - name: Measure synthetic tabs with creation times on the same runner
+        if: ${{ !cancelled() && steps.inputs.outcome == 'success' }}
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { throw 'Screenshot library missing' }
+          python benchmarks/compare.py --rc "$env:BENCH_RC" --cef bench-cef/HwigoatRustCef.exe --scratch (Join-Path $env:RUNNER_TEMP 'tab-trials') --out bench-results
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid synthetic page comparison' }
+          python benchmarks/check_beta_memory.py bench-results/samples.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Process-memory-live-tabs
+          path: bench-results/
+          if-no-files-found: warn

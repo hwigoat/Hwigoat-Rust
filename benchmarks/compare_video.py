@@ -140,6 +140,7 @@ def validate(row):
         raise ValueError("missing video samples")
     proof(row)
     previous = None
+    birth = {}
     for s in samples:
         if (s["live"] is not True or s["rate"] != 1 or
                 (s["width"], s["height"]) != (1280, 720) or
@@ -157,9 +158,13 @@ def validate(row):
                 raise ValueError("document changed, playback stalled or frame counters invalid")
         previous = s
         tree = {p["pid"]: (p["parent"], p["image"]) for p in s["processes"]}
+        times = {p["pid"]: p["created_filetime_100ns"] for p in s["processes"]}
+        for pid, stamp in times.items():
+            if birth.setdefault(pid, stamp) != stamp:
+                raise ValueError("PID reused during video measurement")
         root = row["pid"]
         child = "hwigoatrustcef.exe" if row["lane"].startswith("cef-") else "msedgewebview2.exe"
-        if (len(tree) != len(s["processes"]) or set(tree) != descendants(tree, root) or
+        if (len(tree) != len(s["processes"]) or set(tree) != descendants(tree, root, lambda pid, _: times[pid]) or
                 not any(pid != root and image == child for pid, (_, image) in tree.items()) or
                 any(p["private_bytes"] <= 0 or p["working_set"] <= 0 for p in s["processes"]) or
                 sum(p["private_bytes"] for p in s["processes"]) != s["private_bytes"]):
