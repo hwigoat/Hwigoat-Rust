@@ -132,7 +132,11 @@ impl Chrome {
     }
     pub(super) fn file_action(&self, state: &Shared<State>, action: &str, tag: &str, id: u64) {
         let Some(active) = self.allowed_owner(state) else {
-            if action=="files_open" && state.active_tab().is_some_and(|id|state.policy_private(id)) {
+            if action == "files_open"
+                && state
+                    .active_tab()
+                    .is_some_and(|id| state.policy_private(id))
+            {
                 super::chrome_bridge::trace("PB private-denied");
             }
             self.glass.files.take();
@@ -178,19 +182,34 @@ impl Chrome {
                 let Some(browser) = self.view.browser() else {
                     return;
                 };
-                let Some(host) = browser.host() else {
-                    return;
-                };
-                s.picking = true;
-                let mut cb = FolderChoice::new(browser.identifier(), s.token, s.rev);
-                drop(slot);
-                host.run_file_dialog(
-                    FileDialogMode::OPEN_FOLDER,
-                    Some(&CefString::from("탐색할 폴더 선택")),
-                    None,
-                    None,
-                    Some(&mut cb),
-                );
+                #[cfg(windows)]
+                {
+                    let Some(window) = state.window.borrow().clone() else {
+                        return;
+                    };
+                    s.picking = true;
+                    let owner = window.window_handle().0 as usize;
+                    if !start_picker(owner, browser.identifier(), s.token, s.rev) {
+                        s.picking = false;
+                        self.listing(s, false);
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let Some(host) = browser.host() else {
+                        return;
+                    };
+                    s.picking = true;
+                    let mut cb = FolderChoice::new(browser.identifier(), s.token, s.rev);
+                    drop(slot);
+                    host.run_file_dialog(
+                        FileDialogMode::OPEN_FOLDER,
+                        Some(&CefString::from("탐색할 폴더 선택")),
+                        None,
+                        None,
+                        Some(&mut cb),
+                    );
+                }
             }
             "files_enter" | "files_up" | "files_reload" => {
                 let ok = match action {
@@ -225,6 +244,7 @@ impl Chrome {
 }
 // Read the borrowed CEF list in place (as for favicons). A lossy UTF-16
 // conversion must never grant access to a different, similarly named folder.
+#[cfg(not(windows))]
 fn selected_path(paths: &mut CefStringList) -> Option<PathBuf> {
     let raw: *mut cef::sys::_cef_string_list_t = paths.into();
     // SAFETY: CEF owns raw throughout the callback. The copied string is
@@ -247,6 +267,7 @@ fn selected_path(paths: &mut CefStringList) -> Option<PathBuf> {
         path
     }
 }
+#[cfg(not(windows))]
 wrap_run_file_dialog_callback! {
     struct FolderChoice {browser_id:i32,token:u64,rev:u64}
     impl RunFileDialogCallback {
@@ -261,6 +282,88 @@ wrap_run_file_dialog_callback! {
                 let ok=s.choose(root);
                 chrome.listing(s,ok);
             }else{chrome.reply_files(s,json!({"type":"dismiss"}));}
+        }
+    }
+}
+
+#[cfg(windows)]
+type Selection = Result<Option<PathBuf>, ()>;
+
+#[cfg(windows)]
+fn pick_on_sta(owner: usize) -> Selection {
+    unsafe extern "C" {
+        fn hwigoat_pick_folder(owner: usize, buffer: *mut u16, capacity: usize) -> i32;
+    }
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: the Windows adapter checks the HWND and the output bound,
+    // copies UTF-16 synchronously and retains no pointers on return.
+    let n = unsafe { hwigoat_pick_folder(owner, buf.as_mut_ptr(), buf.len()) };
+    match n {
+        0 => Ok(None),
+        1..=32767 => String::from_utf16(&buf[..n as usize])
+            .map(|s| Some(PathBuf::from(s)))
+            .map_err(|_| ()),
+        _ => Err(()),
+    }
+}
+
+// Neither CEF nor a reference to the browser leaves the UI thread.
+// A revoked session drops the receiver even if the picker is still open.
+#[cfg(windows)]
+fn start_picker(owner: usize, browser: i32, token: u64, rev: u64) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if owner == 0
+        || std::thread::Builder::new()
+            .name("folder-dialog".into())
+            .spawn(move || {
+                let _ = tx.send(pick_on_sta(owner));
+            })
+            .is_err()
+    {
+        return false;
+    }
+    let mut poll = PollFolderChoice::new(browser, token, rev, Shared::new(rx));
+    post_delayed_task(ThreadId::UI, Some(&mut poll), 70) != 0
+}
+
+#[cfg(windows)]
+wrap_task! {
+    struct PollFolderChoice { browser:i32, token:u64, rev:u64, rx:Shared<std::sync::mpsc::Receiver<Selection>> }
+    impl Task {
+        fn execute(&self) {
+            let Some(state)=ACTIVE_SHELL.with(|slot| slot.borrow().upgrade()) else { return; };
+            let Some(chrome)=state.chrome.borrow().clone().filter(|c|c.owns_id(self.browser)) else{return;};
+            let mut slot=chrome.glass.files.borrow_mut();
+            let Some(s)=slot.as_mut().filter(|s| s.token==self.token && s.rev==self.rev && s.picking) else{return;};
+            if chrome.allowed_owner(&state)!=Some(s.owner) {
+                *slot=None;
+                return;
+            }
+            let result = match self.rx.try_recv() {
+                Ok(value) => value,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    let mut next=PollFolderChoice::new(self.browser,self.token,self.rev,self.rx.clone());
+                    if post_delayed_task(ThreadId::UI,Some(&mut next),70)!=0 {return;}
+                    Err(())
+                },
+                _ => Err(()),
+            };
+            s.picking=false;
+            match result {
+                Ok(Some(root)) => {
+                    let ok=s.choose(root);
+                    super::chrome_bridge::trace(if ok {"PB selected"}else{"PB rejected"});
+                    chrome.listing(s,ok);
+                },
+                Ok(None) => {
+                    super::chrome_bridge::trace("PB cancelled");
+                    chrome.reply_files(s,json!({"type":"dismiss"}));
+                },
+                Err(()) => {
+                    super::chrome_bridge::trace("PB picker-error");
+                    chrome.listing(s,false);
+                },
+            }
         }
     }
 }

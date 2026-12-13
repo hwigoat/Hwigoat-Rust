@@ -165,6 +165,14 @@ def choose(folder):
         if pid.value==app.pid or owner(d,4)==h:return d
     until(dialog,'native folder picker not shown',app,25)
     d=dialog();time.sleep(.85)
+    # A cancelled selection must grant nothing and permit a fresh native pick.
+    win.keys((27,0,0),(27,0,2))
+    until(lambda: win.foreground()==h and 'PB cancelled' in trace.read_text(errors='replace')[start:],
+          'folder cancellation was not acknowledged',app,15)
+    assert 'PB selected' not in trace.read_text(errors='replace')[start:]
+    start=click('picker')
+    until(dialog,'folder picker did not reopen after cancel',app,20)
+    d=dialog();time.sleep(.95)
     print('Native dialog open',text(d,kind),flush=True)
     win.ctrl(d,ord('L'));time.sleep(.35)
     win.ctrl(d,ord('A'));time.sleep(.15)
@@ -176,9 +184,10 @@ def choose(folder):
         if ok:assert win.message(ok,0x00f5,0,0) # BM_CLICK on the picker OK button.
         else:enter()
     until(lambda:win.foreground()==h,'native picker did not return to app',app,16)
+    until(lambda:'PB selected' in trace.read_text(errors='replace')[start:],'no accepted folder',app,15)
     click('folder',start)
     observe('child',start)
-    log('native_folder',selected_root=True,child=True,junction_excluded=True)
+    log('native_folder',cancel_and_reopen=True,selected_root=True,child=True,junction_excluded=True)
     win.keys((27,0,0),(27,0,2));time.sleep(.6)
 if __name__=='__main__':
     assert os.environ.get('GITHUB_ACTIONS')=='true' and __debug__

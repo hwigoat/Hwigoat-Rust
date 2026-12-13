@@ -19,6 +19,9 @@ cef = { version = "=158.0.0", optional = true, default-features = false, feature
 url = "2.5"
 serde_json = { version = "1.0.157", optional = true }
 
+[build-dependencies]
+cc = "1.13"
+
 [[bin]]
 name = "hwigoat-rust-cef"
 path = "src/main.rs"
