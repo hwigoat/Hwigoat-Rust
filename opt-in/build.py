@@ -1,0 +1,50 @@
+"""Generate the bridge on top of the exact Christmas build chain."""
+from pathlib import Path
+import subprocess,sys,zipfile,hashlib,shutil
+def patch(p,a,b,n=1):
+    t=p.read_text(encoding='utf8')
+    if t.count(a)!=n:raise RuntimeError((p,a,t.count(a)))
+    p.write_text(t.replace(a,b),encoding='utf8')
+root=Path(sys.argv[1])
+here=Path(__file__).parent
+assert not root.exists()
+src=Path('hwigoat-source.zip')
+b=src.read_bytes()
+assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49aac22cf93a08d7a59dcd3ee4cc4da1a58'
+with zipfile.ZipFile(src) as z:z.extractall(root)
+for stage in '103 104 105 106 107 108 110 111 112 120 121 122 123 124 125 125_polish 125_popup 125c 125d 125d_christmas 126_delivery'.split():
+    subprocess.run([sys.executable,f'ci/prepare_{stage}.py',str(root)],check=True)
+subprocess.run([sys.executable,str(root/'make_brand.py')],check=True)
+old='261211_1.2.6'
+bridge='261214_1.2.6'
+p=root/'project/src/main.rs'
+ui=root/'project/src/ui.html'
+patch(root/'setup.go',f'const deploymentID = "{old}"',f'const deploymentID = "{bridge}"')
+patch(root/'upgrade_123_test.go',f'const id="{old}"',f'const id="{bridge}"',2)
+patch(root/'setup.go','if runUpgradeMode(root)','if runChoice(root)||runUpgradeMode(root)')
+patch(p,f'update-agent-{old}.exe',f'update-agent-{bridge}.exe',2)
+# Keep stable update discovery and its format independent from this choice.
+patch(p,'    wait_upgrade_install()?;', '''    wait_upgrade_install()?;
+    if next_committed()? {return Ok(());}''')
+patch(p,'fn upgrade_request()', (here/'choice.rs').read_text(encoding='utf8')+'\nfn upgrade_request()')
+patch(p,'let mut restart_upgrade:Option<u64>=None;', 'let mut restart_upgrade:Option<u64>=None; let mut explicit_beta=false;')
+patch(p,'"upgrade_later"=>{upgrade_dismissed=true;},','''"upgrade_later"=>{upgrade_dismissed=true;},
+                                        "next_confirm" if app.panel && app.panel_page=="about" &&
+                                            app.tabs.get(app.active).is_some_and(|t|!t.private && t.id==c.id) => {
+                                            if startup_agent.is_some() || upgrade.phase=="ready" {
+                                                app.notice="정식 업데이트 확인을 마치고 다시 시도하세요.".into();app.sync();
+                                            } else { explicit_beta=true;restart_upgrade=Some(id); }
+                                        },''')
+patch(p,'if saved&&spawn_upgrade("--upgrade-restart",&request,Some(&upgrade.version)).is_some(){',
+    '''if saved && (if explicit_beta { start_choice(&request) } else {
+                    spawn_upgrade("--upgrade-restart",&request,Some(&upgrade.version)).is_some()
+                }) {''')
+patch(ui,'<p id="upgradeVersion">',(here/'settings.html').read_text(encoding='utf8')+'<p id="upgradeVersion">')
+patch(ui,'function send(action,', (here/'settings.js').read_text(encoding='utf8')+'\nfunction send(action,')
+patch(ui,'$("updateToggle").setAttribute','renderChoice(s);$("updateToggle").setAttribute')
+for name in ['choice.go','choice_test.go','ready_windows.go','ready_other.go']:
+    shutil.copy(here/name,root/name)
+# Exclude GitHub prereleases even if a future prerelease has a parseable tag.
+patch(root/'update.go','Tag_name string; Draft bool;', 'Tag_name string; Draft bool; Prerelease bool;')
+for file in ['upgrade_123.go','update.go']:
+    patch(root/file,'if r.Draft||!ok||','if r.Draft||r.Prerelease||!ok||')
