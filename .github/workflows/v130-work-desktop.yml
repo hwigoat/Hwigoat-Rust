@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       reuse: ${{ steps.compare.outputs.reuse }}
+      control: ${{ steps.compare.outputs.control }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,6 +21,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Only diagnostics changed, so test the exact old DLL against both SDKs.
+          if git diff --quiet 6fae1de0f13457e149fd828d776b74a0cbf27ead HEAD -- . \
+            ':(exclude).github/workflows/v130-work-desktop.yml' \
+            ':(exclude)benchmarks/compare_video.py' ':(exclude)benchmarks/fetch-beta3.ps1' \
+            ':(exclude)benchmarks/video_evidence.py' ':(exclude)benchmarks/test_video_evidence.py'; then
+            echo "control=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Reuse is allowed only for changes confined to the extra test harness
           # and workflow routing. This never certifies release or RAM gates.
           if [[ "$(git rev-parse HEAD:.github/workflows/v130-beta3-shell.yml)" == "2e4a5af5d31d8154a6638332f261debd030d22d0" ]] && \
@@ -45,7 +54,7 @@ jobs:
 
   desktop:
     needs: [source, integration]
-    if: ${{ !cancelled() && needs.source.result == 'success' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success') }}
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.control != 'true' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 18
     defaults:
@@ -63,13 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $info = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/16639935963" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $info.expired -or $info.workflow_run.id -ne 49026760196 -or $info.workflow_run.head_sha -cne 'e23e5b152ab07aed0c76199b58460a1c3c0c78f4' -or $info.digest -cne 'sha256:b3668367956f78b47d2707208c6ac934b2b92115b1f2ed1b3cfd10b6f222bb9f') { throw 'Wrong or expired source artifact' }
-          $zip = Join-Path $env:RUNNER_TEMP 'pinned-work.zip'
-          Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/16639935963/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"} -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ine 'b3668367956f78b47d2707208c6ac934b2b92115b1f2ed1b3cfd10b6f222bb9f') { throw 'Download checksum mismatch' }
-          Expand-Archive -LiteralPath $zip -DestinationPath bench-cef
+          ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
       - uses: actions/download-artifact@v4
         if: needs.source.outputs.reuse == 'false'
         with:
@@ -103,3 +106,59 @@ jobs:
           python benchmarks/smoke-background-audio.py (Resolve-Path bench-cef/HwigoatRustCef.exe).Path $meter (Resolve-Path benchmarks).Path
           if ($LASTEXITCODE -eq 77) { throw 'UNMEASURED: no verified audio signal on this Windows runner; no product verdict' }
           if ($LASTEXITCODE -ne 0) { throw 'Native CEF audio test failed after the Windows positive control' }
+
+  codec-control:
+    needs: source
+    if: needs.source.outputs.control == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage complete official 158.0.6 and 158.0.7 with the same Beta 3 application
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
+          $meta = Get-Content -Raw bench-cef/archive.json | ConvertFrom-Json
+          if ($meta.cef -ne '158.0.7' -or $meta.chromium -ne '158.0.8127.108') { throw 'Unexpected packaged SDK' }
+          $sdk = (& ./cef-browser/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'control-sdk'))
+          New-Item -Type Directory link-cef | Out-Null
+          Get-ChildItem -LiteralPath $sdk -File | Where-Object {
+            $_.Extension -in '.dll','.pak','.dat','.bin','.json' -or $_.Name -in 'LICENSE.txt','CREDITS.html'
+          } | Copy-Item -Destination link-cef
+          Copy-Item (Join-Path $sdk 'locales') link-cef -Recurse
+          Copy-Item (Join-Path $sdk 'bootstrap.exe') link-cef/HwigoatRustCef.exe
+          Copy-Item bench-cef/HwigoatRustCef.dll,bench-cef/HwigoatRustCef.exe.manifest link-cef
+          foreach ($dir in @('bench-cef','link-cef')) {
+            Get-Content "$dir/archive.json"
+            Get-FileHash "$dir/libcef.dll","$dir/HwigoatRustCef.dll" | Format-List
+            (Get-Item "$dir/libcef.dll").VersionInfo | Format-List
+          }
+          Get-PSDrive -PSProvider FileSystem
+          python -m unittest discover -s benchmarks -v
+      - name: Install hash-pinned public 1.2.6 in a disposable test root
+        run: ./benchmarks/install-baseline.ps1
+      - name: Install hash-pinned 1.2.5C in a separate test root
+        run: ./benchmarks/install-baseline.ps1 -Historical
+      - name: Measure both codecs separately on a single desktop
+        run: |
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator digest check failed' }
+          python benchmarks/compare_video.py --rc "$env:BENCH_RC" --historical "$env:HISTORICAL_EXE" --cef bench-cef/HwigoatRustCef.exe --link-control link-cef/HwigoatRustCef.exe --out video-results --scratch (Join-Path $env:RUNNER_TEMP 'video-trials')
+          if ($LASTEXITCODE -ne 0) { throw 'Video proof incomplete or default memory did not decrease for both codecs' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Beta3-official-CEF-compare
+          path: video-results/
+          if-no-files-found: warn
+

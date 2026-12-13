@@ -17,6 +17,7 @@ import time
 
 from compare import MIB, Windows, descendants, prepare_profile, sha
 from compare_chrome import BASELINE_EXE
+from video_evidence import annotate, proof, profile
 
 LANES = ("1.2.6", "cef-html-default", "cef-native-option", "1.2.5C")
 CODECS = {"vp9": ("video/webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime",
@@ -31,22 +32,26 @@ function report(data){
  fetch(location.pathname+"/sample",{method:"POST",body:JSON.stringify({id,...data}),
  cache:"no-store"}).catch(()=>{});
 }
+const caps={};
+for(const [k,type] of Object.entries({avc:'video/mp4; codecs="avc1.64001f"',
+ avcBaseline:'video/mp4; codecs="avc1.42E01E"',vp9:'video/webm; codecs="vp9"'}))
+ caps[k]=[v.canPlayType(type),!!window.MediaSource?.isTypeSupported(type)];
 let last=-1000;
 function frame(t,f){
  if(t-last>=230){
   last=t;
   const q=v.getVideoPlaybackQuality();
-  report({media:f.mediaTime, frames:f.presentedFrames, total:q.totalVideoFrames,
+  report({caps, current:v.currentTime, media:f.mediaTime, frames:f.presentedFrames, total:q.totalVideoFrames,
    dropped:q.droppedVideoFrames, width:v.videoWidth, height:v.videoHeight,
    rate:v.playbackRate, live:!v.paused&&!v.ended&&!document.hidden&&v.readyState>=2});
  }
  v.requestVideoFrameCallback(frame);
 }
-v.onerror=()=>report({error:"MediaError "+v.error?.code+" "+v.error?.message});
+v.onerror=()=>report({caps,error:"MediaError "+v.error?.code+" "+v.error?.message});
 v.muted=true;
 v.requestVideoFrameCallback(frame);
 v.src=location.pathname+"/stream";
-v.play().catch(e=>report({error:e.name+" "+e.message}));
+v.play().catch(e=>report({caps,error:e.name+" "+e.message}));
 </script>"""
 
 
@@ -194,8 +199,13 @@ def trial(win, exe, directory, url, events, row):
                     s = events.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                if "caps" not in row:
+                    row["caps"] = s["caps"]
+                    print(lane, "canPlayType/MSE", row["caps"], flush=True)
                 if "error" in s:
                     raise RuntimeError(s["error"][:250])
+                if "first_frame" not in row:
+                    row["first_frame"] = s
                 if s["media"] < 3 or s["wall"] - last < 0.97 or time.monotonic() - s["wall"] > 0.25:
                     continue
                 if win.foreground() != hwnd:
@@ -209,9 +219,13 @@ def trial(win, exe, directory, url, events, row):
                 total, count, tree = win.private_bytes(app.pid, engine, details=True)
                 if count != len(tree) or time.monotonic() - s["wall"] > 0.5:
                     raise RuntimeError("stale frame or incomplete process snapshot")
+                annotate(win, app.pid, tree)
                 last = s["wall"]
                 row["samples"].append(dict(s, private_bytes=total, processes=tree))
             row["presented_fps"] = validate(row)
+            print(lane, row["codec"], proof(row), flush=True)
+            print("PIDs", " ".join(f"{p['pid']}:{p['role']}={p['private_bytes']/MIB:.1f}"
+                                  for p in row["samples"][-1]["processes"]), flush=True)
         finally:
             if hwnd and app.poll() is None:
                 win.message(hwnd, 0x0010, 0, 0)
@@ -224,9 +238,9 @@ def trial(win, exe, directory, url, events, row):
                 raise RuntimeError(f"abnormal exit {code}")
 
 
-def summarize(rows, codec, digest):
+def summarize(rows, codec, digest, lanes=LANES):
     results = {}
-    for lane in LANES:
+    for lane in lanes:
         group = [r for r in rows if r["codec"] == codec and r["lane"] == lane]
         if sorted(r["repeat"] for r in group) != [1, 2, 3]:
             continue
@@ -243,6 +257,9 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ("rc", "historical", "cef", "out", "scratch"):
         parser.add_argument("--" + key, required=True, type=Path)
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--beta3", type=Path, help="hash-pinned e23e5b1 with its original 158.0.7 runtime")
+    extra.add_argument("--link-control", type=Path, help="isolated 158.0.6 runtime control")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("requires a Windows desktop")
@@ -251,6 +268,18 @@ def main():
         raise SystemExit("wrong 1.2.6 build")
     files = dict(zip(LANES, paths))
     files.update({n: paths[1].parent / n for n in ("libcef.dll", "HwigoatRustCef.dll")})
+    lanes = LANES
+    if args.beta3 or args.link_control:
+        label = "cef-beta3" if args.beta3 else "cef-link-control"
+        lanes = (*LANES, label)
+        control = (args.beta3 or args.link_control).resolve(strict=True)
+        files[label] = control
+        for n in ("libcef.dll", "HwigoatRustCef.dll"):
+            files[label + "/" + n] = control.parent / n
+        if args.link_control and sha(control.parent / "HwigoatRustCef.dll") != sha(files["HwigoatRustCef.dll"]):
+            raise SystemExit("link control must use the identical Rust browser DLL")
+        if args.beta3 and sha(control.parent / "libcef.dll") != sha(files["libcef.dll"]):
+            raise SystemExit("memory comparison needs identical CEF runtime")
     hashes = {key: sha(p) for key, p in files.items()}
     scratch = args.scratch.resolve()
     scratch.mkdir(parents=True, exist_ok=False)
@@ -269,12 +298,12 @@ def main():
              "| Codec | Browser | Private MiB | vs 1.2.6 | vs 1.2.5C |",
              "|---|---|---:|---:|---:|"]
     complete = lower = True
-    for codec in CODECS:
+    for codec in ("h264", "vp9"):
         data = encode(scratch / codec, codec)
         digest = streams[codec] = hashlib.sha256(data).hexdigest()
         for repeat in range(1, 4):
-            shift = (repeat - 1 + list(CODECS).index(codec)) % len(LANES)
-            for lane in LANES[shift:] + LANES[:shift]:
+            shift = (repeat - 1 + list(CODECS).index(codec)) % len(lanes)
+            for lane in lanes[shift:] + lanes[:shift]:
                 row = {"lane": lane, "repeat": repeat, "codec": codec,
                        "stream_sha256": digest, "samples": []}
                 rows.append(row)
@@ -290,11 +319,14 @@ def main():
                     print(f"UNMEASURED {lane} {codec} #{repeat}: {exc}", flush=True)
                 finally:
                     save()
-        values = summarize(rows, codec, digest)
-        complete &= len(values) == len(LANES)
+        values = summarize(rows, codec, digest, lanes)
+        complete &= len(values) == len(lanes)
         lower &= ("cef-html-default" in values and "1.2.6" in values and
                   values["cef-html-default"] < values["1.2.6"])
-        for lane in LANES:
+        for lane in lanes:
+            if lane in values:
+                group = [r for r in rows if r["codec"] == codec and r["lane"] == lane]
+                print("ROLE-MiB", codec, lane, " ".join(f"{k}={v:.2f}" for k,v in profile(group).items()))
             fmt = f"{values[lane]:.1f}" if lane in values else "UNMEASURED"
             diffs = [f"{(values[lane]/values[base]-1)*100:+.1f}%" if
                      lane.startswith("cef-") and lane in values and base in values else "—"
