@@ -1,32 +1,49 @@
-# Hwigoat Rust
+# Hwigoat The Next · 휘고트 더 넥스트
 
-**일상의 브라우징을 더 가볍고 편리하게.**
+**휘고트의 다음 장, 웹에서 파일까지.**
 
-Rust 기반 Windows x64용 브라우저 · Chromium(WebView2) 렌더링 엔진 · Release Candidate
+Windows x64용 휘고트 브라우저입니다. 1.3.0부터 제품 표시 이름을 Hwigoat The Next로 바꿉니다. 기존 휘고트 러스트 설치와 업데이트 경로는 유지합니다.
 
-[최신 공개 베타](https://github.com/hwigoat/Hwigoat-Rust/releases) · [변경 기록](CHANGELOG.md) · [피드백 Discord](https://discord.com/channels/1213126669385338920/1575778721946796062)
-
-## 주요 기능
-
-| 기능 | 설명 |
-| --- | --- |
-| 브라우징 | 탭, 독립 창(최대 12개), 주소창 검색, 북마크, 방문 기록 |
-| 인터페이스 | 흑백 테마, Chrome 스타일 창 조작, 주소창 첫 클릭 전체 선택 |
-| 메모리 관리 | 성능 모드와 비활성 탭 관리 |
-| 시크릿 탭 | WebView2 InPrivate 확인 후 별도 세션 사용 |
-| 자동 업데이트 | 시작 직후와 마지막 창 종료 시에만 확인, 서명 검증 후 백그라운드 적용 |
+> **1.3.0 공개 베타 안내**
+> H.264 재생은 지원하지 않습니다. 기존 업데이터는 `1.3.0_pb`를 인식하지 못하므로 직접 내려받아야 합니다.
+> 베타 ZIP은 미서명입니다. Windows에서 알 수 없는 게시자 또는 SmartScreen 경고가 표시될 수 있습니다. 운영체제 보호 기능을 유지하고 공식 릴리스의 SHA-256을 확인하세요.
 
 ## 다운로드
 
-1. [Releases](https://github.com/hwigoat/Hwigoat-Rust/releases)에서 가장 최근 공개된 베타 버전을 선택합니다.
-2. Assets에서 `Hwigoat_Rust_Setup_v버전_x64.exe`를 다운로드합니다.
-3. 설치기를 실행합니다. 별도의 Rust 및 C++ 개발 도구 설치는 필요하지 않습니다.
+| 선택 | 정식판 1.2.6 | 공개 베타 1.3.0 |
+| --- | --- | --- |
+| 제품명 | Hwigoat Rust | Hwigoat The Next |
+| 엔진 | Microsoft Edge WebView2 | Chromium Embedded Framework |
+| 실행 방식 | 기존 설치기와 정식 자동 업데이트 | 새 폴더에서 ZIP 압축 해제 후 직접 실행 |
+| 사용자 데이터 | 기존 프로필 유지 | 전용 프로필로 시작, 기존 데이터 자동 가져오기 없음 |
+| 받는 곳 | [1.2.6 크리스마스 정식판](https://github.com/hwigoat/Hwigoat-Rust/releases/tag/v261211_1.2.6) | [1.3.0 Public Beta 및 패치노트](https://github.com/hwigoat/Hwigoat-Rust/releases/tag/1.3.0_pb) |
 
-Windows x64 및 Microsoft Edge WebView2 Runtime이 필요합니다. 설치기는 Authenticode 미서명이며 공식 업데이트 매니페스트는 Ed25519로 서명합니다.
+## 1.3.0에서 먼저 만날 것들
 
-## 업데이트
+- **휘고트 더 퓨처글래스 / Hwigoat The Future Glass**　설정 → 모양 및 브라우저에서 켜세요. 새 탭의 풍경과 유리 검색창, 왼쪽 도구 모음을 선택할 수 있습니다. 끄면 원래 테마로 돌아갑니다.
+- **선택한 폴더 탐색**　퓨처글래스의 일반 새 탭에서 탐색기 → 폴더 선택을 누르세요. Rust가 현재 폴더를 나누어 읽고 보이는 목록부터 표시합니다.
+- **검색과 정렬**　Ctrl+F로 현재 폴더에서 이름을 검색합니다. 열 머리글로 정렬하고 Enter로 폴더를 열며 Alt+←로 상위 폴더에 돌아갑니다. 실행·편집·삭제·이동은 지원하지 않습니다.
+- **접근 범위**　외부 웹페이지와 시크릿 탭에는 탐색기를 제공하지 않습니다. 패널을 닫거나 탭을 바꾸면 폴더 선택을 해제합니다.
 
-자동 업데이트 기능을 이용하려면 공개키가 포함된 1.0.3 이상을 설치해야 합니다. 1.2.3부터 시작 직후 백그라운드에서 새 버전을 확인하고 서명된 설치 파일을 준비합니다. 업데이트 준비가 끝나면 브라우저 안에서 지금 업데이트 후 재시작하거나 계속 사용하도록 선택할 수 있습니다. 마지막 창의 정상 종료 시 최신 릴리스를 다시 확인하여 자동 적용합니다. 설정의 업그레이드 센터에서 상태를 볼 수 있으며 실행 중 주기적 네트워크 확인은 하지 않습니다. 문제가 있으면 최신 공식 설치기로 수동 업데이트할 수 있습니다.
+## 베타 시작하기
+
+1. 베타 릴리스의 Assets에서 `Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip`과 `SHA256.txt`를 받습니다.
+2. PowerShell에서 다음 명령을 실행해 해시를 대조합니다. 일치하지 않으면 실행하지 마세요.
+
+```powershell
+Get-FileHash .\Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip -Algorithm SHA256
+```
+
+3. 기존 설치 폴더를 피해서 빈 폴더에 **ZIP 전체**를 풉니다. `HwigoatRustCef.exe`와 동봉된 DLL 및 리소스를 함께 두세요.
+4. `HwigoatRustCef.exe`를 실행합니다. 베타 프로필은 `%LOCALAPPDATA%\HwigoatRust-Cef-1.3.0-PublicBeta`에 저장됩니다. 정식판은 이전처럼 별도로 실행할 수 있습니다.
+
+시크릿 탭은 익명 접속을 보장하지 않으며 베타에서는 시크릿 다운로드를 지원하지 않습니다. 사이트별 로그인·영상·오디오 호환성은 환경에 따라 달라질 수 있습니다. 통합판의 RAM 절감 폭은 아직 확정되지 않았습니다.
+
+## 기록과 피드백
+
+[변경 기록](CHANGELOG.md) · [보안 안내](SECURITY.md) · [GitHub Issues](https://github.com/hwigoat/Hwigoat-Rust/issues)
+
+문제를 제보할 때는 제품 버전과 Windows 버전, 재현 순서를 알려 주세요. 로그인 정보, 쿠키, 토큰, 개인 파일명과 경로는 가려 주세요.
 
 ## 버전 기록
 
@@ -47,17 +64,3 @@ Windows x64 및 Microsoft Edge WebView2 Runtime이 필요합니다. 설치기는
 | [1.0.5](release-notes/v1.0.5.md) | 마지막 탭 종료, 설정 뒤로가기, 시크릿 탭, 업데이트 개선 |
 | [1.0.4](release-notes/v1.0.4.md) | 주소창 클릭 전체 선택 |
 | [1.0.3](release-notes/v1.0.3.md) | 서명된 자동 업데이트, 로그인 호환성 |
-
-## 베타 안내
-
-Windows CI 빌드와 테스트는 통과했지만 실제 Windows에서 자동 업데이트, 시크릿 세션 격리 및 외부 인증 서비스 호환성은 추가 검증이 필요합니다. WebView2 기반이므로 Google OAuth 등 임베디드 브라우저 로그인 제한이 있을 수 있습니다. 시크릿 모드는 익명 접속 기능이 아닙니다.
-
-## 개발 및 기여
-
-[개발·배포 관리 가이드](docs/RELEASING.md) · [보안 안내](SECURITY.md) · [GitHub Issues](https://github.com/hwigoat/Hwigoat-Rust/issues)
-
-문의 시 브라우저 버전, Windows 버전, 재현 순서 및 오류 메시지를 공유해 주세요. 쿠키, 비밀번호, 인증 토큰 또는 개인 정보는 포함하지 마세요.
-
-## 정식 출시 준비
-
-[정식 출시 검증 기준](docs/STABLE_RELEASE.md)을 통과하기 전에는 Release Candidate를 안정 버전으로 표시하지 않습니다. [성능 비교 절차](docs/PERFORMANCE.md)와 [보안 안내](SECURITY.md)를 함께 확인하세요. 1.2.4부터 Windows 대상 RustSec 취약점 검사가 배포의 필수 조건입니다. 1.2.5부터 1.2.x RC는 빌드·테스트·보안 검사·서명 및 업로드 파일 검증을 통과하면 별도 수동 승인 없이 자동 공개됩니다. 정식 출시에는 별도 승인이 필요합니다.
