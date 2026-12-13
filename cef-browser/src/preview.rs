@@ -2193,9 +2193,48 @@ wrap_browser_process_handler! {
     }
 }
 
+// Chromium 158 RenderProcessHostImpl::IsSpareProcessKeptAtAllTimes.
+// Do not prelaunch an idle renderer for a hypothetical next navigation.
+// SiteIsolationPolicy, active renderers and Chromium process limits stay intact.
+fn without_spare(disabled: &str) -> String {
+    const SPARE: &str = "SpareRendererForSitePerProcess";
+    if disabled.is_empty() {
+        SPARE.to_owned()
+    } else if disabled.split(',').any(|name| name.trim() == SPARE) {
+        disabled.to_owned()
+    } else {
+        format!("{disabled},{SPARE}")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_suppress_speculative_renderer_warmup() {
+    let spare = "SpareRendererForSitePerProcess";
+    assert_eq!(without_spare(""), spare);
+    let merged = without_spare("A,B");
+    assert_eq!(merged, format!("A,B,{spare}"));
+    assert_eq!(without_spare(&merged), merged);
+}
+
 wrap_app! {
     struct LabApp { state: Shared<State> }
     impl App {
+        fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
+            if process_type.is_some_and(|ty| !ty.to_string().is_empty()) {
+                return;
+            }
+            let Some(cmd) = command_line else { return };
+            let key = CefString::from("disable-features");
+            let prior = CefString::from(&cmd.switch_value(Some(&key))).to_string();
+            let features = without_spare(&prior);
+            if features != prior {
+                if cmd.has_switch(Some(&key)) != 0 {
+                    cmd.remove_switch(Some(&key));
+                }
+                cmd.append_switch_with_value(Some(&key), Some(&CefString::from(features.as_str())));
+            }
+        }
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(Start::new(self.state.clone()))
         }

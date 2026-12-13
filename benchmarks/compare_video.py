@@ -138,6 +138,7 @@ def validate(row):
     samples = row["samples"]
     if len(samples) != 6:
         raise ValueError("missing video samples")
+    proof(row)
     previous = None
     for s in samples:
         if (s["live"] is not True or s["rate"] != 1 or
@@ -297,6 +298,11 @@ def main():
              "Only cef-html-default is the default CEF mode.", "",
              "| Codec | Browser | Private MiB | vs 1.2.6 | vs 1.2.5C |",
              "|---|---|---:|---:|---:|"]
+    by_role = {}
+    timings = ["", "## Presented frames and process attribution", "",
+               "One line per eligible trial. The clock is HTML currentTime. "
+               "Role values are independent medians, so their sum may differ from the tree median.", ""]
+    output["role_mib"] = by_role
     complete = lower = True
     for codec in ("h264", "vp9"):
         data = encode(scratch / codec, codec)
@@ -320,13 +326,23 @@ def main():
                 finally:
                     save()
         values = summarize(rows, codec, digest, lanes)
+        by_role[codec] = {}
+        if "cef-beta3" in values and "cef-html-default" in values:
+            change = values["cef-html-default"] - values["cef-beta3"]
+            print(f"Default vs e23e5b1 {codec}: {change:+.2f} MiB ({100*change/values['cef-beta3']:+.2f}%)")
         complete &= len(values) == len(lanes)
         lower &= ("cef-html-default" in values and "1.2.6" in values and
                   values["cef-html-default"] < values["1.2.6"])
         for lane in lanes:
             if lane in values:
                 group = [r for r in rows if r["codec"] == codec and r["lane"] == lane]
-                print("ROLE-MiB", codec, lane, " ".join(f"{k}={v:.2f}" for k,v in profile(group).items()))
+                by_role[codec][lane] = profile(group)
+                detail = " ".join(f"{k}={v:.2f}" for k,v in by_role[codec][lane].items())
+                print("ROLE-MiB", codec, lane, detail)
+                timings += [f"### {codec} {lane}", "", f"Private MiB by role — {detail}", ""]
+                for r in group:
+                    timings.append(f"- #{r['repeat']} {proof(r)}, {r['presented_fps']:.2f} fps")
+                timings.append("")
             fmt = f"{values[lane]:.1f}" if lane in values else "UNMEASURED"
             diffs = [f"{(values[lane]/values[base]-1)*100:+.1f}%" if
                      lane.startswith("cef-") and lane in values and base in values else "—"
@@ -336,7 +352,7 @@ def main():
         raise SystemExit("browser binaries changed during trials")
     output.update(complete=complete, default_lower_both_codecs=lower)
     save()
-    report = "\n".join(lines) + "\n"
+    report = "\n".join(lines + timings) + "\n"
     print(report)
     (args.out / "video.md").write_text(report, encoding="utf-8")
     if "GITHUB_STEP_SUMMARY" in os.environ:

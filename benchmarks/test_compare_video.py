@@ -7,9 +7,11 @@ from compare_video import byte_range, serve, summarize, validate
 
 def recording():
     return {"codec": "vp9", "lane": "cef-html-default", "pid": 10, "repeat": 1,
+            "first_frame": {"id": "doc", "media": 0, "current": 0, "frames": 1,
+                            "width": 1280, "height": 720, "rate": 1, "wall": 0},
             "stream_sha256": "a" * 64, "samples": [
                 {"id": "doc", "live": True, "width": 1280, "height": 720, "rate": 1,
-                 "frames": i * 30, "total": i * 30, "dropped": 0, "media": i, "wall": i,
+                 "frames": i * 30, "total": i * 30, "dropped": 0, "media": i, "wall": i, "current": i,
                  "private_bytes": 300, "processes": [
                     {"pid": 10, "parent": 1, "image": "hwigoatrustcef.exe",
                      "private_bytes": 100, "working_set": 120},

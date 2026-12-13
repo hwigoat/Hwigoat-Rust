@@ -12,80 +12,106 @@ legacyCaption.setAttribute('aria-hidden','true');
 legacyCaption.querySelectorAll('button').forEach(b=>{b.disabled=true;b.tabIndex=-1;});
 // Render the new tab inside the already-isolated chrome view. No new
 // BrowserView, external font, image, script, network request or animation.
-const home=document.createElement('section');
-home.id='cefPreviewHome';
-home.hidden=true;
-home.setAttribute('aria-label','새 탭');
-const card=document.createElement('div');
-card.className='cef-home-card';
-const brand=document.createElement('div');
-brand.className='cef-home-brand';
-const mark=document.createElement('div');
-mark.className='cef-home-mark';
-mark.setAttribute('aria-hidden','true');
-mark.textContent='H';
-const channel=document.createElement('span');
-channel.className='cef-home-channel';
-channel.textContent='1.3.0 · 베타 후보';
-brand.append(mark,channel);
-const heading=document.createElement('h1');
-heading.textContent='Hwigoat Rust';
-const note=document.createElement('p');
-note.className='cef-home-note';
-note.textContent='검색하거나 웹 주소를 입력하세요.';
-const search=document.createElement('form');
-search.className='cef-home-search';
-const input=document.createElement('input');
-input.placeholder='Google 검색 또는 URL 입력';
-input.setAttribute('aria-label','새 탭 검색');
-input.autocomplete='off';
-input.spellcheck=false;
-input.className='field';
-const go=document.createElement('button');
-go.textContent='검색';
-go.type='submit';
-search.append(input,go);
-search.onsubmit=e=>{
-  e.preventDefault();
-  const value=input.value.trim();
-  if(!value)return;
-  input.value='';
-  send('navigate',value);
-};
-const actions=document.createElement('nav');
-actions.className='cef-home-actions';
-actions.setAttribute('aria-label','브라우저 바로가기');
-for(const [label,action] of [
-  ['탭 검색','open_tabs'],
-  ['북마크','open_bookmarks'],
-  ['방문 기록','open_history'],
-  ['다운로드','open_downloads'],
-  ['설정','panel']
-]){
-  const button=document.createElement('button');
-  button.type='button';
-  button.textContent=label;
-  button.onclick=()=>send(action);
-  actions.append(button);
+let homePage=null;
+function buildHome(){
+  const home=document.createElement('section');
+  home.id='cefPreviewHome';
+  home.hidden=true;
+  home.setAttribute('aria-label','새 탭');
+  const card=document.createElement('div');
+  card.className='cef-home-card';
+  const brand=document.createElement('div');
+  brand.className='cef-home-brand';
+  const mark=document.createElement('div');
+  mark.className='cef-home-mark';
+  mark.setAttribute('aria-hidden','true');
+  mark.textContent='H';
+  const channel=document.createElement('span');
+  channel.className='cef-home-channel';
+  channel.textContent='1.3.0 · 베타 후보';
+  brand.append(mark,channel);
+  const heading=document.createElement('h1');
+  heading.textContent='Hwigoat Rust';
+  const note=document.createElement('p');
+  note.className='cef-home-note';
+  note.textContent='검색하거나 웹 주소를 입력하세요.';
+  const search=document.createElement('form');
+  search.className='cef-home-search';
+  const input=document.createElement('input');
+  input.placeholder='Google 검색 또는 URL 입력';
+  input.setAttribute('aria-label','새 탭 검색');
+  input.autocomplete='off';
+  input.spellcheck=false;
+  input.className='field';
+  const go=document.createElement('button');
+  go.textContent='검색';
+  go.type='submit';
+  search.append(input,go);
+  search.onsubmit=e=>{
+    e.preventDefault();
+    const value=input.value.trim();
+    if(!value)return;
+    input.value='';
+    send('navigate',value);
+  };
+  const actions=document.createElement('nav');
+  actions.className='cef-home-actions';
+  actions.setAttribute('aria-label','브라우저 바로가기');
+  for(const [label,action] of [
+    ['탭 검색','open_tabs'],
+    ['북마크','open_bookmarks'],
+    ['방문 기록','open_history'],
+    ['다운로드','open_downloads'],
+    ['설정','panel']
+  ]){
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=label;
+    button.onclick=()=>send(action);
+    actions.append(button);
+  }
+  const privacy=document.createElement('p');
+  privacy.className='cef-home-privacy';
+  privacy.textContent='시크릿 탭은 일반 탭과 분리됩니다. 사이트와 네트워크 관리자는 활동을 볼 수 있으며, 이 후보판에서는 시크릿 다운로드를 지원하지 않습니다.';
+  privacy.hidden=true;
+  card.append(brand,heading,note,search,actions,privacy);
+  home.append(card);
+  document.body.append(home);
+  return {home,input,heading,note,actions,privacy,owner:null,isPrivate:null};
 }
-const privacy=document.createElement('p');
-privacy.className='cef-home-privacy';
-privacy.textContent='시크릿 탭은 일반 탭과 분리됩니다. 사이트와 네트워크 관리자는 활동을 볼 수 있으며, 이 후보판에서는 시크릿 다운로드를 지원하지 않습니다.';
-privacy.hidden=true;
-card.append(brand,heading,note,search,actions,privacy);
-home.append(card);
-document.body.append(home);
-let homeOwner=null;
-let homePrivate=false;
-window.renderState=function(s){
-  originalRender(s);
+function renderHome(s){
+  const visible=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview;
+  if(!homePage){
+    if(!visible)return;
+    homePage=buildHome();
+  }
+  const {home,input,heading,note,actions,privacy}=homePage;
+  const isPrivate=!!s.private_active;
+  if(homePage.owner!==s.active||homePage.isPrivate!==isPrivate){
+    input.value='';
+    homePage.owner=s.active;
+  }
+  home.hidden=!visible;
+  if(homePage.isPrivate===isPrivate)return;
+  homePage.isPrivate=isPrivate;
+  home.classList.toggle('cef-home-private',isPrivate);
+  heading.textContent=isPrivate?'시크릿 탭':'Hwigoat Rust';
+  note.textContent=isPrivate?'일반 탭과 분리된 검색 및 탐색':'검색하거나 웹 주소를 입력하세요.';
+  actions.hidden=isPrivate;
+  privacy.hidden=!isPrivate;
+}
+function renderRecovery(s){
   let recovery=document.getElementById('cefWorkRecovery');
+  if(s.fullscreen||s.private_active||!s.panel){
+    // Do not retain checkpoint labels or their click closures when hidden.
+    if(recovery)recovery.remove();
+    return;
+  }
   if(!recovery){
     recovery=document.createElement('div');recovery.id='cefWorkRecovery';
     recovery.style.cssText='position:fixed;right:12px;bottom:12px;max-width:420px;max-height:50vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);padding:8px;z-index:1000';
     document.body.append(recovery);
   }
-  recovery.hidden=!!s.fullscreen||!!s.private_active||!s.panel;
   const key=JSON.stringify([s.work_status,s.work_names]);
   if(recovery.dataset.key!==key){
     recovery.dataset.key=key;recovery.replaceChildren();
@@ -95,22 +121,17 @@ window.renderState=function(s){
       button.style.cssText='display:block;padding:6px;white-space:normal';button.onclick=()=>send('open_work',name);recovery.append(button);
     }
   }
-  const isPrivate=!!s.private_active;
-  if(homeOwner!==s.active||homePrivate!==isPrivate){
-    // A draft typed in one tab must never be displayed in another tab,
-    // especially across the regular/private boundary.
-    input.value='';
-    homeOwner=s.active;
-    homePrivate=isPrivate;
+}
+window.renderState=function(s){
+  originalRender(s);
+  renderHome(s);
+  renderRecovery(s);
+  // The shared settings renderer can re-enable disabled controls in a panel.
+  if(s.panel){
+    previewDisable();
+    const phase=document.getElementById('upgradePhase');
+    if(phase)phase.textContent='1.3.0 베타 후보 · 자동 업데이트 비활성화';
   }
-  home.hidden=!(s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview);
-  home.classList.toggle('cef-home-private',isPrivate);
-  heading.textContent=isPrivate?'시크릿 탭':'Hwigoat Rust';
-  note.textContent=isPrivate?'일반 탭과 분리된 검색 및 탐색':'검색하거나 웹 주소를 입력하세요.';
-  actions.hidden=isPrivate;
-  privacy.hidden=!isPrivate;
-  previewDisable();
-  const phase=document.getElementById('upgradePhase');if(phase)phase.textContent='1.3.0 베타 후보 · 자동 업데이트 비활성화';
   document.body.classList.toggle('cef-fullscreen',!!s.fullscreen);
   if(window.__hwigoatReadyAck!==true)send('ui_rendered');
 };

@@ -3,7 +3,7 @@
 //! scheme factory. The dedicated ChromeClient intercepts all its own requests.
 use cef::*;
 use cef::wrapper::stream_resource_handler::StreamResourceHandler;
-use std::{io::Write,sync::OnceLock};
+use std::io::Write;
 pub(super) const ORIGIN:&str="https://hwigoat.localhost";
 pub(super) const DOCUMENT:&str="https://hwigoat.localhost/chrome";
 pub(super) const COMMAND:&str="https://hwigoat.localhost/command";
@@ -16,27 +16,12 @@ pub(super) fn trace(line:&str){
         }
     }
 }
+#[cfg(test)]
+#[path = "embedded_chrome.rs"]
+mod embedded_chrome;
+
 pub(super) fn html()->&'static str {
-    static HTML:OnceLock<String>=OnceLock::new();
-    HTML.get_or_init(|| {
-        build_html(include_str!("../../browser/src/ui.html"))
-    })
-}
-fn build_html(source:&str)->String {
-        // Windows Git checkouts may use CRLF; normalize before matching the embedded UI markers.
-        let original=source.replace("\r\n","\n");
-        assert_eq!(original.matches("<script>\n'use strict';").count(),1);
-        assert_eq!(original.matches("</script></body></html>").count(),1);
-        original
-            .replace("default-src 'none'; script-src","default-src 'none'; connect-src 'self'; script-src")
-            .replacen("</style>",&format!("\n{}\n</style>",include_str!("chrome_public_beta.css")),1)
-            .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
-            .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))
-            .replace(
-                "시크릿 탭은 일반 프로필과 분리된 WebView2 InPrivate 모드를 사용합니다. 방문 기록·세션 복원에 저장되지 않습니다. 다운로드한 파일은 남으며 웹사이트 및 네트워크 관리자는 활동을 볼 수 있습니다.",
-                "시크릿 탭은 일반 탭과 쿠키 및 사이트 저장소를 공유하지 않으며, 방문 기록과 탭 복원에 남지 않습니다. 현재 CEF 개발판은 시크릿 탭 다운로드를 지원하지 않습니다. 웹사이트나 네트워크 관리자로부터 활동을 숨기지는 않습니다.",
-            )
-            .replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0 Public Beta")
+    include_str!(concat!(env!("OUT_DIR"), "/chrome.html"))
 }
 pub(super) fn trusted(frame:&Frame)->bool {
     frame.is_main()!=0 && CefString::from(&frame.url()).to_string()==DOCUMENT
@@ -90,7 +75,10 @@ mod tests{
     }
     #[test]fn embedded_ui_is_independent_of_checkout_line_endings(){
         let source=include_str!("../../browser/src/ui.html").replace("\r\n","\n");
-        assert_eq!(build_html(&source),build_html(&source.replace("\n","\r\n")));
+        assert_eq!(html(),embedded_chrome::build_html(&source));
+        assert_eq!(html(),embedded_chrome::build_html(&source.replace("\n","\r\n")));
+        assert!(!html().contains("reportTabGeometry"));
+        assert!(html().contains("paintDropPreview();"));
     }
     #[test]fn bundled_document_has_transport_and_security_policy(){
         let h=html();assert!(h.contains("connect-src 'self'"));assert!(h.contains("window.ipc=Object.freeze"));

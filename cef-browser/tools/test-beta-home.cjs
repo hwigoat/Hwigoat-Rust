@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function adapter(){
+function adapter(mount=true){
   const nodes = new Map();
   class Node {
     constructor(tag){
@@ -19,6 +19,7 @@ function adapter(){
       this.classList={values:new Set(),add: (...xs)=>xs.forEach(x=>this.classList.values.add(x)),
         toggle:(x,on)=>{if(on)this.classList.values.add(x);else this.classList.values.delete(x);}};
     }
+    remove(){nodes.delete(this.id);}
     set id(x){this._id=x;nodes.set(x,this);}
     get id(){return this._id;}
     setAttribute(k,v){this[k]=v;}
@@ -33,6 +34,8 @@ function adapter(){
   const document={body,createElement:x=>new Node(x),getElementById:x=>nodes.get(x)||null,querySelectorAll:()=>[]};
   const source=fs.readFileSync(path.join(__dirname,'../src/chrome_adapter.js'),'utf8');
   vm.runInNewContext(source,{document,window,send:(...args)=>commands.push(args)});
+  if(!mount)return {window,nodes};
+  window.renderState({active:1,blank:true});
   const home=nodes.get('cefPreviewHome');
   const [brand,heading,note,form,actions,privacy]=home.children[0].children;
   return {window,home,heading,form,input:form.children[0],actions,privacy,commands};
@@ -75,4 +78,24 @@ test('new tab does not overlap page, panel, fullscreen or download overlay',()=>
     a.window.renderState({active:1,...s});
     assert.equal(a.home.hidden,true);
   }
+});
+
+test('video and navigation allocate neither home nor the checkpoint list',()=>{
+  const {window,nodes}=adapter(false);
+  for(let i=0;i<5;i++)window.renderState({active:1,blank:false,work_names:['sensitive']});
+  assert.equal(nodes.has('cefPreviewHome'),false);
+  assert.equal(nodes.has('cefWorkRecovery'),false);
+  window.renderState({active:1,panel:true,private_active:true});
+  assert.equal(nodes.has('cefWorkRecovery'),false);
+  window.renderState({active:1,panel:true,work_names:['sample']});
+  assert.equal(nodes.get('cefWorkRecovery').children.length,2);
+  window.renderState({active:1,blank:false});
+  assert.equal(nodes.has('cefWorkRecovery'),false);
+  window.renderState({active:2,blank:true});
+  const first=nodes.get('cefPreviewHome');
+  assert.equal(first.hidden,false);
+  window.renderState({active:3,blank:false});
+  assert.equal(first.hidden,true);
+  window.renderState({active:4,blank:true});
+  assert.equal(nodes.get('cefPreviewHome'),first);
 });

@@ -54,7 +54,7 @@ jobs:
 
   desktop:
     needs: [source, integration]
-    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.control != 'true' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success') }}
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.control != 'true' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success' || needs.integration.result == 'failure') }}
     runs-on: windows-latest
     timeout-minutes: 18
     defaults:

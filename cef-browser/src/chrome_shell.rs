@@ -160,7 +160,7 @@ impl Chrome {
             json!({"id":id,"title":captions.get(&id).map(String::as_str).unwrap_or_else(||if t.url.as_str()==BLANK_TAB{"새 탭"}else{t.url.host_str().unwrap_or("사이트")}),"url":t.url.as_str(),"private":state.policy_private(id),"sleep":!t.resident&&t.url.as_str()!=BLANK_TAB,"muted":muted,"playing":false,"audio_unsupported":host.is_none(),"favicon":visuals.get(id).map(|v|v.favicon.as_str()).unwrap_or(""),"workflow":visuals.get(id).map(|v|v.workflow).unwrap_or("")})
         }).collect();
         let data=profile.as_ref().filter(|_|!private);
-        let shortcuts=data.map(|p|p.saved.shortcuts.clone()).unwrap_or_default();
+        let shortcuts=data.map(|p|p.saved.shortcuts.as_slice()).unwrap_or_default();
         let downloads=state.downloads.borrow();
         let dl:Vec<_>=if private||!(panel&&self.section.get()=="downloads"){vec![]}else{downloads.entries.iter().rev().map(|(&id,d)|{
             let status=match d.status{"Complete"=>"complete","Canceled"=>"cancelled","Interrupted"=>"interrupted","Paused"=>"paused",_=>"downloading"};
@@ -171,12 +171,16 @@ impl Chrome {
         let mut snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":false,"maximized":state.window.borrow().as_ref().is_some_and(|w|w.is_maximized()!=0),"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":state.recent_tab.get().is_some(),"native_download_preview":true,"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
-            "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.clone()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.clone()).unwrap_or_default(),
+            "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
         drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
-        snap["work_status"]=json!(state.work_status());
-        snap["work_names"]=json!(if private{vec![]}else{state.work_names()});
+        // Reading the work directory on every title, favicon, audio and
+        // download update is unnecessary. Only the visible panel consumes it.
+        if panel && !private && !full {
+            snap["work_status"]=json!(state.work_status());
+            snap["work_names"]=json!(state.work_names());
+        }
         let window=state.window.borrow().clone();
         let content=state.content.borrow().clone();
         if let (Some(window),Some(content))=(window,content){
@@ -203,8 +207,8 @@ impl Chrome {
         if self.ready.get(){
             let s=snap.to_string();
             if self.last.borrow().as_str()!=s{
-                self.last.replace(s.clone());
                 self.js(&format!("window.renderState?.({s})"));
+                self.last.replace(s);
             }
         }
     }
