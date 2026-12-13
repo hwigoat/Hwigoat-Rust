@@ -1,0 +1,332 @@
+body.cef-integrated.future-glass {
+  --frame: #101215;
+  --toolbar: #1b1e22;
+  --field: #101215;
+  --panel: #15181c;
+  --hover: #34383e;
+  --text: #f6f8fa;
+  --muted: #c2c9d0;
+  --line: #393f46;
+  --accent: #e7effa;
+  --tab-active: var(--toolbar);
+  --tab-idle: #14171a;
+  --button-text: #101215;
+  --knob: #101215;
+  color-scheme: dark;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', 'Noto Sans CJK KR', sans-serif;
+}
+body.future-glass .strip {
+  background: linear-gradient(#181a1e, #111316);
+  box-shadow: inset 0 1px #ffffff12;
+}
+body.future-glass .tab.active {
+  background: linear-gradient(#2b3036, #1b1e22);
+  box-shadow: inset 0 1px #ffffff30;
+}
+body.future-glass .toolbar {
+  box-shadow: inset 0 -1px #ffffff10;
+}
+body.future-glass .toolbar form {
+  border: 1px solid #ffffff19;
+  border-radius: 11px;
+}
+body.future-glass #address::placeholder {
+  color: var(--muted);
+}
+body.future-glass #glassToggle {
+  background: var(--text);
+  color: #161a20;
+}
+body.future-glass #cefPreviewHome:not(.cef-home-private) {
+  display: none;
+}
+#fgHome[hidden],
+#fgHome [hidden],
+#fgHome.fg-browsing .fg-center,
+#fgHome.fg-browsing footer {
+  display: none !important;
+}
+#fgHome {
+  height: calc(100dvh - 88px);
+  display: flex;
+  isolation: isolate;
+  padding: 0 6px 6px 0;
+  overflow: hidden;
+  background: linear-gradient(115deg, #1a1c20, #121519 65%);
+  color: #f8fafc;
+  --ink: #e2e7ed;
+}
+body:has(#quick:not([hidden])) #fgHome {
+  height: calc(100dvh - 118px);
+}
+body:has(#fgHome:not([hidden])) {
+  overflow: hidden;
+}
+body:has(#fgHome:not([hidden])) #suggestions:not([hidden]) {
+  position: absolute;
+  z-index: 10;
+  width: 100%;
+}
+#fgHome :focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+#fgHome svg {
+  stroke-width: 1.55;
+}
+.fg-rail {
+  display: flex;
+  flex: 0 0 78px;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 0 10px;
+  color: #ccd2db;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.fg-rail .fg-mark {
+  width: 30px;
+  height: 30px;
+  fill: #f1f4f8;
+  stroke: none;
+  filter: drop-shadow(0 1px 3px #0006);
+  margin: 1px 0 23px;
+}
+.fg-rail button {
+  position: relative;
+  flex: 0 0 56px;
+  width: 58px;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  border-radius: 13px;
+  border: 1px solid transparent;
+}
+.fg-rail button svg {
+  height: 21px;
+  width: 21px;
+}
+.fg-rail button:hover {
+  color: white;
+  background: #ffffff12;
+}
+.fg-rail button[aria-current] {
+  color: #fff;
+  background: linear-gradient(#ffffff21, #ffffff0f);
+  border-color: #ffffff14;
+  box-shadow:
+    inset 0 1px #ffffff10,
+    0 3px 8px #0002;
+}
+.fg-rail button[aria-current]::before {
+  content: '';
+  position: absolute;
+  inset: 18px auto 18px -9px;
+  width: 2px;
+  border-radius: 2px;
+  background: #e0e7f2;
+}
+.fg-rail button:last-child {
+  margin-top: auto;
+}
+.fg-scene {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background-color: #202833;
+  background-size: cover;
+  background-position: 50% 54%;
+  box-shadow:
+    inset 0 0 0 1px #ffffff24,
+    inset 0 1px #ffffff24,
+    0 0 0 1px #050607;
+}
+#fgHome:not([hidden]) .fg-scene {
+  background-image:
+    linear-gradient(180deg, #10151d17, transparent 67%, #080e18a3),
+    url('https://hwigoat.localhost/fjord.webp');
+}
+.fg-center {
+  position: absolute;
+  left: 50%;
+  top: 43%;
+  width: min(586px, 84%);
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 25px;
+}
+.fg-center h1 {
+  margin: 0;
+  font:
+    550 clamp(36px, 4.5vw, 60px) / 1.16 'Segoe UI Variable Display',
+    'Segoe UI',
+    Arial,
+    sans-serif;
+  color: white;
+  text-shadow:
+    0 2px 15px #0b101980,
+    0 1px 3px #11182747;
+  letter-spacing: -0.055em;
+}
+.fg-center form {
+  width: 100%;
+  height: 62px;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 8px 10px 8px 22px;
+  border-radius: 19px;
+  border: 1px solid #ffffff66;
+  border-top-color: #ffffffab;
+  border-bottom-color: #ffffff4f;
+  background: linear-gradient(112deg, #19212ed9, #2a303aba 67%, #272932ce);
+  backdrop-filter: blur(24px) saturate(115%);
+  box-shadow:
+    inset 0 1px 1px #ffffff20,
+    inset 0 -1px 1px #0004,
+    0 14px 40px #090e1a47,
+    0 2px 8px #090e1a30;
+}
+.fg-center form:focus-within {
+  outline: 2px solid white;
+  outline-offset: 3px;
+}
+.fg-center form > svg {
+  width: 22px;
+  height: 22px;
+}
+#fgHome .fg-center input {
+  background: none;
+  border: 0;
+  outline: none;
+  color: white;
+  font-size: 16px;
+  line-height: 1.5;
+  padding: 0;
+  min-width: 0;
+  flex: 1;
+  letter-spacing: -0.02em;
+}
+.fg-center input::placeholder {
+  color: #f4f6fa;
+  opacity: 1;
+}
+.fg-center button {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid #ffffff26;
+  background: linear-gradient(#ffffff21, #ffffff10);
+  color: #fff;
+}
+.fg-center button:hover {
+  background: #ffffff29;
+}
+.fg-center button svg {
+  width: 21px;
+  height: 21px;
+}
+.fg-scene footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: absolute;
+  inset: auto 26px 21px;
+  color: #e0e4eb;
+  text-shadow: 0 1px 4px #000;
+  font:
+    500 12px 'Segoe UI',
+    Arial,
+    sans-serif;
+  letter-spacing: 0.025em;
+}
+.fg-scene footer span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.fg-scene footer span:last-child {
+  text-transform: uppercase;
+  letter-spacing: 0.19em;
+  font-size: 10px;
+  color: #d1d6df;
+}
+#fgHome.fg-idle .fg-center form {
+  backdrop-filter: none;
+  background: #242c38;
+}
+@media (max-height: 580px) {
+  .fg-rail {
+    gap: 3px;
+    padding: 8px 0;
+  }
+  .fg-rail .fg-mark {
+    margin: 0 0 6px;
+  }
+  .fg-rail button {
+    flex-basis: 48px;
+    gap: 1px;
+  }
+  .fg-center {
+    gap: 14px;
+  }
+}
+@media (max-width: 640px), (max-height: 435px) {
+  .fg-rail {
+    flex-basis: 52px;
+  }
+  .fg-rail button {
+    width: 40px;
+    flex-basis: 38px;
+  }
+  .fg-rail button span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .fg-center form {
+    height: 52px;
+    gap: 8px;
+    padding: 6px 7px 6px 14px;
+  }
+  #fgHome .fg-center input {
+    font-size: 14px;
+  }
+  .fg-scene footer span:last-child {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #fgHome *,
+  body.future-glass .tab {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  #fgHome .fg-center form {
+    background: #111820;
+    backdrop-filter: none;
+  }
+  .fg-center h1,
+  .fg-scene footer span {
+    background: #111820;
+    padding: 5px 10px;
+    border-radius: 8px;
+  }
+}
+@media (forced-colors: active) {
+  #fgHome .fg-center form,
+  .fg-rail button[aria-current] {
+    border: 2px solid CanvasText;
+  }
+  #fgHome:not([hidden]) .fg-scene {
+    background-image: none;
+  }
+}

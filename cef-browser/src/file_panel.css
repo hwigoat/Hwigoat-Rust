@@ -1,0 +1,316 @@
+/* The list is opaque. Only the stationary edge is translucent. No per-row filters. */
+#fgFiles {
+  --gutter: 24px;
+  --columns: minmax(0, 1fr) 14% 21% 15%;
+  position: absolute;
+  inset: 6% max(4%, 18px);
+  max-width: 1020px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #ffffff3d;
+  border-top-color: #ffffff73;
+  border-radius: 20px;
+  box-shadow:
+    0 18px 60px #03071166,
+    inset 0 1px #ffffff12;
+  background: linear-gradient(135deg, #202630f6, #12161bf2);
+  font:
+    14px 'Segoe UI Variable',
+    'Segoe UI',
+    'Noto Sans CJK KR',
+    'Malgun Gothic',
+    sans-serif;
+  color: #f3f5f9;
+}
+#fgFiles button {
+  border-radius: 9px;
+  padding: 8px;
+  gap: 8px;
+}
+#fgFiles header,
+#fgFiles .fl-tools,
+#fgFiles .fl-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 var(--gutter);
+  flex: none;
+}
+#fgFiles header {
+  height: 78px;
+}
+#fgFiles h2 {
+  margin: 0;
+  font-weight: 600;
+  font-size: 21px;
+  letter-spacing: -0.05em;
+}
+#fgFiles header span {
+  font-size: 11px;
+  color: #d2d9e3;
+  border: 1px solid #ffffff30;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+#fgFiles #filesPick {
+  margin-left: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  background: #edf2fa;
+  color: #1a2029;
+}
+#fgFiles #filesPick:hover {
+  background: white;
+}
+#fgFiles #filesPick:focus-visible {
+  outline-color: #172136;
+}
+#fgFiles .fl-tools {
+  gap: 5px;
+  padding-bottom: 17px;
+}
+#fgFiles .fl-tools button {
+  border: 1px solid #ffffff1f;
+  background: #ffffff07;
+}
+#fgFiles .fl-tools button:hover {
+  background: #ffffff18;
+}
+#filesLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0 8px;
+  font-weight: 550;
+}
+#fgFiles label {
+  margin-left: auto;
+  border: 1px solid #ffffff30;
+  background: #0d1219a8;
+  border-radius: 10px;
+  padding: 0 12px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  width: min(46%, 295px);
+  color: #c2ccda;
+}
+#fgFiles label:focus-within {
+  border-color: #f2f5fc;
+}
+#fgFiles #filesQuery {
+  height: 35px;
+  flex: 1;
+  font-size: 13px;
+  border: 0;
+  background: none;
+  min-width: 0;
+  color: white;
+  outline: none;
+}
+#filesQuery::placeholder {
+  color: #ced4dd;
+}
+#fgFiles .fl-cols,
+.fl-row {
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  padding: 0 var(--gutter);
+}
+#fgFiles .fl-cols {
+  height: 36px;
+  flex: none;
+  border-block: 1px solid #ffffff18;
+  background: #0c111747;
+  padding-right: calc(var(--gutter) + 9px);
+}
+#fgFiles .fl-cols button {
+  padding: 6px 0;
+  color: #c2cbd7;
+  justify-content: flex-start;
+  font-size: 12px;
+}
+#fgFiles .fl-cols button:last-child {
+  justify-content: flex-end;
+}
+#fgFiles .fl-cols button::after {
+  content: attr(data-order);
+}
+.fl-middle {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #191e25;
+}
+#filesEmpty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  text-align: center;
+  color: #c1cbd8;
+  font-size: 13px;
+  padding: 16px;
+  pointer-events: none;
+}
+#filesEmpty strong {
+  font-size: 17px;
+  color: #f5f7fb;
+  font-weight: 500;
+}
+#filesEmpty svg {
+  width: 46px;
+  height: 46px;
+  stroke-width: 1.2;
+  margin-bottom: 8px;
+}
+#filesList {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+#filesList > div {
+  position: relative;
+  contain: layout style;
+}
+#fgFiles #filesList:focus-visible {
+  outline: 1px solid #bcd9ff78;
+  outline-offset: -1px;
+}
+.fl-row {
+  position: absolute;
+  height: 40px;
+  left: 0;
+  right: 0;
+  cursor: default;
+  font-size: 13px;
+  contain: strict;
+  border-bottom: 1px solid #ffffff09;
+  color: #c4cedb;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.fl-row > span,
+.fl-row bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fl-row > span:first-child {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  color: #f2f5fa;
+  padding-right: 16px;
+  font-size: 14px;
+}
+.fl-row > span:last-child {
+  text-align: right;
+}
+.fl-dir {
+  cursor: pointer;
+}
+.fl-dir svg {
+  color: #b9d7f4;
+  fill: #b9d7f42b;
+}
+.fl-file svg {
+  color: #adb7c6;
+}
+.fl-row:hover {
+  background: #ffffff0c;
+}
+.fl-row[aria-selected='true'] {
+  background: #344353;
+  color: #f2f5fa;
+}
+#filesList:focus .fl-row[aria-selected='true'] {
+  box-shadow: inset 3px 0 #c4ddfd;
+}
+#fgFiles .fl-foot {
+  min-height: 42px;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #c4cfde;
+  border-top: 1px solid #ffffff16;
+}
+#fgFiles #filesStop {
+  color: white;
+  border: 1px solid #ffffff40;
+  padding: 4px 8px;
+}
+#fgHome.fg-idle #fgFiles {
+  background: #1b222b;
+  backdrop-filter: none;
+}
+@media (max-width: 875px), (max-height: 635px) {
+  #fgFiles {
+    inset: 12px;
+    --gutter: 16px;
+  }
+  #fgFiles header {
+    height: 60px;
+  }
+  #fgFiles .fl-tools {
+    padding-bottom: 10px;
+  }
+  #fgFiles .fl-foot span + span {
+    display: none;
+  }
+}
+@media (max-width: 670px) {
+  #fgFiles {
+    --columns: minmax(0, 1fr) 24%;
+    font-size: 12px;
+    --gutter: 11px;
+    inset: 5px;
+  }
+  #fgFiles h2 {
+    font-size: 16px;
+  }
+  #fgFiles header span,
+  .fl-row > span:nth-child(2),
+  .fl-row > span:nth-child(3),
+  #fgFiles .fl-cols button:nth-child(2),
+  #fgFiles .fl-cols button:nth-child(3) {
+    display: none;
+  }
+  #fgFiles #filesPick {
+    padding: 6px 8px;
+  }
+  #fgFiles .fl-tools {
+    flex-wrap: wrap;
+  }
+  #filesLabel {
+    max-width: 60%;
+  }
+  #fgFiles label {
+    width: 100%;
+  }
+  #filesEmpty svg {
+    display: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  #fgHome #fgFiles {
+    background: #151a20;
+    backdrop-filter: none;
+  }
+}
+@media (forced-colors: active) {
+  .fl-row[aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

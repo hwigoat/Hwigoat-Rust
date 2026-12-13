@@ -80,7 +80,7 @@ function buildHome(){
   return {home,input,heading,note,actions,privacy,owner:null,isPrivate:null};
 }
 function renderHome(s){
-  const visible=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview;
+  const visible=s.blank&&!s.panel&&!s.fullscreen&&!s.download_preview&&(!s.future_glass||s.private_active);
   if(!homePage){
     if(!visible)return;
     homePage=buildHome();
@@ -124,6 +124,19 @@ function renderRecovery(s){
 }
 window.renderState=function(s){
   originalRender(s);
+  if(s.panel){
+    const toggle=document.getElementById('glassToggle');
+    if(toggle){
+      toggle.disabled=!!s.private_active;
+      toggle.setAttribute('aria-pressed',String(!!s.future_glass));
+      toggle.textContent='휘고트 더 퓨처글래스'+(s.future_glass?' · 켜짐':'');
+    }
+  }
+  // Optional code, style and image never enter an unselected renderer.
+  if(window.hwGlass){
+    if(s.future_glass)window.hwGlass.sync(s);
+    else {window.hwGlass.dispose();delete window.hwGlass;}
+  }
   renderHome(s);
   renderRecovery(s);
   // The shared settings renderer can re-enable disabled controls in a panel.

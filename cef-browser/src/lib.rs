@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 
+#[cfg(any(test, feature = "cef-preview"))]
+mod local_files;
 #[cfg(feature = "cef-preview")]
 mod launch;
 #[cfg(feature = "cef-preview")]

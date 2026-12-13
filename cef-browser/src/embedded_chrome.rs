@@ -4,6 +4,7 @@ pub fn build_html(source: &str) -> String {
     let mut original = source.replace("\r\n", "\n");
     assert_eq!(original.matches("<script>\n'use strict';").count(),1);
     assert_eq!(original.matches("</script></body></html>").count(),1);
+    assert_eq!(original.matches(r#"<button data-a="theme">테마 전환</button>"#).count(), 1);
     // Geometry IPC is discarded by chrome_transport.js. Avoid forced
     // layout and per-tab JSON in CEF while keeping local drag feedback.
     let start = original.find("function reportTabGeometry(){").expect("tab geometry start");
@@ -14,7 +15,9 @@ pub fn build_html(source: &str) -> String {
     original
         .replace("reportTabGeometry();paintDropPreview();","paintDropPreview();")
         .replace("renderUpgrade(s);", "if(s.panel)renderUpgrade(s);")
-        .replace("default-src 'none'; script-src","default-src 'none'; connect-src 'self'; script-src")
+        .replace("default-src 'none'; script-src","default-src 'none'; connect-src 'self'; img-src https://hwigoat.localhost/fjord.webp; script-src")
+        .replace(r#"<button data-a="theme">테마 전환</button>"#,
+            r#"<button data-a="theme">테마 전환</button><button id="glassToggle" data-a="future_glass" aria-pressed="false" title="Hwigoat The Future Glass">휘고트 더 퓨처글래스</button>"#)
         .replacen("</style>",&format!("\n{}\n</style>",include_str!("chrome_public_beta.css")),1)
         .replace("<script>\n'use strict';", &format!("<script>\n'use strict';\n{}\n",include_str!("chrome_transport.js")))
         .replace("</script></body></html>", &format!("\n{}\n</script></body></html>",include_str!("chrome_adapter.js")))

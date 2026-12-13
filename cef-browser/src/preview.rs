@@ -2047,6 +2047,7 @@ wrap_window_delegate! {
             }
         }
         fn on_window_activation_changed(&self,_window:Option<&mut Window>,active:i32){
+            if let Some(c)=self.state.chrome.borrow().as_ref(){c.glass_activity(active!=0);}
             if active==0 {self.state.dismiss_recent_downloads();}
             if active!=0&&self.state.fixture_origin.is_none(){
                 if let Some(id)=self.state.active_tab(){tab_visual::check_workflow(&self.state,id);}

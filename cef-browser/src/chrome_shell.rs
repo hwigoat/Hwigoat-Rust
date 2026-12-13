@@ -5,7 +5,11 @@ use serde_json::{Value,json};
 use std::{cell::{Cell,RefCell},rc::Weak};
 use crate::{BLANK_TAB,typed_address,web_address};
 
+#[path = "future_glass.rs"]
+mod glass;
+
 pub(super) struct Chrome {
+    glass: glass::Glass,
     pub view: BrowserView,
     panel: Panel,
     caption: RefCell<Option<NativeCaption>>,
@@ -28,7 +32,7 @@ impl Chrome {
         let mut delegate=ChromePanel::new(height.clone());
         let panel=panel_create(Some(&mut delegate))?;
         panel.set_to_fill_layout();
-        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
+        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light && !glass::enabled(p));
         let color=if light{0xFFDEE5F0}else{0xFF000000};
         panel.set_background_color(color);
         window.set_background_color(color);
@@ -43,10 +47,10 @@ impl Chrome {
         let mut base=View::from(&panel);
         window.add_child_view(Some(&mut base));
         layout.set_flex_for_view(Some(&mut base),0);
-        Some(Self{view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
+        Some(Self{glass:glass::Glass::default(),view,panel,caption:RefCell::new(None),height,section:Cell::new("appearance"),drawer:Cell::new(0),ready:Cell::new(false),rendered:Cell::new(false),focus_pending:Cell::new(false),diagnostic_tab_close_point:Cell::new(None),loading_tab:Cell::new(None),nav_epoch:Cell::new(0),last:RefCell::new(String::new()),syncing:Cell::new(false),notice:RefCell::default()})
     }
     pub(super) fn install_caption(&self,state:&Shared<State>,window:&Window)->bool{
-        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light);
+        let light=state.profile.borrow().as_ref().is_some_and(|p|p.saved.light && !glass::enabled(p));
         let Some(caption)=NativeCaption::install(state,window,light)else{return false;};
         self.caption.replace(Some(caption));
         true
@@ -150,6 +154,7 @@ impl Chrome {
         let raw=tabs.get(active).map(|t|t.url.as_str()).unwrap_or(BLANK_TAB);
         let blank=raw==BLANK_TAB&&self.loading_tab.get()!=Some(active);
         let profile=state.profile.borrow();
+        let glass=profile.as_ref().is_some_and(glass::enabled);
         let panel=state.panel.section.get().is_some();
         let full=state.manual_fullscreen.get()||state.page_fullscreen.get().is_some();
         if panel || full || state.recent_tab.get()!=Some(active) { state.hide_recent(); }
@@ -174,6 +179,10 @@ impl Chrome {
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
+        if glass {
+            snap["future_glass"]=json!(true);
+            snap["light"]=json!(false);
+        }
         drop(downloads);drop(visuals);drop(profile);drop(views);drop(captions);drop(tabs);
         // Reading the work directory on every title, favicon, audio and
         // download update is unnecessary. Only the visible panel consumes it.
@@ -205,6 +214,7 @@ impl Chrome {
             snap["download_preview"]=json!(state.recent_tab.get().is_some());
         }
         if self.ready.get(){
+            self.prepare_glass(state,glass,&mut snap);
             let s=snap.to_string();
             if self.last.borrow().as_str()!=s{
                 self.js(&format!("window.renderState?.({s})"));
@@ -220,10 +230,14 @@ impl Chrome {
         let id=m.get("id").and_then(Value::as_u64).unwrap_or(0);
         if value.len()>16384{return;}
         let active=state.active_tab().unwrap_or(0);
+        if action.starts_with("files_"){
+            self.file_action(state,action,value,id);
+            return;
+        }
         let target=if id==0{active}else{id};
         match action{
             "open_work"=>{state.open_work(value);},
-            "ready"=>{chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
+            "ready"=>{self.glass.reset();chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
@@ -300,12 +314,15 @@ impl Chrome {
                 let ids:Vec<_>=state.tabs.borrow().iter().map(|(id,_)|id).collect();
                 if !ids.is_empty(){let i=ids.iter().position(|&id|id==active).unwrap_or(0);let next=match action{"next_tab"=>(i+1)%ids.len(),"previous_tab"=>(i+ids.len()-1)%ids.len(),_=>value.parse::<usize>().ok().and_then(|n|if n==9{Some(ids.len()-1)}else{n.checked_sub(1)}).unwrap_or(i)};if let Some(&id)=ids.get(next){state.select(id);}}
             },
+            "back" if self.files_open()=>self.js("window.hwGlass?.files?.back()"),
             "back"=>state.act(Action::Back),"forward"=>state.act(Action::Forward),"reload"=>state.act(Action::Reload),"home"=>state.act(Action::Home),
             "focus_address"=>state.act(Action::FocusAddress),
             "fullscreen"=>if state.page_fullscreen.get().is_some(){state.act(Action::ExitPageFullscreen)}else{state.act(Action::BrowserFullscreen)},
             "open_video_engine"=>state.act(Action::Pip),
             "bookmark"=>state.act(Action::BookmarkActive),
-            "theme"=>state.act(Action::ToggleTheme),
+            "future_glass" if !state.policy_private(active) && state.panel.section.get().is_some()=>self.toggle_glass(state),
+            "theme" if self.glass.enabled() && !state.policy_private(active)=>self.toggle_glass(state),
+            "theme" if !self.glass.enabled()=>state.act(Action::ToggleTheme),
             "panel"=>state.act(Action::Panel(Section::Settings)),
             "panel_close"=>state.act(Action::ClosePanel),
             "open_tabs"=>self.show_page(state,"tabs","tabSearchSection"),
@@ -387,7 +404,7 @@ impl Chrome {
                 }
             },
             "detach_tab"=>{if state.detach_tab(target){self.notice.borrow_mut().clear();}else{self.notice.replace("현재 탭은 분리할 수 없습니다. 기존 탭을 유지했습니다.".into());}},
-            // No external process launch, updater, filesystem, arbitrary script, or network command.
+            // No external process launch, updater, arbitrary path, script, or network command.
             _=>{}
         }
         self.sync(state);
@@ -421,23 +438,24 @@ wrap_request_handler! {
             let from=initiator.map(ToString::to_string).unwrap_or_default();
             let document=navigation!=0&&download==0&&address==chrome_bridge::DOCUMENT&&method=="GET";
             let command=main&&browser_id>=0&&navigation==0&&download==0&&method=="GET"&&(from==chrome_bridge::ORIGIN||from==format!("{}/",chrome_bridge::ORIGIN));
-            let raw=if command{chrome_bridge::decode_command(&address)}else{None};
+            let image=command && address==glass::LANDSCAPE;
+            let raw=if command && !image{chrome_bridge::decode_command(&address)}else{None};
             // The dedicated client is the only authority to serve the document.
             // The initial navigation may not yet have an associated frame.
             if document{chrome_bridge::trace("request: embedded document");}
-            else if raw.is_none(){chrome_bridge::trace("request: denied");}
-            Some(ChromeResources::new(browser_id,document,raw))
+            else if !image && raw.is_none(){chrome_bridge::trace("request: denied");}
+            Some(ChromeResources::new(browser_id,document,raw,image))
         }
     }
 }
 wrap_resource_request_handler! {
-    struct ChromeResources { browser_id:i32,document:bool,raw:Option<String> }
+    struct ChromeResources { browser_id:i32,document:bool,raw:Option<String>,image:bool }
     impl ResourceRequestHandler {
         // cef-rs defaults this callback to RV_CANCEL, unlike the CEF C++
         // default. Explicitly continue ONLY requests admitted by ChromeRequests.
         // The default network loader remains disabled in all cases.
         fn on_before_resource_load(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>,_callback:Option<&mut Callback>)->ReturnValue{
-            if self.document||self.raw.is_some(){
+            if self.document||self.image||self.raw.is_some(){
                 if self.document{chrome_bridge::trace("resource: admitted document");}
                 ReturnValue::CONTINUE
             }else{
@@ -451,6 +469,7 @@ wrap_resource_request_handler! {
                 chrome_bridge::trace(if handler.is_some(){"resource: document response created"}else{"resource: document response creation failed"});
                 return handler;
             }
+            if self.image {return glass::landscape();}
             if let Some(raw)=self.raw.as_ref(){
                 if let Some(ack)=chrome_bridge::command_ack(){
                     let mut task=ChromeAction::new(self.browser_id,raw.clone());
@@ -495,11 +514,11 @@ mod resource_tests{
     #[test]
     fn admitted_chrome_requests_continue_and_unknown_requests_fail_closed(){
         // Exercise the actual generated CEF handler callback, not a mock policy.
-        let document=ChromeResources::new(-1,true,None);
+        let document=ChromeResources::new(-1,true,None,false);
         assert_eq!(document.on_before_resource_load(None,None,None,None),ReturnValue::CONTINUE);
-        let command=ChromeResources::new(1,false,Some(r#"{"action":"ready","value":"","id":0}"#.into()));
+        let command=ChromeResources::new(1,false,Some(r#"{"action":"ready","value":"","id":0}"#.into()),false);
         assert_eq!(command.on_before_resource_load(None,None,None,None),ReturnValue::CONTINUE);
-        let denied=ChromeResources::new(1,false,None);
+        let denied=ChromeResources::new(1,false,None,false);
         assert_eq!(denied.on_before_resource_load(None,None,None,None),ReturnValue::CANCEL);
     }
 }
