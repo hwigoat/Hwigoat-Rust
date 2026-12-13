@@ -19,8 +19,24 @@ jobs:
       - id: compare
         name: Compare all application and packaging inputs with the measured build
         shell: bash
+        env:
+          SOURCE_JOB: ${{ contains(github.event.head_commit.message, '[sdk-only]') }}
         run: |
           set -euo pipefail
+          # A source-only SDK experiment uses the immutable e23e5b1 DLL.
+          # Do not rebuild or cancel the integration run for that experiment.
+          if [[ "${SOURCE_JOB,,}" == "true" ]]; then
+            git diff --quiet 6a005ead35eae32c9ceafece756302dd40ae0fe9 HEAD -- . \
+            ':(exclude).github/workflows/v130-work-desktop.yml' \
+            ':(exclude).github/workflows/v130-beta3-shell.yml' \
+            ':(exclude)benchmarks/prepare-codec-builder.ps1' \
+            ':(exclude)benchmarks/stage-local-codecs.ps1' \
+            ':(exclude)cef-browser/tools/build-codec-sdk.py' \
+            ':(exclude)benchmarks/test_codec_build.py' \
+            ':(exclude)cef-browser/docs/CODECS.md' || exit 1
+            echo "control=source-only" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Only diagnostics changed, so test the exact old DLL against both SDKs.
           if git diff --quiet 6fae1de0f13457e149fd828d776b74a0cbf27ead HEAD -- . \
             ':(exclude).github/workflows/v130-work-desktop.yml' \
@@ -46,7 +62,7 @@ jobs:
 
   integration:
     needs: source
-    if: needs.source.outputs.reuse == 'false'
+    if: needs.source.outputs.reuse == 'false' && !contains(github.event.head_commit.message, '[sdk-only]')
     uses: ./.github/workflows/v130-beta3-shell.yml
     permissions:
       contents: read
@@ -54,7 +70,7 @@ jobs:
 
   desktop:
     needs: [source, integration]
-    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.control != 'true' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success' || needs.integration.result == 'failure') }}
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.source.outputs.control == '' && (needs.source.outputs.reuse == 'true' || needs.integration.result == 'success' || needs.integration.result == 'failure') }}
     runs-on: windows-latest
     timeout-minutes: 18
     defaults:
@@ -74,7 +90,7 @@ jobs:
         run: |
           ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
       - uses: actions/download-artifact@v4
-        if: needs.source.outputs.reuse == 'false'
+        if: needs.source.outputs.reuse == 'false' && !contains(github.event.head_commit.message, '[sdk-only]')
         with:
           name: Work-1.3.0-Windows-x64-UNSIGNED-diagnostics-only
           path: bench-cef
@@ -159,6 +175,57 @@ jobs:
         if: always()
         with:
           name: Beta3-official-CEF-compare
+          path: video-results/
+          if-no-files-found: warn
+
+
+  work-source-codecs:
+    # Opt in per commit to avoid repeating a full Chromium build. Never upload
+    # the locally built SDK or redistribute any of its binaries.
+    if: github.ref == 'refs/heads/verify/v1.3.0-work-integration' && github.event.repository.private == false && needs.source.outputs.control == 'source-only'
+    needs: source
+    runs-on: windows-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check local codec settings and release receipt requirements
+        run: python -m unittest discover -s benchmarks -p test_codec_build.py -v
+      - name: Check standard hosted runner and Windows SDK prerequisites
+        run: ./benchmarks/prepare-codec-builder.ps1
+      - name: Compile Chromium 158.0.8127.108 and CEF 158.0.7 with proprietary codecs
+        run: python -u cef-browser/tools/build-codec-sdk.py "$env:CODEC_ROOT" --build
+      - name: Recover the same hash-pinned application DLL for the SDK-only test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
+      - name: Stage the entire locally built SDK and its matching sandbox bootstrap
+        run: ./benchmarks/stage-local-codecs.ps1
+      - name: Install hash-pinned public 1.2.6 in a disposable test root
+        run: ./benchmarks/install-baseline.ps1
+      - name: Install hash-pinned 1.2.5C in a separate test root
+        run: ./benchmarks/install-baseline.ps1 -Historical
+      - name: Measure both codecs separately on a single desktop
+        run: |
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator digest check failed' }
+          python benchmarks/compare_video.py --rc "$env:BENCH_RC" --historical "$env:HISTORICAL_EXE" --cef "$env:CODEC_BROWSER" --out video-results --scratch (Join-Path $env:RUNNER_TEMP 'video-trials')
+          if ($LASTEXITCODE -ne 0) { throw 'Video proof incomplete or default memory did not decrease for both codecs' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Source-CEF-video-evidence-only
           path: video-results/
           if-no-files-found: warn
 

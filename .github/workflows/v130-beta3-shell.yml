@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: hwigoat-beta3-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/verify/v1.3.0-work-integration' }}
 jobs:
   adapter-tests:
     runs-on: ubuntu-latest
@@ -416,54 +416,6 @@ jobs:
         if: always()
         with:
           name: Work-video-process-trees
-          path: video-results/
-          if-no-files-found: warn
-
-  work-source-codecs:
-    # Opt in per commit to avoid repeating a full Chromium build. Never upload
-    # the locally built SDK or redistribute any of its binaries.
-    if: github.ref == 'refs/heads/verify/v1.3.0-work-integration' && github.event.repository.private == false && contains(github.event.head_commit.message, '[codec-source]')
-    needs: adapter-tests
-    runs-on: windows-2025
-    timeout-minutes: 360
-    permissions:
-      contents: read
-      actions: read
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Check standard hosted runner and Windows SDK prerequisites
-        run: ./benchmarks/prepare-codec-builder.ps1
-      - name: Compile Chromium 158.0.8127.108 and CEF 158.0.7 with proprietary codecs
-        run: python -u cef-browser/tools/build-codec-sdk.py "$env:CODEC_ROOT" --build
-      - name: Recover the same hash-pinned application DLL for the SDK-only test
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./benchmarks/fetch-beta3.ps1 -Destination bench-cef
-      - name: Stage the entire locally built SDK and its matching sandbox bootstrap
-        run: ./benchmarks/stage-local-codecs.ps1
-      - name: Install hash-pinned public 1.2.6 in a disposable test root
-        run: ./benchmarks/install-baseline.ps1
-      - name: Install hash-pinned 1.2.5C in a separate test root
-        run: ./benchmarks/install-baseline.ps1 -Historical
-      - name: Measure both codecs separately on a single desktop
-        run: |
-          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
-          python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Media generator digest check failed' }
-          python benchmarks/compare_video.py --rc "$env:BENCH_RC" --historical "$env:HISTORICAL_EXE" --cef "$env:CODEC_BROWSER" --out video-results --scratch (Join-Path $env:RUNNER_TEMP 'video-trials')
-          if ($LASTEXITCODE -ne 0) { throw 'Video proof incomplete or default memory did not decrease for both codecs' }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Source-CEF-video-evidence-only
           path: video-results/
           if-no-files-found: warn
 
