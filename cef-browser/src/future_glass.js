@@ -34,7 +34,7 @@ function createGlass(css) {
     </nav>
     <div class="fg-scene">
       <div class="fg-center">
-        <h1>Hwigoat</h1>
+        <h1>Hwigoat The Next</h1>
         <form role="search">${svg('search')}
           <input type="text" aria-label="새 탭 검색" placeholder="Google 검색 또는 URL 입력" autocomplete="off" spellcheck="false">
           <button type="submit" aria-label="검색 또는 이동">${svg('arrow')}</button>

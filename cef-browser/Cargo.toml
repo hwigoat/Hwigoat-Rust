@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
+public-beta = ["cef-preview"]
 cef-preview = ["dep:cef", "dep:serde_json"]
 
 [dependencies]

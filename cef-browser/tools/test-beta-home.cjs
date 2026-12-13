@@ -44,7 +44,7 @@ test('normal new tab offers only implemented actions and submits nonempty input'
   const a=adapter();
   a.window.renderState({active:1,blank:true});
   assert.equal(a.home.hidden,false);
-  assert.equal(a.heading.textContent,'Hwigoat Rust');
+  assert.equal(a.heading.textContent,'Hwigoat The Next');
   assert.equal(a.actions.hidden,false);
   assert.equal(a.privacy.hidden,true);
   a.actions.children[0].onclick();

@@ -13,7 +13,10 @@ use std::{
 
 const MAX_HISTORY: usize = 500;
 const MAX_BOOKMARKS: usize = 500;
-const PREVIEW_PROFILE_NAME: &str = "HwigoatRust-Cef-Beta3";
+// Manual public preview never opens the installed, developer or WebView2 store.
+const PREVIEW_PROFILE_NAME: &str = if cfg!(feature="public-beta") {
+    "HwigoatRust-Cef-1.3.0-PublicBeta"
+} else { "HwigoatRust-Cef-Beta3" };
 const INSTALLED_PROFILE_NAME: &str = "HwigoatRust-Cef";
 const AUTO_UPDATE_ORIGIN: &str = "cef_auto_update_origin";
 
@@ -209,7 +212,17 @@ impl Profile {
         .filter(|p| p.is_absolute())
         .ok_or("A normal local application data directory is required")?;
         fs::create_dir_all(&data)?;
-        let kind = if cfg!(windows) {
+        let kind = if cfg!(feature="public-beta") {
+            let exe=std::env::current_exe()?.canonicalize()?;
+            for protected in ["Programs/Hwigoat Rust","HwigoatRust",INSTALLED_PROFILE_NAME,"HwigoatRust-Cef-Beta3"] {
+                if let Ok(dir)=data.join(protected).canonicalize() {
+                    if exe.ancestors().any(|p|p.as_os_str().eq_ignore_ascii_case(dir.as_os_str())) {
+                        return Err("Extract the public beta in its own folder".into());
+                    }
+                }
+            }
+            ProfileKind::Preview
+        } else if cfg!(windows) {
             profile_kind(&data, &std::env::current_exe()?)
         } else {
             ProfileKind::Preview

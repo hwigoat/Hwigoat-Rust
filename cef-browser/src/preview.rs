@@ -54,7 +54,7 @@ fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Ur
 }
 
 
-const TITLE: &str = "Hwigoat Rust 1.3.0 Public Beta | CEF";
+const TITLE: &str = "Hwigoat The Next 1.3.0 Public Beta | CEF";
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -473,7 +473,7 @@ impl State {
     fn create_tab(self: &Shared<Self>, url: url::Url, private: bool) {
         if self.tabs.borrow().iter().count() >= MAX_TABS {
             if let Some(window) = self.window.borrow().as_ref() {
-                window.set_title(Some(&CefString::from(format!("Hwigoat Rust | Tab limit ({MAX_TABS})").as_str())));
+                window.set_title(Some(&CefString::from(format!("Hwigoat The Next | Tab limit ({MAX_TABS})").as_str())));
             }
             return;
         }
@@ -620,7 +620,7 @@ impl State {
             if let Some(chrome) = self.chrome.borrow().as_ref() {
                 chrome.show_save_failure(self);
             } else if let Some(window) = self.window.borrow().as_ref() {
-                window.set_title(Some(&CefString::from("Hwigoat Rust | 세션 저장 실패")));
+                window.set_title(Some(&CefString::from("Hwigoat The Next | 세션 저장 실패")));
             }
             return false;
         }
@@ -1526,7 +1526,7 @@ impl State {
                 }
             }
             Action::CheckUpdate => {
-                if self.fixture_origin.is_none()
+                if !cfg!(feature="public-beta") && self.fixture_origin.is_none()
                     && self.chrome.borrow().is_none()
                     && self.profile.borrow().as_ref().is_some_and(Profile::is_preview)
                 {
@@ -1536,7 +1536,7 @@ impl State {
                 }
             }
             Action::RestartUpdate => {
-                if self.fixture_origin.is_none()
+                if !cfg!(feature="public-beta") && self.fixture_origin.is_none()
                     && self.chrome.borrow().is_none()
                     && self.profile.borrow().as_ref().is_some_and(Profile::is_preview)
                 {
@@ -1701,9 +1701,27 @@ wrap_task! {
     }
 }
 
+wrap_resource_request_handler! {
+    struct BlockChromeOrigin {}
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,_r:Option<&mut Request>,_cb:Option<&mut Callback>)->ReturnValue{
+            ReturnValue::CANCEL
+        }
+    }
+}
 wrap_request_handler! {
     struct WebOnly { fixture_origin: Option<url::Origin> }
     impl RequestHandler {
+        // The internal origin belongs solely to the independent ChromeClient.
+        // Deny subresource requests from ordinary and private site views, too.
+        fn resource_request_handler(&self,_b:Option<&mut Browser>,_f:Option<&mut Frame>,r:Option<&mut Request>,_nav:i32,_download:i32,_initiator:Option<&CefString>,disable:Option<&mut i32>)->Option<ResourceRequestHandler>{
+            if r.is_some_and(|r|url::Url::parse(&CefString::from(&r.url()).to_string()).ok()
+                .is_some_and(|u|u.host_str().is_some_and(|h|h.trim_end_matches('.')=="hwigoat.localhost"))) {
+                if let Some(flag)=disable{*flag=1;}
+                return Some(BlockChromeOrigin::new());
+            }
+            None
+        }
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: i32, _redirect: i32) -> i32 {
             if request.as_ref().is_some_and(|r|url::Url::parse(&CefString::from(&r.url()).to_string()).ok().is_some_and(|u|u.host_str()==Some("hwigoat.localhost"))){return 1;}
             if frame.is_some_and(|f| f.is_main() != 0) {
@@ -1997,7 +2015,7 @@ wrap_window_delegate! {
                 window.add_child_view(Some(&mut bv));layout.set_flex_for_view(Some(&mut bv),1);
                 self.state.window_routes.borrow_mut().insert(self.wid,WindowRoute{active:self.id,body,address});
                 self.state.live_windows.borrow_mut().insert(self.wid);
-                window.set_title(Some(&CefString::from("Hwigoat Rust | 분리된 탭")));
+                window.set_title(Some(&CefString::from("Hwigoat The Next | 분리된 탭")));
             }
         }
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
@@ -2340,7 +2358,7 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         match Profile::open() {
             Ok(profile) => Some(profile),
             Err(e) => {
-                eprintln!("Cannot load the isolated CEF Beta 3 profile: {e}");
+                eprintln!("Cannot load the isolated CEF profile: {e}");
                 return 1;
             }
         }

@@ -1,8 +1,8 @@
 // The original UI remains the source of truth. Disable unported controls.
 const unsupported = new Set(['new_window','window_drag','detach_tab','native_frame','memory_saver','auto_release','memory_mode','release_minutes','sleep','auto_update','upgrade_now','upgrade_later','check_update','open_update_center','open_claude','engine_tasks','diagnostics','copy_diagnostics','feedback','update_status']);
 function previewDisable(){
-  document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='CEF 개발판: 아직 검증되지 않은 기능';}});
-  document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='CEF 개발판: 아직 이관하지 않은 기능';});
+  document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='1.3.0 공개 베타: 아직 검증되지 않은 기능';}});
+  document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='1.3.0 공개 베타: 현재 사용할 수 없는 기능';});
 }
 const originalRender=window.renderState;
 document.body.classList.add('cef-integrated');
@@ -28,10 +28,10 @@ function buildHome(){
   mark.textContent='H';
   const channel=document.createElement('span');
   channel.className='cef-home-channel';
-  channel.textContent='1.3.0 · 베타 후보';
+  channel.textContent='1.3.0 · Public Beta';
   brand.append(mark,channel);
   const heading=document.createElement('h1');
-  heading.textContent='Hwigoat Rust';
+  heading.textContent='Hwigoat The Next';
   const note=document.createElement('p');
   note.className='cef-home-note';
   note.textContent='검색하거나 웹 주소를 입력하세요.';
@@ -95,7 +95,7 @@ function renderHome(s){
   if(homePage.isPrivate===isPrivate)return;
   homePage.isPrivate=isPrivate;
   home.classList.toggle('cef-home-private',isPrivate);
-  heading.textContent=isPrivate?'시크릿 탭':'Hwigoat Rust';
+  heading.textContent=isPrivate?'시크릿 탭':'Hwigoat The Next';
   note.textContent=isPrivate?'일반 탭과 분리된 검색 및 탐색':'검색하거나 웹 주소를 입력하세요.';
   actions.hidden=isPrivate;
   privacy.hidden=!isPrivate;
@@ -143,7 +143,7 @@ window.renderState=function(s){
   if(s.panel){
     previewDisable();
     const phase=document.getElementById('upgradePhase');
-    if(phase)phase.textContent='1.3.0 베타 후보 · 자동 업데이트 비활성화';
+    if(phase)phase.textContent='1.3.0 Public Beta · 자동 업데이트 비활성화';
   }
   document.body.classList.toggle('cef-fullscreen',!!s.fullscreen);
   if(window.__hwigoatReadyAck!==true)send('ui_rendered');

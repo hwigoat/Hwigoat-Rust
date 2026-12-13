@@ -1,6 +1,7 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param(
+  [switch]$PublicBeta,
   [Alias('Output')][string]$OutputDir = 'dist/hwigoat-rust-cef-win64'
 )
 Set-StrictMode -Version Latest
@@ -34,7 +35,8 @@ try {
   try {
     Push-Location -LiteralPath $repo
     $env:CARGO_TARGET_DIR = $target
-    cargo build --locked --release --features cef-preview --lib --target x86_64-pc-windows-msvc
+    $features = if ($PublicBeta) { 'public-beta' } else { 'cef-preview' }
+    cargo build --locked --release --features $features --lib --target x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { throw "Cargo integrated CEF browser build failed (exit $LASTEXITCODE)." }
   } finally {
     Pop-Location

@@ -132,6 +132,9 @@ impl Chrome {
     }
     pub(super) fn file_action(&self, state: &Shared<State>, action: &str, tag: &str, id: u64) {
         let Some(active) = self.allowed_owner(state) else {
+            if action=="files_open" && state.active_tab().is_some_and(|id|state.policy_private(id)) {
+                super::chrome_bridge::trace("PB private-denied");
+            }
             self.glass.files.take();
             return;
         };

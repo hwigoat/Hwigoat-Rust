@@ -114,7 +114,7 @@ impl NativePanel {
         super::append_button(state, &rows, "웹페이지로 돌아가기", Action::ClosePanel);
         match section {
             Section::Settings => {
-                heading(state,&rows, "Hwigoat Rust 1.3.0 Beta 2 · 통합 CEF · 설정");
+                heading(state,&rows, "Hwigoat The Next 1.3.0 Public Beta · 통합 CEF · 설정");
                 heading(state,&rows,&state.work_status());
                 let names=state.work_names();
                 state.work_choices.replace(names.clone());

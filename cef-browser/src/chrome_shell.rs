@@ -236,12 +236,27 @@ impl Chrome {
         }
         let target=if id==0{active}else{id};
         match action{
+            "pb_observe" if std::env::var_os("HWIGOAT_PB_UI_PROBE").is_some()=>{
+                // Fixed event names and numeric hit points, never paths or text from the web.
+                if let Some((name,point))=value.split_once(':')
+                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home"].contains(&name)
+                    && let Some((x,y))=point.split_once(',')
+                    && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>()) {
+                    let mut p=Point{x,y};
+                    if self.view.convert_point_to_window(Some(&mut p))!=0{
+                        chrome_bridge::trace(&format!("PB {name} {} {}",p.x,p.y));
+                    }
+                }
+            },
             "open_work"=>{state.open_work(value);},
             "ready"=>{self.glass.reset();chrome_bridge::trace("command: ready");self.ready.set(true);self.last.borrow_mut().clear();},
             "ui_rendered" if self.ready.get()=>{
                 self.js("window.__hwigoatReadyAck=true;");
                 if !self.rendered.replace(true){
                     chrome_bridge::trace("command: ui_rendered");
+                    if std::env::var_os("HWIGOAT_PB_UI_PROBE").is_some(){
+                        self.js(include_str!("../tools/public-beta/probe.js"));
+                    }
                     if std::env::var_os("HWIGOAT_TEST_TAB_CLOSE_POINT").is_some(){
                         // Report just the rendered control position; the driver must
                         // still click it through real OS input.
@@ -279,7 +294,7 @@ impl Chrome {
                             }; window.addEventListener('resize',emit);emit();
                         })()"#);
                     }
-                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat Rust 1.3.0 Public Beta | CEF UI ready")));}
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat The Next 1.3.0 | Public Beta")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
