@@ -1,17 +1,17 @@
-name: 1.2.6 | One-time 1.3.0b invitation (verification only)
+name: Windows | Freeze signed 1.2.7 stable bytes and verify invitation
 on:
   push:
-    branches: [verify/next-invite-126]
+    branches: [verify/rebuild-invite-127]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: verify-invite-126
+  group: stable-invite-127
   cancel-in-progress: false
 jobs:
   verify:
     runs-on: windows-latest
-    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/next-invite-126'
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/rebuild-invite-127' && github.run_attempt == 1
     timeout-minutes: 40
     defaults:
       run:
@@ -46,6 +46,8 @@ jobs:
           if ($LASTEXITCODE) {throw 'Source outside the review scope changed'}
           python -m pip install cryptography pillow psutil
           if ($LASTEXITCODE) {throw 'Dependencies missing'}
+          python -I opt-in/pin-127.py source
+          if ($LASTEXITCODE) {throw 'Unexpected source or signing procedure change'}
           python -I opt-in/verify_sign.py fetch
           if ($LASTEXITCODE) {throw 'Stock verification failed'}
           python opt-in/build.py work
@@ -85,12 +87,32 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           BUILT_SHA: ${{ steps.build.outputs.sha }}
         run: python -I opt-in/verify_sign.py bridge
+      - name: Freeze signed manifest, descriptor and exact setup hashes
+        id: lock
+        env:
+          BUILT_SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          python -I opt-in/pin-127.py freeze
+          if ($LASTEXITCODE){throw 'Invalid signed candidate'}
+          "sha=$((Get-FileHash bridge/SHA256.txt -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
       - name: Real Windows UI, deferral, dismissal, opt-in, return and re-selection
         run: python -u opt-in/invite_windows.py
-      - name: Retain only the Windows invitation screenshot
+      - name: Require identical bytes after the UI and return tests
+        env:
+          BUILT_SHA: ${{ steps.build.outputs.sha }}
+          PINNED_SHA: ${{ steps.lock.outputs.sha }}
+        run: python -I opt-in/pin-127.py check
+      - name: Preserve exactly the Windows-tested bytes and two public signatures
         uses: actions/upload-artifact@v4
         with:
-          name: invite-windows
+          name: signed-127-windows
+          path: bridge/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Preserve the native Windows capture
+        uses: actions/upload-artifact@v4
+        with:
+          name: popup-127
           path: invitation-windows.png
           if-no-files-found: error
           retention-days: 14

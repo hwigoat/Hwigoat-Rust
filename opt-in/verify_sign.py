@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 env=os.environ
 assert __debug__ and env['GITHUB_REPOSITORY']=='hwigoat/Hwigoat-Rust'
-assert env['GITHUB_REF']=='refs/heads/verify/next-invite-126' and env['GITHUB_EVENT_NAME']=='push'
+assert env['GITHUB_REF']=='refs/heads/verify/rebuild-invite-127' and env['GITHUB_EVENT_NAME']=='push'
 assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==env['GITHUB_SHA']
 assert not subprocess.run(['git','diff','--quiet','HEAD','--']).returncode
 root=Path('stock')
