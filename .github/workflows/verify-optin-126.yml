@@ -87,3 +87,10 @@ jobs:
         run: python -I opt-in/verify_sign.py bridge
       - name: Real Windows UI, deferral, dismissal, opt-in, return and re-selection
         run: python -u opt-in/invite_windows.py
+      - name: Retain only the Windows invitation screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: invite-windows
+          path: invitation-windows.png
+          if-no-files-found: error
+          retention-days: 14

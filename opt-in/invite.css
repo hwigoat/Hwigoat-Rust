@@ -3,7 +3,7 @@
 #nextInvite .inviteTop{display:flex;align-items:center;gap:9px;color:var(--accent);font:700 11px 'Segoe UI',sans-serif;letter-spacing:1.4px}
 #nextInvite .inviteTop span+span{padding:3px 7px;border:1px solid var(--line);border-radius:10px;letter-spacing:.2px}
 #nextInvite #inviteClose{margin-left:auto;width:30px;height:30px;border-radius:50%;font:22px 'Segoe UI',sans-serif;color:var(--text)}
-#nextInvite h2{margin:0;font-size:20px;line-height:1.35;letter-spacing:-.65px;color:inherit}
+#nextInvite h2{margin:0;font-size:20px;line-height:1.35;letter-spacing:-.65px;text-wrap:balance;color:inherit}
 #nextInvite p{font-size:14px;line-height:1.6;margin:0;color:var(--muted)}
 #nextInvite .inviteActions{display:flex;margin-top:auto;justify-content:flex-end;gap:8px}
 #nextInvite .inviteActions button{font-size:14px;font-weight:600;border-radius:9px;height:38px;padding:0 17px}
@@ -12,4 +12,4 @@
 #nextInvite #inviteTry{color:var(--frame);background:var(--accent)}
 body.light:not(.christmas) #nextInvite #inviteTry{color:#fff;background:#155ac4}
 #nextInvite #inviteTry:hover{filter:brightness(1.09)}
-@media(max-width:454px){#nextInvite{gap:6px;padding:12px 15px}#nextInvite h2{font-size:18px}#nextInvite p{font-size:13px}}
+@media(max-width:454px){#nextInvite{gap:6px;padding:12px 15px}#nextInvite h2{font-size:18px}#nextInvite p{font-size:13px}#nextInvite br{display:none}}

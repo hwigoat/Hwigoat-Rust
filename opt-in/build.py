@@ -82,10 +82,12 @@ patch(p,'fn close_transients(&mut self){','fn close_transients(&mut self){\n    
 patch(p,'if escape&&self.download_preview{','if escape&&self.invite{self.hide_invite();return;}\n    if escape&&self.download_preview{')
 patch(p,'let popup=self.download_preview&&','let popup=(self.download_preview||self.invite)&&')
 patch(p,'if open{self.close_suggestions();}', 'if open{self.invite=false;self.close_suggestions();}')
-patch(p,'let next=if allowed{value}else{0};','let next=if allowed{value}else{0};\n        if next>0{self.invite=false;}')
+patch(p,'let next=if allowed{value}else{0};','let next=if allowed{value}else{0};\n        if next>0 && self.invite{self.invite=false;self.sync();}')
 patch(p,'self.saved.idle_snow && !self.panel','self.saved.idle_snow && !self.invite && !self.panel')
 patch(p,'fn run_multi()', (here/'invite.rs').read_text(encoding='utf8')+'\nfn run_multi()')
 patch(p,'let mut upgrade_dismissed=false;', 'let mut invitation=NextInvite::new(&base);\n    let mut upgrade_dismissed=false;')
+patch(p,'Msg::HostActivity(tab)=>{if tab==0||app.active_id()==Some(tab){',
+    'Msg::HostActivity(tab)=>{if tab==0||app.active_id()==Some(tab){invitation.typing();')
 patch(p,'if now>=next_status{','''let invite_due=invitation.tick(&mut windows,now,
             startup_agent.is_none() && upgrade.phase!="ready" && active_drag.is_none());
         if now>=next_status{''')

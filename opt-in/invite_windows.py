@@ -5,6 +5,7 @@ from windows import (os, sp, Path, time, tempfile, threading, json, shutil, u, W
                      ThreadingHTTPServer, get, close, until, control, quiet, launch,
                      window, shortcut, dialog, cef_click, digest, read, log, processes)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from PIL import ImageGrab
 
 assert not any(k in os.environ for k in ('UPDATE_SIGNING_KEY','LAB_OFFER','HWIGOAT_SMOKE_FILE'))
 published='58af4d2b055b5e1dcb1d3fa99834f46947afa2f0315d2cd116109f0568aba7db'
@@ -32,8 +33,12 @@ class Fixture(ui.Fixture):
             release_video.wait(65)
         if self.path=='/paused':paused.set()
         if self.path!='/movie':return super().do_GET()
-        b=b"""<!doctype html><title>Muted movie</title><video muted autoplay playsinline></video>
+        b=b"""<!doctype html><title>Muted movie</title>
+        <textarea autofocus style="display:block;width:300px;height:120px"></textarea><video muted autoplay playsinline></video>
         <script>
+        const field=document.querySelector('textarea');
+        field.oninput=()=>fetch('/input-'+field.value.length);
+        field.onblur=()=>fetch('/focus-out');
         const c=document.createElement('canvas'),v=document.querySelector('video');
         const draw=()=>{c.getContext('2d').fillStyle='hsl('+(Date.now()%360)+' 50% 50%)';
           c.getContext('2d').fillRect(0,0,300,150)};
@@ -48,6 +53,35 @@ class Fixture(ui.Fixture):
 def key(h,k):
     assert u.GetForegroundWindow()==h
     u.keybd_event(k,0,0,0);time.sleep(.12);u.keybd_event(k,0,2,0);time.sleep(.65)
+
+def capture_invitation(h):
+    # Capture only this synthetic Windows profile's application-owned flyout.
+    code=r"""
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:WIN_ID))
+$c=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$env:HEADING)
+$label=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$c)
+if(!$label -or $label.Current.IsOffscreen){throw 'Missing visible headline'}
+"""
+    heading='새로워진 휘고트 더 넥스트를 이용해보세요'
+    sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',code],
+      env=dict(os.environ,WIN_ID=str(h),HEADING=heading),timeout=20,check=True,creationflags=sp.CREATE_NO_WINDOW)
+    point=W.POINT(0,0)
+    r=W.RECT()
+    assert u.GetForegroundWindow()==h and u.GetClientRect(W.HWND(h),ui.C.byref(r))
+    assert u.ClientToScreen(W.HWND(h),ui.C.byref(point))
+    scale=u.GetDpiForWindow(h)/96
+    # This profile includes a shortcut, so its bar is 88+30 logical pixels.
+    right=point.x+r.right-round(12*scale)
+    top=point.y+round(126*scale)
+    box=(right-round(440*scale),top,right,top+round(248*scale))
+    button=control(h,'베타 체험하기',False)
+    assert button and box[0]<button['x']<box[2] and box[1]<button['y']<box[3]
+    img=ImageGrab.grab(bbox=box)
+    assert u.GetForegroundWindow()==h and max(hi-lo for lo,hi in img.getextrema())>50
+    img.save('invitation-windows.png')
+    log('Windows native accessible headline, actual popup crop',width=img.width,height=img.height)
 
 def verify():
     local=Path(tempfile.mkdtemp(prefix='invite-',dir=os.environ['RUNNER_TEMP'])).resolve()
@@ -68,11 +102,11 @@ def verify():
     result=setup/'return-result.txt'
     binary=digest(Path('work/prebuilt.exe'))
 
-    def seed(movie=False):
+    def seed(scene=None):
         profile.parent.mkdir()
         tabs=[dict(x) for x in ui.items]
-        if movie:tabs[1]['url']=origin+'/movie'
-        profile.write_text(json.dumps(dict(auto_update=True,light=True,bookmarks=[tabs[0]],shortcuts=[tabs[1]],
+        if scene=='movie':tabs[1]['url']=origin+'/'+scene
+        profile.write_text(json.dumps(dict(auto_update=scene!='close',light=True,bookmarks=[tabs[0]],shortcuts=[tabs[1]],
             tabs=tabs,active=1,windows=[dict(tabs=tabs,active=1)])),encoding='utf8')
     def untouched():
         assert read(receipt)==candidate and read(channel)=='stable' and digest(browser)==binary
@@ -101,7 +135,7 @@ def verify():
         assert control(w[0],'확인하고 베타로 재시작',False)
         control(w[0],'전환 취소')
         assert not control(w[0],'확인하고 베타로 재시작',False)
-    def fresh(name,movie=False):
+    def fresh(name):
         assert seen.exists() and not processes(browser)
         dest=local/('saved-'+name)
         def archive():
@@ -109,7 +143,7 @@ def verify():
             except PermissionError:return False
         until(archive,'previous profile fully closed',20)
         assert (dest/seen.name).exists()
-        seed(movie)
+        seed(name)
         assert not seen.exists()
         return start()
 
@@ -141,6 +175,7 @@ def verify():
     assert not pending.exists()
     w=get(browser);quiet(agent)
     visible(w)
+    capture_invitation(w[0])
     log('First regular launch after staged signed candidate, CTA visible, beta OFF',exe=binary,installer=h)
 
     control(w[0],'나중에');absent(w);untouched()
@@ -160,7 +195,8 @@ def verify():
 
     for case in ('close','escape','try-cancel','movie'):
         print('Begin',case)
-        w=fresh(case,case=='movie')
+        ui.hits.clear()
+        w=fresh(case)
         if case=='movie':
             assert playing.wait(25)
             absent(w);assert not seen.exists()
@@ -170,7 +206,23 @@ def verify():
             absent(w);assert not seen.exists()
             key(w[0],0x7a)
             log('Muted video first frame and F11 defer without consuming notice')
+            # Real pointer focus + keystroke before and after the notice. The
+            # local page reports only input length, never the characters.
+            point=W.POINT(0,0)
+            assert u.ClientToScreen(W.HWND(w[0]),ui.C.byref(point))
+            scale=u.GetDpiForWindow(w[0])/96
+            assert u.SetCursorPos(point.x+round(85*scale),point.y+round(166*scale))
+            time.sleep(.12);u.mouse_event(2,0,0,0,0);time.sleep(.1);u.mouse_event(4,0,0,0,0)
+            key(w[0],0x41)
+            until(lambda:any(p=='/input-1' for p,_ in ui.hits),'text field takes first key',10)
+            assert not seen.exists()
+            ui.hits.clear()
         visible(w)
+        if case=='movie':
+            key(w[0],0x42)
+            until(lambda:any(p=='/input-2' for p,_ in ui.hits),'same field takes second key',10)
+            assert not any(path=='/focus-out' for path,_ in ui.hits),ui.hits
+            log('Focused search field retained keyboard input across display')
         if case=='close':control(w[0],'베타 안내 닫기')
         elif case=='escape':key(w[0],0x1b)
         elif case=='try-cancel':
@@ -183,7 +235,9 @@ def verify():
         absent(w);untouched();finish(w)
         if case!='movie':
             w=start();absent(w);untouched();finish(w)
-        log(case+' stable, no beta payload, no repeat',marker=seen.name)
+        auto=json.loads(profile.read_bytes())['auto_update']
+        assert auto==(case!='close')
+        log(case+' stable, no beta payload, no repeat',marker=seen.name,auto_update=auto)
 
     w=fresh('confirm')
     visible(w)

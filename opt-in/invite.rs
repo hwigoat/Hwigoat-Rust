@@ -38,6 +38,15 @@ impl NextInvite {
         }
     }
 
+    // A focused search field is common on the default home page. Defer on
+    // real keyboard activity without inspecting a single character of input.
+    fn typing(&mut self) {
+        if self.pending {
+            self.probe = None;
+            self.next = Instant::now() + Duration::from_secs(3);
+        }
+    }
+
     fn available(a: &App) -> bool {
         let size = a
             .window
@@ -95,7 +104,10 @@ impl NextInvite {
         let view = tab.view.as_ref()?;
         let id = tab.id;
         let url = tab.entry.url.clone();
-        if !quiet_view(view) {
+        if !quiet_view(view)
+            || live_source(view).as_deref() == Some("about:blank")
+                && !url.starts_with("about:blank")
+        {
             self.probe = None;
             if a.invite {
                 a.hide_invite();
@@ -150,7 +162,6 @@ impl NextInvite {
         let (tx, result) = mpsc::channel();
         let safe = r#"Boolean(document.readyState !== 'loading' && !document.fullscreenElement &&
             !document.pictureInPictureElement && !document.activeElement?.isContentEditable &&
-            !document.activeElement?.matches('textarea:focus, input:focus:not(:placeholder-shown)') &&
             !Array.from(document.querySelectorAll('video,audio')).some(m => !m.paused && !m.ended))"#;
         if view
             .evaluate_script_with_callback(safe, move |s| {
