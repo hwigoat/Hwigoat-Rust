@@ -21,19 +21,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Assert the release and app input boundary
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = 3c9a9ca4da36e235782d8f2427aec4ea413de516
-          test "$(git rev-parse HEAD^^)" = 580e2fc12976706493f5f6ca9c7f1b9c270e350c
-          git diff --exit-code HEAD^^ HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml' ':(exclude)opt-in/stable-one-shot.py' ':(exclude)opt-in/public_windows.py' ':(exclude)opt-in/bridge-notes.md'
+          test "$(git rev-parse HEAD^)" = 39d5b26b585ee73cd51c83ba83617772a95f34df
+          test "$(git rev-parse HEAD^^)" = 3c9a9ca4da36e235782d8f2427aec4ea413de516
+          test "$(git rev-parse HEAD^^^)" = 580e2fc12976706493f5f6ca9c7f1b9c270e350c
+          git diff --exit-code HEAD^^^ HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml' ':(exclude)opt-in/stable-one-shot.py' ':(exclude)opt-in/public_windows.py' ':(exclude)opt-in/bridge-notes.md'
           /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey'
       - name: Recheck the public Christmas trust anchor and exact archived bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$(gh api repos/hwigoat/Hwigoat-Rust/git/ref/heads/release/1.2.6-verified-bridge --jq '.object.sha')" = 580e2fc12976706493f5f6ca9c7f1b9c270e350c
           /usr/bin/python3 -I opt-in/verify_sign.py fetch
           gh api repos/hwigoat/Hwigoat-Rust/actions/artifacts/16711488550/zip > verified.zip
           echo '635582e93eb22f84dbf5542b8dadc079255d22099ece4f2324e160cf39e70a28  verified.zip' | sha256sum -c -

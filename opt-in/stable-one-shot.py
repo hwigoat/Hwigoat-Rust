@@ -25,7 +25,7 @@ ci=url+'/actions/runs/'+str(build_id)
 assert __debug__ and os.environ['GITHUB_REF']=='refs/heads/'+branch and os.environ['GITHUB_REPOSITORY']==repo
 assert os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_RUN_ATTEMPT']=='1'
 assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==sha
-assert subprocess.check_output(['git','rev-parse','HEAD^'],text=True).strip()==verify_sha
+assert subprocess.check_output(['git','rev-parse','HEAD^^'],text=True).strip()==verify_sha
 def digest(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def public_download(tag,name,h):
@@ -71,9 +71,12 @@ def api(path,verb='GET',payload=None,absent=False):
         with urllib.request.urlopen(req,timeout=50) as r:return json.load(r)
     except urllib.error.HTTPError as e:
         if absent and e.code==404:return None
+        error=json.loads(e.read())
+        print('GitHub:',verb,path,e.code,error.get('message'),str(error.get('errors',''))[:380],e.headers.get('X-GitHub-Request-Id'),e.headers.get('X-RateLimit-Remaining'))
         raise
 def guard():
     assert api('git/ref/heads/'+branch)['object']['sha']==sha
+    assert api('git/ref/heads/release/1.2.6-verified-bridge')['object']['sha']==source
     assert api('releases/latest')['tag_name']==old
     assert api('git/ref/tags/'+old)['object']['sha']=='a5b3e3dafab168698ae9e55a6ffc8bad7b37c0b0'
     assert api('git/ref/tags/1.3.0_pb')['object']['sha']=='7b02bbb7d6ae1785774426b99b84d51bee6f6d3d'
