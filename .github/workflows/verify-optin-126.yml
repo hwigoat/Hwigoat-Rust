@@ -40,6 +40,9 @@ jobs:
       - name: Verify untouched shipping source, published installer, existing Ed25519 trust anchor
         run: |
           $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD^) -cne '580e2fc12976706493f5f6ca9c7f1b9c270e350c') {throw 'Unexpected parent'}
+          git diff --exit-code 580e2fc12976706493f5f6ca9c7f1b9c270e350c HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml'
+          if ($LASTEXITCODE) {throw 'Release inputs changed'}
           if ((git rev-parse refs/tags/v261211_1.2.6) -cne 'a5b3e3dafab168698ae9e55a6ffc8bad7b37c0b0') {throw 'Wrong shipping tag'}
           git diff --exit-code v261211_1.2.6 HEAD -- . ':(exclude)opt-in/**' ':(exclude).github/workflows/verify-optin-126.yml'
           if ($LASTEXITCODE) {throw 'Source outside the review scope changed'}
@@ -93,3 +96,25 @@ jobs:
           Invoke-WebRequest -Uri 'https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases?per_page=30' -OutFile bridge/listing.json
       - name: Empty queue, settings, normal restarts, return shortcuts, denied write and recovery
         run: python -u opt-in/windows.py
+
+      - name: Preserve verified candidate bytes and exact signature digest without publishing a stable feed
+        run: |
+          $ErrorActionPreference='Stop'
+          $folder=New-Item -ItemType Directory verified
+          $expected='4e82248d824553773bac018797a95082c3885a80b219d3babce83c29657a64e0'
+          $exe='Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe'
+          $actual=(Get-FileHash "bridge/$exe").Hash.ToLowerInvariant()
+          if ($actual -ne '${{ steps.build.outputs.sha }}') {throw 'Tested file changed'}
+          $signature=(Get-FileHash bridge/update.sig).Hash.ToLowerInvariant()
+          $same=($expected -ceq $actual)
+          $source='580e2fc12976706493f5f6ca9c7f1b9c270e350c'
+          Write-Host "Tested source $source EXE $actual match_prior=$same signature_digest=$signature"
+          "Source $source. Verified Windows SHA-256 $actual. Previous hash match = $same." >> $env:GITHUB_STEP_SUMMARY
+          Copy-Item "bridge/$exe",bridge/update.json,bridge/descriptor.txt,bridge/descriptor.sig -Destination $folder
+          Set-Content verified/update.sig.sha256 -Value $signature -Encoding ascii -NoNewline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-bridge-${{ github.sha }}
+          path: verified/
+          retention-days: 7
+          if-no-files-found: error
