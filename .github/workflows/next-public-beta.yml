@@ -1,11 +1,11 @@
-name: Hwigoat The Next 1.3.0 | Manual Public Beta
+name: Hwigoat The Next 1.3.0b | Return-enabled beta payload verification
 on:
   push:
-    branches: [release/1.3.0-pb-next]
+    branches: [verify/1.3.0b-return-cef]
 permissions:
   contents: read
 concurrency:
-  group: hwigoat-next-130-pb
+  group: hwigoat-return-130b
   cancel-in-progress: false
 jobs:
   checks:
@@ -46,9 +46,9 @@ jobs:
           'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
           python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
           if ($LASTEXITCODE) {throw 'Pinned encoder unavailable'}
-          python -u cef-browser/tools/public-beta/gate.py out/Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip out/Windows-evidence.json
+          python -u cef-browser/tools/public-beta/gate.py out/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip out/Windows-evidence.json
           if ($LASTEXITCODE) {throw 'Public beta verification failed'}
-          Copy-Item release-notes/1.3.0_pb.md out/
+          Copy-Item release-notes/1.3.0b_pb.md out/
           Get-Content out/Windows-evidence.json
       - uses: actions/upload-artifact@v4
         with:
@@ -57,23 +57,3 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-  publish:
-    needs: [checks,windows]
-    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/release/1.3.0-pb-next' && contains(github.event.head_commit.message, '[publish-1.3.0_pb]')
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: verified-next-${{ github.sha }}
-          path: out
-      - name: Stage new draft, verify asset digests, publish as non-latest prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -u cef-browser/tools/public-beta/publish.py

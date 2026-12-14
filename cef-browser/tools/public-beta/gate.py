@@ -54,7 +54,7 @@ def running(data,probe=False):
     app=sp.Popen([str(exe)],cwd=exe.parent,env=env)
     try:
         h=win.get_window(app)
-        until(lambda:text(h)=='Hwigoat The Next 1.3.0 | Public Beta','branded chrome did not start',app,40)
+        until(lambda:text(h)=='Hwigoat The Next 1.3.0b | Public Beta','branded chrome did not start',app,40)
         win.focus(h,app)
         time.sleep(.9)
         yield app,h

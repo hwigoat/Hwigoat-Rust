@@ -1,8 +1,8 @@
 // The original UI remains the source of truth. Disable unported controls.
 const unsupported = new Set(['new_window','window_drag','detach_tab','native_frame','memory_saver','auto_release','memory_mode','release_minutes','sleep','auto_update','upgrade_now','upgrade_later','check_update','open_update_center','open_claude','engine_tasks','diagnostics','copy_diagnostics','feedback','update_status']);
 function previewDisable(){
-  document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='1.3.0 공개 베타: 아직 검증되지 않은 기능';}});
-  document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='1.3.0 공개 베타: 현재 사용할 수 없는 기능';});
+  document.querySelectorAll('[data-a]').forEach(b=>{if(unsupported.has(b.dataset.a)){b.disabled=true;b.title='1.3.0b 공개 베타: 아직 검증되지 않은 기능';}});
+  document.querySelectorAll('[data-mode],#sleep,#memoryToggle,#autoRelease,#releaseMinutes,#updateToggle').forEach(b=>{b.disabled=true;b.title='1.3.0b 공개 베타: 현재 사용할 수 없는 기능';});
 }
 const originalRender=window.renderState;
 document.body.classList.add('cef-integrated');
@@ -28,7 +28,7 @@ function buildHome(){
   mark.textContent='H';
   const channel=document.createElement('span');
   channel.className='cef-home-channel';
-  channel.textContent='1.3.0 · Public Beta';
+  channel.textContent='1.3.0b · Public Beta';
   brand.append(mark,channel);
   const heading=document.createElement('h1');
   heading.textContent='Hwigoat The Next';
@@ -139,11 +139,26 @@ window.renderState=function(s){
   }
   renderHome(s);
   renderRecovery(s);
+  let back=document.getElementById('stableReturn');
+  if(s.panel && !s.private_active && s.return_available){
+    if(!back){
+      back=document.createElement('button');
+      back.id='stableReturn';
+      back.type='button';
+      back.textContent='1.2.6으로 돌아가기';
+      back.title='베타 프로필은 별도로 보존하며 변경 사항은 정식판에 합쳐지지 않습니다.';
+      back.onclick=e=>{
+        if(e.isTrusted && state.panel && state.return_available && !state.private_active)
+          send('return_stable','',state.active);
+      };
+      document.getElementById('glassToggle').after(back);
+    }
+  }else back?.remove();
   // The shared settings renderer can re-enable disabled controls in a panel.
   if(s.panel){
     previewDisable();
     const phase=document.getElementById('upgradePhase');
-    if(phase)phase.textContent='1.3.0 Public Beta · 자동 업데이트 비활성화';
+    if(phase)phase.textContent='1.3.0b Public Beta · 자동 업데이트 비활성화';
   }
   document.body.classList.toggle('cef-fullscreen',!!s.fullscreen);
   if(window.__hwigoatReadyAck!==true)send('ui_rendered');

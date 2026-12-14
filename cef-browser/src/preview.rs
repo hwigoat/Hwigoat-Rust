@@ -54,7 +54,7 @@ fn take_closed_url(closed: &mut Vec<Entry>, open_count: usize) -> Option<url::Ur
 }
 
 
-const TITLE: &str = "Hwigoat The Next 1.3.0 Public Beta | CEF";
+const TITLE: &str = "Hwigoat The Next 1.3.0b Public Beta | CEF";
 
 #[derive(Clone, Copy)]
 enum Action {

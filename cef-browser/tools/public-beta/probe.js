@@ -26,16 +26,18 @@
       }else note('failed');
       return;
     }
-    if(!state.blank)return;
+
     const settings=q('.toolbar [data-a=panel]');
     if(settings)note('settings',settings);
     if(state.panel){
+      const back=q('#stableReturn');if(back)note('restore',back);
       const b=q('#glassToggle');
       if(b)note(state.future_glass?'off':'on',b);
       const close=q('[data-a=panel_close]');
       if(close)note('closed',close);
       return;
     }
+    if(!state.blank)return;
     if(!state.future_glass){
       if(!window.hwGlass&&!q('#fgHome,#glassStyle,#fgFiles')&&q('#cefPreviewHome:not([hidden]) h1')?.textContent==='Hwigoat The Next')note('plain');
       return;

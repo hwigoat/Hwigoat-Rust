@@ -14,7 +14,7 @@ cargo test --locked --manifest-path browser-core/Cargo.toml
 if ($LASTEXITCODE) {throw 'Core tests failed'}
 cargo test --locked --manifest-path cef-browser/Cargo.toml --features public-beta --lib --release --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) {throw 'Windows tests failed'}
-$name='Hwigoat-The-Next-1.3.0-pb-Windows-x64'
+$name='Hwigoat-The-Next-1.3.0b-pb-Windows-x64'
 $bundle=Join-Path $env:RUNNER_TEMP $name
 & ./cef-browser/tools/build-windows.ps1 -OutputDir $bundle -PublicBeta
 & ./cef-browser/tools/stage-cef-158108-candidate.ps1 -Bundle $bundle -LinkSdk $env:CEF_PATH
@@ -27,7 +27,7 @@ if ($level.level -ne 'asInvoker' -or $level.uiAccess -ne 'false'){throw 'Unexpec
 if ((Get-AuthenticodeSignature (Join-Path $bundle 'HwigoatRustCef.dll')).Status -ne 'NotSigned') {throw 'Check DLL signature and release notes'}
 if (!(Test-Path "$bundle/CREDITS.html") -or !(Test-Path "$bundle/LICENSE.txt")) {throw 'License notices missing'}
 $env:GITHUB_SHA | Set-Content "$bundle/SOURCE.txt" -Encoding ascii
-Copy-Item release-notes/1.3.0_pb.md "$bundle/README.ko.md"
+Copy-Item release-notes/1.3.0b_pb.md "$bundle/README.ko.md"
 New-Item -ItemType Directory 'out' | Out-Null
 $zip=Join-Path $env:GITHUB_WORKSPACE "out/$name.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$zip,[IO.Compression.CompressionLevel]::Fastest,$true)

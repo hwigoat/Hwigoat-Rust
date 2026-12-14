@@ -7,6 +7,8 @@ use crate::{BLANK_TAB,typed_address,web_address};
 
 #[path = "future_glass.rs"]
 mod glass;
+#[path = "stable_return.rs"]
+mod stable_return;
 
 pub(super) struct Chrome {
     glass: glass::Glass,
@@ -179,6 +181,9 @@ impl Chrome {
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
+        if panel && !private && !full && stable_return::available(){
+            snap["return_available"]=json!(true);
+        }
         if glass {
             snap["future_glass"]=json!(true);
             snap["light"]=json!(false);
@@ -239,7 +244,7 @@ impl Chrome {
             "pb_observe" if std::env::var_os("HWIGOAT_PB_UI_PROBE").is_some()=>{
                 // Fixed event names and numeric hit points, never paths or text from the web.
                 if let Some((name,point))=value.split_once(':')
-                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home"].contains(&name)
+                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home","restore"].contains(&name)
                     && let Some((x,y))=point.split_once(',')
                     && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>()) {
                     let mut p=Point{x,y};
@@ -294,7 +299,7 @@ impl Chrome {
                             }; window.addEventListener('resize',emit);emit();
                         })()"#);
                     }
-                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat The Next 1.3.0 | Public Beta")));}
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat The Next 1.3.0b | Public Beta")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
@@ -335,6 +340,18 @@ impl Chrome {
             "fullscreen"=>if state.page_fullscreen.get().is_some(){state.act(Action::ExitPageFullscreen)}else{state.act(Action::BrowserFullscreen)},
             "open_video_engine"=>state.act(Action::Pip),
             "bookmark"=>state.act(Action::BookmarkActive),
+            "return_stable" if active!=0 && id==active && value.is_empty()
+                && !state.policy_private(active) && state.panel.section.get().is_some()
+                && self.rendered.get() && stable_return::available() => {
+                    let msg=if !state.main_close_allowed() {
+                        "진행 중인 다운로드를 마치고 분리한 탭을 합쳐 주세요."
+                    } else if stable_return::request() {
+                        "Windows 확인 창에서 복귀 여부를 선택하세요."
+                    } else {
+                        "브라우저를 닫고 시작 메뉴에서 1.2.6 복귀를 실행하세요."
+                    };
+                    self.notice.replace(msg.into());
+                },
             "future_glass" if !state.policy_private(active) && state.panel.section.get().is_some()=>self.toggle_glass(state),
             "theme" if self.glass.enabled() && !state.policy_private(active)=>self.toggle_glass(state),
             "theme" if !self.glass.enabled()=>state.act(Action::ToggleTheme),
