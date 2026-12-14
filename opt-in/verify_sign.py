@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 env=os.environ
 assert __debug__ and env['GITHUB_REPOSITORY']=='hwigoat/Hwigoat-Rust'
-assert env['GITHUB_REF']=='refs/heads/verify/1.2.6-optin-next' and env['GITHUB_EVENT_NAME']=='push'
+assert env['GITHUB_REF']=='refs/heads/verify/1.2.6-next-return' and env['GITHUB_EVENT_NAME']=='push'
 assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==env['GITHUB_SHA']
 assert not subprocess.run(['git','diff','--quiet','HEAD','--']).returncode
 root=Path('stock')
@@ -39,8 +39,22 @@ if mode=='fetch':
             assert r.geturl().startswith('https://')
             (root/name).write_bytes(r.read(16<<20))
     print('PASS published v261211_1.2.6, installed EXE pin',verify_stock())
+    for version, pin in [('1.2.5d_pb','90850329efd3cf8f824c9e92560d9f28d4fcd3316577772caa1634485f1e4893'),
+                         ('v1.2.4','d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63')]:
+        name='Hwigoat_Rust_Setup_v'+version.lstrip('v')+'_x64.exe'
+        with urllib.request.urlopen('https://github.com/hwigoat/Hwigoat-Rust/releases/download/'+version+'/'+name,timeout=90) as r:
+            assert r.geturl().startswith('https://')
+            (root/name).write_bytes(r.read(128<<20))
+        assert digest(root/name)==pin
     sys.exit()
 stock=verify_stock()
+assert stock==digest(Path('work/christmas.bin'))=='739e1d9d9d3c9551209b0407773b4d479a82f33da15ef6403cd128b5fae24e53'
+assert digest(Path('work/christmas-agent.bin'))==pins['Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe']
+runtime=Path('runtime/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip')
+proof=json.loads(Path('runtime/Windows-evidence.json').read_bytes())
+assert digest(runtime)==proof['zip_sha256']=='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'
+assert proof['source']=='65b39fe8680355ee32c88d5f53a29ea2c9e8dadb'
+assert 0<runtime.stat().st_size<=384<<20
 bridge='261214_1.2.6'
 dist=Path('bridge')
 assert digest(Path('work/prebuilt.exe'))==digest(Path('work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe'))
@@ -48,14 +62,17 @@ if mode=='descriptor':
     # This message cannot be parsed as a stable update manifest.
     descriptor=b"""Hwigoat/opt-in/windows-x64/v1
 261214_1.2.6
-1.3.0_pb
+1.3.0b_pb
 1.3.0
-7b02bbb7d6ae1785774426b99b84d51bee6f6d3d
-Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip
-252666594
-8c5c274518194979cf8d772f8396811a798b29ea9c1bb052ce57eb27ec767a39
+65b39fe8680355ee32c88d5f53a29ea2c9e8dadb
+Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip
+ARCHIVE_SIZE
+433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842
 """
+    descriptor=descriptor.replace(b'ARCHIVE_SIZE',str(runtime.stat().st_size).encode('ascii'))
     dist.mkdir()
+    (dist/'descriptor.txt').write_bytes(descriptor)
+    print('Verified CEF source and ZIP size',proof['source'],runtime.stat().st_size)
     (dist/'descriptor.sig').write_bytes(sign(descriptor))
     print('PASS opt-in Ed25519 signature bound to Windows ZIP and source')
 elif mode=='bridge':

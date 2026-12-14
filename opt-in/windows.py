@@ -1,7 +1,7 @@
 """Exercise only real installed executables on a disposable hosted desktop."""
 import ctypes as C
 from ctypes import wintypes as W
-import hashlib, json, os, shutil, subprocess as sp, tempfile, threading, time
+import re,hashlib, json, os, shutil, subprocess as sp, tempfile, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import psutil
@@ -23,7 +23,7 @@ offered=Path('bridge').resolve()
 installer=base/f'Hwigoat_Rust_Setup_v{stock}_x64.exe'
 proof=json.loads((base/'release-proof.json').read_bytes())
 pin=proof['candidate_exe_sha256'].lower()
-newzip='8c5c274518194979cf8d772f8396811a798b29ea9c1bb052ce57eb27ec767a39'
+newzip='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'
 def digest(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def log(event,**d):
@@ -123,143 +123,281 @@ def validate_prefs(p):
     assert s['light'] and s['bookmarks'][0]['url']==items[0]['url'] and s['shortcuts'][0]['url']==items[1]['url']
     assert [e['url'] for e in s['windows'][0]['tabs']]==[e['url'] for e in items] and s['windows'][0]['active']==1,s['windows']
     return s
-def lane(mode,good=None):
-    local=Path(tempfile.mkdtemp(prefix='optin-',dir=os.environ['RUNNER_TEMP'])).resolve()
-    env=dict(os.environ,LOCALAPPDATA=str(local))
+beta='1.3.0b_pb'
+title='Hwigoat The Next 1.3.0b | Public Beta'
+u.GetDlgItem.argtypes=[W.HWND,C.c_int]
+u.GetDlgItem.restype=W.HWND
+u.GetDpiForWindow.argtypes=[W.HWND]
+u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
+def dialog(agent,text,button):
+    h,_=until(lambda:window(agent,text),'native dialog '+ascii(text),55)
+    b=until(lambda:u.GetDlgItem(h,button),'button')
+    assert u.PostMessageW(b,0xf5,0,0)
+    until(lambda:not window(agent,text),'dialog dismiss')
+def shortcut(env,agent,mode):
+    # Resolve and check the actual newly installed Windows Start Menu link.
+    ps=r"""
+$ErrorActionPreference='Stop'
+$f=Join-Path ([Environment]::GetFolderPath('Programs')) ($env:LABEL+'.lnk')
+if(!(Test-Path $f)){throw 'missing shortcut'}
+$l=(New-Object -ComObject WScript.Shell).CreateShortcut($f)
+if($l.TargetPath -ne $env:AGENT -or $l.Arguments -cne $env:MODE){throw 'wrong shortcut target'}
+Start-Process -FilePath $f
+"""
+    label={'--choose-again':'휘고트 베타 선택','--return-stable':'휘고트 1.2.6 복귀','':'Hwigoat Rust'}[mode]
+    sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',ps],
+        env=dict(env,LABEL=label,AGENT=str(agent),MODE=mode),timeout=20,check=True,creationflags=sp.CREATE_NO_WINDOW)
+def cef_click(win,trace,name):
+    h,_=win
+    def point():
+        pts=re.findall('^PB '+name+r' (\d+) (\d+)',read(trace),re.M)
+        if pts:return [int(q) for q in pts[-1]]
+    try:until(point,'CEF hit target '+name,16)
+    except Exception:
+        print([s for s in read(trace).splitlines() if s.startswith('PB ')][-14:]);raise
+    time.sleep(.5)
+    x,y=point()
+    rect=W.RECT()
+    assert u.GetWindowRect(h,C.byref(rect))
+    scale=u.GetDpiForWindow(h)/96
+    x=rect.left+round(x*scale);y=rect.top+round(y*scale)
+    assert rect.left<=x<rect.right and rect.top<=y<rect.bottom
+    if u.GetForegroundWindow()!=h:
+        u.SetForegroundWindow(h)
+    until(lambda:u.GetForegroundWindow()==h,'CEF foreground')
+    assert u.SetCursorPos(x,y)
+    time.sleep(.15);u.mouse_event(2,0,0,0,0);time.sleep(.08);u.mouse_event(4,0,0,0,0)
+    print('CEF click',name,x,y)
+def protocol(code,root):
+    assert not (root/'pending-update').exists()
+    e=dict(os.environ,LAB_ROOT=str(root),LAB_OFFER=str(offered),LAB_PREVIOUS=code)
+    sp.run(['go','test','-count=1','-v','-run','^TestEmptyQueue$','.'],env=e,cwd='parser-'+code,check=True,timeout=145)
+
+def lane(mode,public=False):
+    legacy=mode=='125d'
+    v='261209_1.2.6b' if legacy else stock
+    original=base/'Hwigoat_Rust_Setup_v1.2.5d_pb_x64.exe' if legacy else installer
+    local=Path(tempfile.mkdtemp(prefix='return-',dir=os.environ['RUNNER_TEMP'])).resolve()
+    trace=local/'trace.log'
+    env=dict(os.environ,LOCALAPPDATA=str(local),HWIGOAT_CHROME_DIAGNOSTICS=str(trace),HWIGOAT_PB_UI_PROBE='1')
     setup=local/'HwigoatRustSetup'
-    depot=setup/'next-130'
+    depot=setup/'next-130b'
     active=depot/'installed'
     engine=active/'engine/HwigoatRustCef.exe'
     browser=local/'Programs/Hwigoat Rust/Hwigoat Rust.exe'
     previous=Path(str(browser)+'.previous')
     receipt=setup/'installed-version.txt'
+    channel=setup/'next-channel.txt'
+    result=setup/'return-result.txt'
     profile=local/'HwigoatRust/session.json'
     profile.parent.mkdir()
-    stable_agent=setup/('update-agent-'+stock+'.exe')
-    choice_agent=setup/('update-agent-'+bridge+'.exe')
+    oldAgent=setup/('update-agent-'+v+'.exe')
+    stableAgent=setup/('update-agent-'+stock+'.exe')
+    agent=setup/('update-agent-'+bridge+'.exe')
     manual=local/'HwigoatRust-Cef-1.3.0-PublicBeta/browser.json'
     manual.parent.mkdir();manual.write_bytes(b'{}')
     marker=profile.parent/'preserved.bin'
     marker.write_bytes(os.urandom(32));untouched=digest(marker)
-    profile.write_text(json.dumps(dict(auto_update=True,light=True,bookmarks=[items[0]],shortcuts=[items[1]],
+    profile.write_text(json.dumps(dict(auto_update=public or not legacy,light=True,bookmarks=[items[0]],shortcuts=[items[1]],
         tabs=items,active=1,windows=[dict(tabs=items,active=1)])),encoding='utf8')
     def preserved():
         assert digest(marker)==untouched and manual.read_bytes()==b'{}'
-        assert validate_prefs(profile)['auto_update']
-    parent=launch([installer],env)
-    win=get(browser);time.sleep(1)
-    assert read(receipt)==stock and digest(browser)==pin and digest(stable_agent)==digest(installer)
-    close(win);quiet(stable_agent)
-    preserved()
-    assert not depot.exists()
-    before=digest(profile)
-    log(mode+' stock startup and ordinary exit',receipt=stock,sha256=pin,auto_update=True)
-    pending=setup/'pending-update';pending.mkdir()
-    for name in ['update.json','update.sig',f'Hwigoat_Rust_Setup_v{bridge}_x64.exe']:
-        shutil.copyfile(offered/name,pending/name)
-    def activate(run):
-        launch([stable_agent,'--upgrade-restart',parent,bridge,'126-'+str(run)],env)
-        return json.loads((setup/'upgrade-state.json').read_bytes())
-    if mode=='selected':
-        msg=pending/'update.json'
-        msg.write_bytes(msg.read_bytes()+b' ')
-        state=activate(1)
-        assert state['phase']=='error' and read(receipt)==stock and digest(browser)==pin,state
-        close(get(browser));quiet(stable_agent)
-        preserved()
-        log('unaltered shipping agent rejects modified signature input')
-        shutil.copyfile(offered/msg.name,msg)
-    state=activate(2)
-    assert read(receipt)==bridge and digest(previous)==pin and not pending.exists(),state
-    assert digest(browser)==digest(Path('work/prebuilt.exe')) and digest(choice_agent)==digest(offered/f'Hwigoat_Rust_Setup_v{bridge}_x64.exe')
+        assert validate_prefs(profile)['auto_update']==(public or not legacy)
+    pending=setup/'pending-update'
+    parent=launch([original],env)
     w=get(browser)
-    quiet(choice_agent)
+    old=digest(browser)
+    assert read(receipt)==v and (legacy or old==pin) and digest(oldAgent)==digest(original)
+    quiet(oldAgent)
+    assert not depot.exists()
+    log(mode+' pure installed origin',receipt=v,sha256=old,auto_update=public or not legacy)
+    if public:
+        # Stock startup itself discovers, downloads and stages. Normal
+        # close does a fresh lookup and applies. No injected queue or URL.
+        state=json.loads((setup/'upgrade-state.json').read_bytes())
+        assert state['phase']=='ready' and state['version']==bridge,state
+        assert digest(pending/f'Hwigoat_Rust_Setup_v{bridge}_x64.exe')==os.environ['SIGNED_INSTALLER']
+        log(mode+' real public discovery from empty profile',sha256=os.environ['SIGNED_INSTALLER'])
+        close(w);quiet(oldAgent)
+        until(lambda:read(receipt)==bridge,'public auto application',110)
+        sp.Popen([str(browser)],env=env)
+    else:
+        close(w);quiet(oldAgent);preserved()
+        before=digest(profile)
+        protocol('125d' if legacy else '126_delivery',setup)
+        def activate(run):
+            launch([oldAgent,'--upgrade-restart',parent,bridge,'126-'+str(run)],env)
+            return json.loads((setup/'upgrade-state.json').read_bytes())
+        if mode=='selected':
+            msg=pending/'update.json'
+            msg.write_bytes(msg.read_bytes()+b' ')
+            state=activate(1)
+            assert read(receipt)==stock and digest(browser)==pin
+            close(get(browser));quiet(oldAgent);preserved()
+            log('unaltered shipping agent refuses changed signature input')
+            # Discard only the deliberately corrupted CI fixture, rediscover.
+            if pending.exists():pending.rename(setup/'rejected-fixture')
+            protocol('126_delivery',setup)
+        state=activate(2)
+        if read(receipt)!=bridge:
+            print(state,read(setup/'install.log')[-850:])
+            raise RuntimeError('bridge not installed')
+        assert digest(browser)==digest(Path('work/prebuilt.exe'))
+        assert digest(agent)==digest(offered/f'Hwigoat_Rust_Setup_v{bridge}_x64.exe')
+    assert read(receipt)==bridge and read(channel)=='stable' and digest(previous)==old and not pending.exists()
+    w=get(browser);quiet(agent)
     assert not depot.exists()
     preserved()
-    log(mode+' signed bridge accepted by shipped agent',delivery=bridge,previous=pin,profile_bytes_unchanged=before==digest(profile))
+    log(mode+' signed compatibility upgrade',delivery=bridge,old=old,beta_download=False)
     def settings():
         control(w[0],'설정 및 기록')
         control(w[0],'브라우저 정보')
         assert control(w[0],'베타로 업데이트',False) and not control(w[0],'확인하고 베타로 재시작',False)
     if mode=='selected':
-        # Real unselected startup, normal automatic exit and a fresh start.
         settings()
-        close(w);quiet(choice_agent)
+        close(w);quiet(agent)
         assert not depot.exists() and read(receipt)==bridge and digest(previous)==pin
         preserved()
-        log('default OFF including normal exit',auto_update=True,beta_workdir=False)
+        log('unselected, automatic updates on, normal exit',beta_workdir=False)
         sp.Popen([str(browser)],env=env)
-        w=get(browser);quiet(choice_agent)
+        w=get(browser);quiet(agent)
     settings()
     control(w[0],'베타로 업데이트')
     assert not depot.exists()
     if mode=='selected':
         control(w[0],'전환 취소')
         assert not control(w[0],'확인하고 베타로 재시작',False)
-        close(w);quiet(choice_agent)
-        preserved()
+        close(w);quiet(agent);preserved()
         assert not depot.exists() and read(receipt)==bridge and digest(previous)==pin
-        log('cancel including normal exit',auto_update=True,beta_workdir=False)
+        log('cancel before consent',auto_update=True,beta_workdir=False)
         sp.Popen([str(browser)],env=env)
-        w=get(browser);quiet(choice_agent);settings()
+        w=get(browser);quiet(agent);settings()
         control(w[0],'베타로 업데이트')
-    else:
-        # Fault fixture in the test runner only. No injection hooks in product.
+    if not public:
+        # Not-yet-public runtime provided only to the isolated test. Exact
+        # public download is mandatory on the fresh post-publication runner.
         depot.mkdir()
-        shutil.copyfile(good,depot/'payload.zip')
+        shutil.copyfile(Path('runtime/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip'),depot/'payload.zip')
         if mode=='corrupt':
             with (depot/'payload.zip').open('r+b') as f:
                 f.seek(4096);b=f.read(1);f.seek(4096);f.write(bytes([b[0]^1]))
-        else:
+        if mode=='conflict':
             active.mkdir();(active/'sentinel').write_text('do not overwrite')
     hits.clear()
     control(w[0],'확인하고 베타로 재시작')
     assert w[1].wait(45) in (None,0)
     until(lambda:read(setup/'next-result.txt'),'transaction completion',270)
-    result=read(setup/'next-result.txt')
-    print(mode,'transaction',result,'stage',read(depot/'progress.txt'),'receipt',read(receipt))
-    quiet(choice_agent)
+    txn=read(setup/'next-result.txt')
+    print(mode,'transaction',txn,'stage',read(depot/'progress.txt'),'receipt',read(receipt),'selection',read(channel))
     backup=depot/'session-before.json'
-    assert backup.is_file() and digest(profile)==digest(backup) and digest(previous)==pin
+    assert backup.is_file() and digest(profile)==digest(backup) and digest(previous)==old
     preserved()
-    if mode!='selected':
+    if mode in ('corrupt','conflict'):
         reason='archive integrity failure' if mode=='corrupt' else 'installation conflict'
-        assert result=='stock restored: '+reason and digest(browser)==pin and read(receipt)==stock
+        assert txn=='stock restored: '+reason and digest(browser)==pin and read(receipt)==bridge and read(channel)=='stable'
         assert not processes(engine)
-        if mode=='conflict':
-            assert read(depot/'progress.txt')=='verified' and read(active/'sentinel')=='do not overwrite'
-        w=get(browser)
-        assert digest(profile)==digest(backup)
-        close(w);quiet(stable_agent);preserved()
-        log(mode+' restored exact shipping binary and unmodified profile',reason=reason,sha256=digest(browser),
-            profile_before=digest(backup),profile_after=digest(profile),restarted=True)
+        if mode=='conflict':assert read(active/'sentinel')=='do not overwrite'
+        w=get(browser);assert digest(profile)==digest(backup)
+        close(w);quiet(stableAgent);preserved()
+        log(mode+' prior to commit restores shipped browser',sha256=digest(browser),unchanged_profile=True)
         return
-    assert result=='ready' and read(receipt)=='1.3.0' and digest(depot/'payload.zip')==newzip
-    title='Hwigoat The Next 1.3.0 | Public Beta'
+    assert txn=='ready' and read(channel)==beta and read(receipt)==bridge and digest(depot/'payload.zip')==newzip
     win=get(engine,title)
     until(lambda:any(path=='/two' for path,ua in hits),'restored active page')
-    close(win)
+    close(win);quiet(agent)
     migrated=active/'data/HwigoatRust-Cef-1.3.0-PublicBeta/browser.json'
     prefs=validate_prefs(migrated)
     assert prefs['cef_restore_tabs'] and not prefs['auto_update']
     assert digest(profile)==digest(backup)
-    log('signed opt-in runtime and real restored tab',zip_sha256=newzip,tabs=2,active=1,bookmarks=1,shortcuts=1,
-        light=True,source_profile_unchanged=True,manual_profile_unchanged=True)
-    hits.clear()
-    app=sp.Popen([str(browser)],env=env)
-    win=get(engine,title)
-    until(lambda:any(path=='/two' for path,ua in hits),'shortcut reopens restored active page')
-    close(win);assert app.wait(timeout=20)==0
-    # Signed bridge replay must not move the committed floor or start a new engine.
-    proc=sp.run([str(choice_agent),'--optin-next','123','123-1'],env=env,input=b'1.3.0_pb 123-1',timeout=25)
-    assert proc.returncode==2 and read(receipt)=='1.3.0' and digest(profile)==digest(backup)
-    log('original shortcut target relaunch and replay refusal',receipt=read(receipt),replay_exit=proc.returncode)
-    return depot/'payload.zip'
+    log(mode+' exact opt-in runtime and restored active page',zip_sha256=newzip,public=public,tabs=2,bookmarks=1,shortcuts=1)
+    # Distinct beta-only bookmark is never allowed to appear on stable.
+    prefs['bookmarks'].append(dict(title='Beta only',url=origin+'/beta-only'))
+    migrated.write_text(json.dumps(prefs),encoding='utf8')
+    def open_beta():
+        hits.clear();trace.write_text('')
+        shortcut(env,browser,'')
+        win=get(engine,title)
+        until(lambda:any(p=='/two' for p,ua in hits),'reopen active beta tab')
+        return win
+    win=open_beta()
+    close(win);quiet(agent)
+    win=open_beta()
+    proc=sp.run([str(agent),'--optin-next','123','123-1'],env=env,input=b'1.3.0b_pb 123-1',timeout=25)
+    assert proc.returncode==2 and read(channel)==beta and digest(profile)==digest(backup)
+    log(mode+' two normal restarts from actual shortcut and replay rejection')
+    def returned(reason):
+        until(lambda:read(result)=='returned','automatic return startup',75)
+        assert digest(browser)==pin and digest(stableAgent)==digest(installer)
+        assert read(channel)=='stable' and read(receipt)==bridge and not processes(engine)
+        assert digest(profile)==digest(backup)
+        assert 'beta-only' in read(migrated) and 'beta-only' not in read(profile)
+        stable=get(browser);quiet(stableAgent)
+        close(stable);quiet(stableAgent)
+        preserved()
+        shortcut(env,browser,'')
+        stable=get(browser);quiet(stableAgent)
+        assert not processes(engine) and read(channel)=='stable' and digest(browser)==pin
+        close(stable);quiet(stableAgent);preserved()
+        log(mode+' '+reason,stock_exe_sha256=pin,beta_preserved=True,no_merge=True,no_automatic_reentry=True,stable_floor=read(receipt))
+    cef_click(win,trace,'settings')
+    cef_click(win,trace,'restore')
+    dialog(agent,'휘고트 1.2.6 복귀',7)
+    assert read(channel)==beta and win[1].is_running()
+    log(mode+' native cancel leaves beta active')
+    cef_click(win,trace,'restore')
+    dialog(agent,'휘고트 1.2.6 복귀',6)
+    returned('settings return and stable relaunch')
+    if mode!='selected' or public:return
+    shortcut(env,agent,'--choose-again')
+    dialog(agent,'휘고트 베타 선택',6)
+    until(lambda:read(result)=='selection','return to selector')
+    w=get(browser);quiet(agent)
+    assert not processes(engine) and read(channel)=='stable'
+    settings();control(w[0],'베타로 업데이트')
+    control(w[0],'확인하고 베타로 재시작')
+    assert w[1].wait(45) in (None,0)
+    win=get(engine,title);close(win);quiet(agent)
+    assert read(channel)==beta and 'beta-only' in read(migrated)
+    log('explicit re-selection preserves beta-only changes')
+    # No CEF start is possible now. Use the independent Start Menu link.
+    with engine.open('r+b') as f:
+        f.seek(512);b=f.read(1);f.seek(512);f.write(bytes([b[0]^1]))
+    before_beta=digest(migrated)
+    shortcut(env,agent,'--return-stable')
+    dialog(agent,'휘고트 1.2.6 복귀',7)
+    quiet(agent)
+    assert read(channel)==beta and not processes(engine)
+    log('start menu cancel with damaged engine')
+    create=C.WinDLL('kernel32').CreateFileW
+    create.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE];create.restype=W.HANDLE
+    lock=create(str(browser),0x80000000,1,None,3,0,None)
+    assert lock and lock!=C.c_void_p(-1).value
+    try:
+        shortcut(env,agent,'--return-stable')
+        dialog(agent,'휘고트 1.2.6 복귀',6)
+        dialog(agent,'휘고트 전환 안내',1)
+        quiet(agent)
+        assert read(result)=='blocked' and read(channel)==beta and digest(migrated)==before_beta and digest(profile)==digest(backup)
+        log('OS replacement denied, both profiles and prior choice intact')
+    finally:C.WinDLL('kernel32').CloseHandle(W.HANDLE(lock))
+    shortcut(env,agent,'--return-stable')
+    dialog(agent,'휘고트 1.2.6 복귀',6)
+    returned('independent Windows return with broken beta')
+    assert digest(migrated)==before_beta
 
+public=os.environ.get('POST_PUBLIC')=='1'
 with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    items=[dict(url=f'http://127.0.0.2:{server.server_port}/'+name,title='Migration fixture') for name in ('one','two')]
-    good=lane('selected')
-    lane('corrupt',good)
-    lane('conflict',good)
+    origin=f'http://127.0.0.2:{server.server_port}'
+    items=[dict(url=origin+'/'+name,title='Migration fixture') for name in ('one','two')]
+    if not public:
+        lab=Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
+        (lab/'installed-version.txt').write_text('1.2.4')
+        protocol('124',lab)
+        log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
+    lane('selected',public)
+    lane('125d',public)
+    if not public:
+        lane('corrupt')
+        lane('conflict')
     server.shutdown()

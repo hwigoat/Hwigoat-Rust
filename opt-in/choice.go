@@ -19,11 +19,11 @@ import (
 
 const stockID = "261211_1.2.6"
 const nextID = "1.3.0"
-const tagNext = "1.3.0_pb"
-const archiveName = "Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip"
-const archiveSize = 252666594
-const archiveHash = "8c5c274518194979cf8d772f8396811a798b29ea9c1bb052ce57eb27ec767a39"
-const sourceNext = "7b02bbb7d6ae1785774426b99b84d51bee6f6d3d"
+const tagNext = "1.3.0b_pb"
+const archiveName = "Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip"
+const archiveSize = 0 // pinned from the verified runtime at build time
+const archiveHash = "433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842"
+const sourceNext = "65b39fe8680355ee32c88d5f53a29ea2c9e8dadb"
 const profileNext = "HwigoatRust-Cef-1.3.0-PublicBeta"
 
 // These are public verification data, fixed at packaging. No switchable key,
@@ -42,7 +42,7 @@ func authentic(key ed25519.PublicKey, sig string) error {
 }
 func eligible(root string) error {
 	v := recordedVersion(root)
-	if v != deploymentID || !newer(nextID, v) {
+	if v != deploymentID || !newer(nextID, v) || activeNext(root) {
 		return errors.New("ineligible installation or replay")
 	}
 	return nil
@@ -325,11 +325,7 @@ func launchNext(dir string) error {
 	c.Dir = filepath.Dir(app)
 	// The independently installed manual beta keeps its own profile.
 	c.Env = envWith(os.Environ(), "LOCALAPPDATA="+data)
-	if e := c.Start(); e != nil {
-		return e
-	}
-	defer c.Process.Release()
-	return ready(c.Process.Pid)
+	return watchNext(c)
 }
 
 func checkSignature() error {
@@ -340,13 +336,13 @@ func checkSignature() error {
 	return authentic(key, nextSignature)
 }
 func reopen(root string) error {
-	if recordedVersion(root) != nextID {
+	if recordedVersion(root) != deploymentID || !activeNext(root) {
 		return errors.New("beta not committed")
 	}
-	if e := checkSignature(); e != nil {
+	if e := anchor(root, false); e != nil {
 		return e
 	}
-	base := filepath.Join(root, "next-130")
+	base := filepath.Join(root, betaDir)
 	dir := filepath.Join(base, "installed")
 	for _, p := range []string{root, base, dir} {
 		if e := plain(p, true); e != nil {
@@ -363,7 +359,7 @@ func transition(root, base, profile string) error {
 	if e := eligible(root); e != nil {
 		return e
 	}
-	if e := checkSignature(); e != nil {
+	if e := anchor(root, false); e != nil {
 		return e
 	}
 	raw, e := boundedUpdateRead(profile, 32<<20)
@@ -391,6 +387,28 @@ func transition(root, base, profile string) error {
 		}
 	} else if e != nil {
 		return e
+	}
+	// An existing genuine installation reuses its separate profile only.
+	installed := filepath.Join(base, "installed")
+	if _, err := os.Lstat(installed); err == nil {
+		if plain(installed, true) != nil || plain(filepath.Join(installed, "engine"), true) != nil {
+			return errors.New("installation conflict")
+		}
+		if e = engine(archive, filepath.Join(installed, "engine"), false); e != nil {
+			return e
+		}
+		if e = checkIdle(root); e != nil {
+			return e
+		}
+		if e = verifyHash(profile, snapshot); e != nil {
+			return e
+		}
+		if e = launchNext(installed); e != nil {
+			return e
+		}
+		return writeSmall(root, modeFile, tagNext)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	stage, e := os.MkdirTemp(base, ".staged-")
 	if e != nil {
@@ -427,7 +445,7 @@ func transition(root, base, profile string) error {
 	if e = writeSmall(base, "progress.txt", "verified"); e != nil {
 		return e
 	}
-	installed := filepath.Join(base, "installed")
+
 	if _, e = os.Lstat(installed); !os.IsNotExist(e) {
 		return errors.New("installation conflict")
 	}
@@ -443,28 +461,24 @@ func transition(root, base, profile string) error {
 	if e = eligible(root); e != nil {
 		return e
 	}
-	return writeInstalledVersion(root, nextID)
+	return writeSmall(root, modeFile, tagNext)
 }
 
-// Rollback is allowed only inside the transaction, before any beta receipt,
-// to the exact original stable binary authenticated by the packaged pin.
+// Incomplete opt-in returns to stock without lowering the signed-agent floor.
 func restoreStock(root, exe string) error {
 	if e := eligible(root); e != nil {
 		return e
 	}
-	if e := plain(exe+".previous", false); e != nil {
+	if e := anchor(root, false); e != nil {
 		return e
 	}
-	if e := verifyHash(exe+".previous", stockHash); e != nil {
+	if e := checkIdle(root); e != nil {
 		return e
 	}
-	if e := copyAtomic(exe+".previous", exe); e != nil {
+	if e := fixedWrite(filepath.Join(root, "update-agent-"+stockID+".exe"), stockAgent, shippedSetup); e != nil {
 		return e
 	}
-	if e := verifyHash(exe, stockHash); e != nil {
-		return e
-	}
-	return writeInstalledVersion(root, stockID)
+	return fixedWrite(exe, stockBrowser, shippedExe)
 }
 func convert(root string) error {
 	unlock, e := acquireSetupLock(filepath.Join(root, "update-agent-lock"))
@@ -503,11 +517,14 @@ func convert(root string) error {
 	if e = verifyHash(exe, fmt.Sprintf("%x", sha256.Sum256(prebuiltBinary))); e != nil {
 		return e
 	}
-	if e = plain(exe+".previous", false); e != nil {
+	if e = anchor(root, false); e != nil {
 		return e
 	}
-	if e = verifyHash(exe+".previous", stockHash); e != nil {
-		return e
+	if !activeNext(root) {
+		ch, err := boundedUpdateRead(filepath.Join(root, modeFile), 200)
+		if err != nil || string(ch) != "stable" {
+			return errors.New("invalid channel state")
+		}
 	}
 	if e = os.Setenv("HWIGOAT_AUTOMATIC", "1"); e != nil {
 		return e
@@ -519,7 +536,7 @@ func convert(root string) error {
 	if e = plain(profile, false); e != nil {
 		return e
 	}
-	base, e := sub(root, "next-130")
+	base, e := sub(root, betaDir)
 	if e != nil {
 		return e
 	}
@@ -536,10 +553,18 @@ func runChoice(root string) bool {
 		return false
 	}
 	switch os.Args[1] {
+	case "--return-stable", "--choose-again":
+		if len(os.Args) != 2 {
+			os.Exit(2)
+		}
+		externalReturn(root, os.Args[1] == "--choose-again")
+		return true
 	case "--open-next":
 		if len(os.Args) != 2 || reopen(root) != nil {
+			alert("베타 파일 확인 또는 시작에 실패했습니다. 시작 메뉴에서 ‘휘고트 1.2.6 복귀’를 실행할 수 있습니다.")
 			os.Exit(1)
 		}
+		monitor(root)
 		return true
 	case "--optin-next":
 		if len(os.Args) != 4 || !validRequest(os.Args[3]) || !strings.HasPrefix(os.Args[3], os.Args[2]+"-") {
@@ -547,6 +572,12 @@ func runChoice(root string) bool {
 		}
 		data, e := io.ReadAll(io.LimitReader(os.Stdin, 100))
 		if e != nil || string(data) != tagNext+" "+os.Args[3] || eligible(root) != nil {
+			os.Exit(2)
+		}
+		if !selectorParent(root, os.Args[2]) {
+			os.Exit(2)
+		}
+		if _, e = os.Stdout.Write([]byte("OK")); e != nil {
 			os.Exit(2)
 		}
 		if e = waitUpgradeParent(os.Args[2]); e != nil {
@@ -570,6 +601,7 @@ func runChoice(root string) bool {
 			os.Exit(1)
 		}
 		_ = writeSmall(root, "next-result.txt", "ready")
+		monitor(root)
 		return true
 	}
 	return false

@@ -14,6 +14,10 @@ assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='fd77a49
 with zipfile.ZipFile(src) as z:z.extractall(root)
 for stage in '103 104 105 106 107 108 110 111 112 120 121 122 123 124 125 125_polish 125_popup 125c 125d 125d_christmas 126_delivery'.split():
     subprocess.run([sys.executable,f'ci/prepare_{stage}.py',str(root)],check=True)
+    if len(sys.argv)>2 and stage==sys.argv[2]:
+        shutil.copyfile(here/'discover_test.go',root/'discover_test.go')
+        (root/'prebuilt.exe').write_bytes(b'transport test only')
+        sys.exit(0)
 subprocess.run([sys.executable,str(root/'make_brand.py')],check=True)
 old='261211_1.2.6'
 bridge='261214_1.2.6'
@@ -42,9 +46,26 @@ patch(p,'if saved&&spawn_upgrade("--upgrade-restart",&request,Some(&upgrade.vers
 patch(ui,'<p id="upgradeVersion">',(here/'settings.html').read_text(encoding='utf8')+'<p id="upgradeVersion">')
 patch(ui,'function send(action,', (here/'settings.js').read_text(encoding='utf8')+'\nfunction send(action,')
 patch(ui,'$("updateToggle").setAttribute','renderChoice(s);$("updateToggle").setAttribute')
-for name in ['choice.go','choice_test.go','ready_windows.go','ready_other.go']:
+for name in ['choice.go','return.go','choice_test.go','ready_windows.go','ready_other.go']:
     shutil.copy(here/name,root/name)
 # Exclude GitHub prereleases even if a future prerelease has a parseable tag.
 patch(root/'update.go','Tag_name string; Draft bool;', 'Tag_name string; Draft bool; Prerelease bool;')
 for file in ['upgrade_123.go','update.go']:
     patch(root/file,'if r.Draft||!ok||','if r.Draft||r.Prerelease||!ok||')
+
+patch(root/'setup.go','return writeInstalledVersion(root,deploymentID)', '''if err=anchor(root,true);err!=nil{return err}
+        if err=registerReturn(root);err!=nil{return err}
+        return writeInstalledVersion(root,deploymentID)''')
+
+archive=Path('runtime/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip')
+if archive.exists():
+    assert hashlib.sha256(archive.read_bytes()).hexdigest()=="433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842"
+    assert 0<archive.stat().st_size<=384<<20
+    patch(root/'choice.go','const archiveSize = 0',f'const archiveSize = {archive.stat().st_size}')
+elif __import__('os').environ.get('GITHUB_ACTIONS')=='true':
+    raise SystemExit('missing verified beta artifact')
+patch(root/'setup.go','if automatic{_ = os.Setenv("HWIGOAT_AUTOMATIC","1")}', '''if !automatic || !verifiedDelivery(root) {
+        alert("기존 휘고트의 서명된 업데이트를 통해서만 적용할 수 있습니다.")
+        os.Exit(2)
+    }
+    _ = os.Setenv("HWIGOAT_AUTOMATIC","1")''')
