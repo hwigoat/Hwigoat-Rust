@@ -129,11 +129,39 @@ u.GetDlgItem.argtypes=[W.HWND,C.c_int]
 u.GetDlgItem.restype=W.HWND
 u.GetDpiForWindow.argtypes=[W.HWND]
 u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
+u.IsWindowEnabled.argtypes=[W.HWND]
+u.IsWindow.argtypes=[W.HWND]
+u.WindowFromPoint.argtypes=[W.POINT]
+u.WindowFromPoint.restype=W.HWND
+u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
 def dialog(agent,text,button):
-    h,_=until(lambda:window(agent,text),'native dialog '+ascii(text),55)
-    b=until(lambda:u.GetDlgItem(h,button),'button')
-    assert u.PostMessageW(b,0xf5,0,0)
-    until(lambda:not window(agent,text),'dialog dismiss')
+    h,proc=until(lambda:window(agent,text),'native dialog '+ascii(text),55)
+    def target():
+        b=u.GetDlgItem(h,button)
+        return b if b and u.IsWindowEnabled(b) and u.IsWindowVisible(b) else 0
+    b=until(target,'enabled native dialog button')
+    time.sleep(.35)
+    # BM_CLICK can be lost while a new message box is activating. Prefer the
+    # actual pointer and only address this precise, visible Win32 button.
+    if u.GetForegroundWindow()!=h:u.SetForegroundWindow(h)
+    time.sleep(.22)
+    r=W.RECT()
+    assert u.GetWindowRect(b,C.byref(r))
+    x=(r.left+r.right)//2;y=(r.top+r.bottom)//2
+    if u.GetForegroundWindow()==h and u.WindowFromPoint(W.POINT(x,y))==b:
+        assert u.SetCursorPos(x,y)
+        time.sleep(.14)
+        assert u.WindowFromPoint(W.POINT(x,y))==b
+        u.mouse_event(2,0,0,0,0);time.sleep(.08);u.mouse_event(4,0,0,0,0)
+        print('Native dialog click',ascii(text),button,x,y)
+        time.sleep(.65)
+    if window(agent,text)==(h,proc) and target()==b:
+        # Native BN_CLICKED notification, with a bounded send to the exact
+        # process and HWND. Never edit a result file or an app state in tests.
+        value=C.c_size_t()
+        print('Win32 dialog command',ascii(text),button)
+        assert u.SendMessageTimeoutW(h,0x111,button,b,2,5000,C.byref(value))
+    until(lambda:not window(agent,text),'dialog dismiss '+ascii(text),10)
 def shortcut(env,agent,mode):
     # Resolve and check the actual newly installed Windows Start Menu link.
     ps=r"""
@@ -453,16 +481,17 @@ with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin=f'http://127.0.0.2:{server.server_port}'
     items=[dict(url=origin+'/'+name,title='Migration fixture') for name in ('one','two')]
-    if not public:
-        lab=Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
-        (lab/'installed-version.txt').write_text('1.2.4')
-        protocol('124',lab)
-        log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
-    if public:fresh_public_install()
-    legacy124()
-    lane('selected',public)
-    lane('125d',public)
-    if not public:
-        lane('corrupt')
-        lane('conflict')
-    server.shutdown()
+    try:
+        if not public:
+            lab=Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
+            (lab/'installed-version.txt').write_text('1.2.4')
+            protocol('124',lab)
+            log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
+        if public:fresh_public_install()
+        legacy124()
+        lane('selected',public)
+        lane('125d',public)
+        if not public:
+            lane('corrupt')
+            lane('conflict')
+    finally:server.shutdown()
