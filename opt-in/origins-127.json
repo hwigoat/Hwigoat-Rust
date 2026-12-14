@@ -1,0 +1,51 @@
+{
+  "1.3.0b_pb": {
+    "id": 481026035,
+    "source": "65b39fe8680355ee32c88d5f53a29ea2c9e8dadb",
+    "beta": true,
+    "assets": {
+      "1.3.0b_pb.md": "5695d7252492bc2dda7cda91fde2190ab0d92b0e52b68c236af11c1eaa757c5f",
+      "Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip": "433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842",
+      "SHA256.txt": "caabeff15b35b9d621bf1cf1c6813fb531fb73f8c4a6876af9b12d8bdf1e72d3",
+      "Windows-evidence.json": "fa735dde3f1c2c43b364bd534648291551e988b659e42136c1c1513bcc0435ac"
+    }
+  },
+  "261214_1.2.6": {
+    "id": 481139075,
+    "source": "580e2fc12976706493f5f6ca9c7f1b9c270e350c",
+    "beta": false,
+    "assets": {
+      "descriptor.sig": "a719da22acdac1478fcfba543859de8aa8adadf3f80fa055c0dc232cd0a195d3",
+      "descriptor.txt": "774e248bfa2fcfc2e6f13732e9410f7399be2d1c54518e737a99cef0a565fc22",
+      "Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe": "58af4d2b055b5e1dcb1d3fa99834f46947afa2f0315d2cd116109f0568aba7db",
+      "SHA256.txt": "94bf523f49a3978b41c73fe24b5c1f76ef50b441847129ea04878129aea489e6",
+      "update.json": "f1e35d55f59915171436d6d49e65e7b54c4364b34396bb2bd5667efe782afde5",
+      "update.sig": "b6713471b9c0e716e18ea2bee2edc618ec8c200771894dcc8d7565489c589fd4"
+    }
+  },
+  "v261211_1.2.6": {
+    "id": 477607506,
+    "source": "a5b3e3dafab168698ae9e55a6ffc8bad7b37c0b0",
+    "beta": false,
+    "assets": {
+      "Cargo.lock": "569a3853cab6aa0f7f8c96478012dd5a7e090b00d8dc18a0fe51ef65e5b48cdd",
+      "Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe": "e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21",
+      "release-proof.json": "2732cbdc6e1bc3b277deaa596f83d1a98b30a8a85c73720a9c4d7c06f60e8f9b",
+      "SHA256.txt": "36203e83a2fb82feb6f4e5990f2238e169cafd6336a644fb9021e919d7b914e7",
+      "update.json": "0ad0d1bac7e52428bb21b74d37d697ffdaa59a4be61ac4fd4551e47c86a6fb4c",
+      "update.sig": "af9ab70488345c052995199b26e88061fdbb9dbf99a94e8fac3c33fdb404827c"
+    }
+  },
+  "1.2.5d_pb": {
+    "id": 474538545,
+    "source": "bccf5ca1bbabceb379ae1fcf09ee6e1f437b4c34",
+    "beta": true,
+    "assets": {
+      "Cargo.lock": "569a3853cab6aa0f7f8c96478012dd5a7e090b00d8dc18a0fe51ef65e5b48cdd",
+      "Hwigoat_Rust_Setup_v1.2.5d_pb_x64.exe": "90850329efd3cf8f824c9e92560d9f28d4fcd3316577772caa1634485f1e4893",
+      "SHA256.txt": "79bd551d1611422d93d1319f5ee3f8790f665de65a99ee82c8b8c4c21f527860",
+      "update.json": "44b7b94ec4e1d6c14a4865e875072363c0cbfa6440154f1b6b321865de37436a",
+      "update.sig": "fab2249fbcec9371d8a01d69cef902e16ce759b3b48ed7295757fd583e782266"
+    }
+  }
+}
