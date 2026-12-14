@@ -467,15 +467,23 @@ def lane(mode,public=False):
     log('start menu cancel with damaged engine')
     create=C.WinDLL('kernel32').CreateFileW
     create.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE];create.restype=W.HANDLE
+    prior_launcher=digest(browser)
     lock=create(str(browser),0x80000000,1,None,3,0,None)
     assert lock and lock!=C.c_void_p(-1).value
     try:
         shortcut(env,agent,'--return-stable')
         dialog(agent,'휘고트 1.2.6 복귀',6)
-        dialog(agent,'휘고트 전환 안내',1)
+        # The one-button error notice may expose either IDOK or IDCANCEL.
+        # Close only the exact informational window with its standard X.
+        warning,_=until(lambda:window(agent,'휘고트 전환 안내',True),'file replacement warning',25)
+        print('Before closing file lock warning',read(result),read(channel))
+        assert read(result)=='blocked' and read(channel)==beta
+        assert u.PostMessageW(warning,0x10,0,0)
+        until(lambda:not window(agent,'휘고트 전환 안내',True),'file warning dismissed',12)
         quiet(agent)
         print('Return attempt with OS lock',read(result),read(channel))
         assert read(result)=='blocked' and read(channel)==beta and digest(migrated)==before_beta and digest(profile)==digest(backup)
+        assert digest(browser)==prior_launcher
         log('OS replacement denied, both profiles and prior choice intact')
     finally:C.WinDLL('kernel32').CloseHandle(W.HANDLE(lock))
     shortcut(env,agent,'--return-stable')
@@ -498,11 +506,17 @@ with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
         legacy124()
         errors=[]
         for case in (['selected','125d'] if public else ['selected','125d','corrupt','conflict']):
+            print('Begin Windows verification',case,flush=True)
             try:lane(case,public)
             except Exception as ex:
                 import traceback
                 traceback.print_exc()
                 errors.append((case,repr(ex)))
                 if public:raise
+                for prev in Path(os.environ['RUNNER_TEMP']).glob('return-*'):
+                    if prev.is_dir():
+                        aux=prev/'HwigoatRustSetup'/('update-agent-'+bridge+'.exe')
+                        msg=window(aux,'휘고트 전환 안내',True)
+                        if msg:u.PostMessageW(msg[0],0x10,0,0)
         if errors:raise RuntimeError(errors)
     finally:server.shutdown()
