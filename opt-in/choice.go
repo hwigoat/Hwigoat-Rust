@@ -21,7 +21,7 @@ const stockID = "261211_1.2.6"
 const nextID = "1.3.0"
 const tagNext = "1.3.0b_pb"
 const archiveName = "Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip"
-const archiveSize = 0 // pinned from the verified runtime at build time
+const archiveSize = 252666355
 const archiveHash = "433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842"
 const sourceNext = "65b39fe8680355ee32c88d5f53a29ea2c9e8dadb"
 const profileNext = "HwigoatRust-Cef-1.3.0-PublicBeta"
@@ -580,6 +580,7 @@ func runChoice(root string) bool {
 		if _, e = os.Stdout.Write([]byte("OK")); e != nil {
 			os.Exit(2)
 		}
+		out = io.Discard // the private acknowledgement pipe is closed by the selector
 		if e = waitUpgradeParent(os.Args[2]); e != nil {
 			os.Exit(3)
 		}

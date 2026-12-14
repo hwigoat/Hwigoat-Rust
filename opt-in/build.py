@@ -16,6 +16,7 @@ for stage in '103 104 105 106 107 108 110 111 112 120 121 122 123 124 125 125_po
     subprocess.run([sys.executable,f'ci/prepare_{stage}.py',str(root)],check=True)
     if len(sys.argv)>2 and stage==sys.argv[2]:
         shutil.copyfile(here/'discover_test.go',root/'discover_test.go')
+        if stage!='124':shutil.copyfile(here/'tag_compat_test.go',root/'tag_compat_test.go')
         (root/'prebuilt.exe').write_bytes(b'transport test only')
         sys.exit(0)
 subprocess.run([sys.executable,str(root/'make_brand.py')],check=True)
@@ -61,7 +62,7 @@ archive=Path('runtime/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip')
 if archive.exists():
     assert hashlib.sha256(archive.read_bytes()).hexdigest()=="433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842"
     assert 0<archive.stat().st_size<=384<<20
-    patch(root/'choice.go','const archiveSize = 0',f'const archiveSize = {archive.stat().st_size}')
+    assert archive.stat().st_size==252666355
 elif __import__('os').environ.get('GITHUB_ACTIONS')=='true':
     raise SystemExit('missing verified beta artifact')
 patch(root/'setup.go','if automatic{_ = os.Setenv("HWIGOAT_AUTOMATIC","1")}', '''if !automatic || !verifiedDelivery(root) {

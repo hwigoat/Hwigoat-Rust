@@ -78,18 +78,58 @@ func checkIdle(root string) error {
 }
 func registerReturn(root string) error {
 	agent := filepath.Join(root, "update-agent-"+deploymentID+".exe")
-	return ps(envWith(os.Environ(), "RETURN_AGENT="+agent), `$ErrorActionPreference="Stop"
- $dir=[Environment]::GetFolderPath('Programs')
- if(!$dir){throw 'No start menu'}
+	// WSH cannot save some Unicode shortcut names on a non-Korean system.
+	// Verify an ASCII staging link, then use the Unicode Win32 replacement
+	// in the same Programs directory. No user-supplied command or arguments.
+	var buf [260]uint16
+	res, _, _ := syscall.NewLazyDLL("shell32.dll").NewProc("SHGetFolderPathW").Call(0, 2, 0, 0, uintptr(unsafe.Pointer(&buf[0])))
+	if res != 0 {
+		return errors.New("start menu unavailable")
+	}
+	programs := syscall.UTF16ToString(buf[:])
+	if !filepath.IsAbs(programs) || plain(programs, true) != nil {
+		return errors.New("unsafe start menu")
+	}
+	for _, it := range []struct{ title, mode string }{{"휘고트 1.2.6 복귀", "--return-stable"}, {"휘고트 베타 선택", "--choose-again"}} {
+		dst := filepath.Join(programs, it.title+".lnk")
+		if _, e := os.Lstat(dst); e == nil {
+			if e = plain(dst, false); e != nil {
+				return e
+			}
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+		var rnd [16]byte
+		if _, e := rand.Read(rnd[:]); e != nil {
+			return e
+		}
+		tmp := filepath.Join(programs, fmt.Sprintf("Hwigoat-%x.lnk", rnd))
+		defer os.Remove(tmp)
+		if e := ps(envWith(os.Environ(), "RETURN_AGENT="+agent, "RETURN_LINK="+tmp, "RETURN_MODE="+it.mode), `$ErrorActionPreference="Stop"
  $ws=New-Object -ComObject WScript.Shell
- foreach($entry in @(@('휘고트 1.2.6 복귀','--return-stable'),@('휘고트 베타 선택','--choose-again'))){
-  $path=Join-Path $dir ($entry[0]+'.lnk')
-  if((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected link'}
-  $link=$ws.CreateShortcut($path);$link.TargetPath=$env:RETURN_AGENT;$link.Arguments=$entry[1]
-  $link.WorkingDirectory=Split-Path $env:RETURN_AGENT;$link.WindowStyle=7;$link.Save()
-  $v=$ws.CreateShortcut($path)
-  if($v.TargetPath -ne $env:RETURN_AGENT -or $v.Arguments -cne $entry[1]){throw 'Shortcut mismatch'}
- }`)
+ $path=$env:RETURN_LINK
+ if(Test-Path -LiteralPath $path){throw "link conflict"}
+ $link=$ws.CreateShortcut($path);$link.TargetPath=$env:RETURN_AGENT;$link.Arguments=$env:RETURN_MODE
+ $link.WorkingDirectory=(Split-Path $env:RETURN_AGENT);$link.WindowStyle=7;$link.Save()
+ $v=$ws.CreateShortcut($path)
+ if($v.TargetPath -ne $env:RETURN_AGENT -or $v.Arguments -cne $env:RETURN_MODE){throw "Shortcut mismatch"}`); e != nil {
+			return e
+		}
+		if e := plain(tmp, false); e != nil {
+			return e
+		}
+		digest, e := fileHash(tmp)
+		if e != nil {
+			return e
+		}
+		if e = moveReplace(tmp, dst); e != nil {
+			return e
+		}
+		if e = verifyHash(dst, digest); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 func watchNext(c *exec.Cmd) error {
 	var nonce [16]byte

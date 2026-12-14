@@ -140,8 +140,9 @@ def shortcut(env,agent,mode):
 $ErrorActionPreference='Stop'
 $f=Join-Path ([Environment]::GetFolderPath('Programs')) ($env:LABEL+'.lnk')
 if(!(Test-Path $f)){throw 'missing shortcut'}
-$l=(New-Object -ComObject WScript.Shell).CreateShortcut($f)
-if($l.TargetPath -ne $env:AGENT -or $l.Arguments -cne $env:MODE){throw 'wrong shortcut target'}
+$folder=(New-Object -ComObject Shell.Application).NameSpace((Split-Path $f))
+$l=$folder.ParseName((Split-Path $f -Leaf)).GetLink
+if($l.Path -ne $env:AGENT -or [string]$l.Arguments -cne [string]$env:MODE){throw 'wrong shortcut target'}
 Start-Process -FilePath $f
 """
     label={'--choose-again':'휘고트 베타 선택','--return-stable':'휘고트 1.2.6 복귀','':'Hwigoat Rust'}[mode]
@@ -171,7 +172,64 @@ def cef_click(win,trace,name):
 def protocol(code,root):
     assert not (root/'pending-update').exists()
     e=dict(os.environ,LAB_ROOT=str(root),LAB_OFFER=str(offered),LAB_PREVIOUS=code)
-    sp.run(['go','test','-count=1','-v','-run','^TestEmptyQueue$','.'],env=e,cwd='parser-'+code,check=True,timeout=145)
+    sp.run(['go','test','-count=1','-v','-run','^TestEmptyQueue(Naming)?$','.'],env=e,cwd='parser-'+code,check=True,timeout=145)
+
+def fresh_public_install():
+    # No session.json or other seed files. Let the stock installer launch
+    # the very first normal browser with its default automatic-update setting.
+    local=Path(tempfile.mkdtemp(prefix='pristine-',dir=os.environ['RUNNER_TEMP'])).resolve()
+    env=dict(os.environ,LOCALAPPDATA=str(local))
+    assert not list(local.iterdir())
+    root=local/'HwigoatRustSetup'
+    receipt=root/'installed-version.txt'
+    agent=root/('update-agent-'+stock+'.exe')
+    browser=local/'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+    launch([installer],env)
+    w=get(browser)
+    assert read(receipt)==stock and digest(browser)==pin and digest(agent)==digest(installer)
+    quiet(agent)
+    state=json.loads((root/'upgrade-state.json').read_bytes())
+    assert state['phase']=='ready' and state['version']==bridge,state
+    assert digest(root/f'pending-update/Hwigoat_Rust_Setup_v{bridge}_x64.exe')==os.environ['SIGNED_INSTALLER']
+    assert not (root/'next-130b').exists()
+    close(w);quiet(agent)
+    until(lambda:read(receipt)==bridge,'pristine automatic upgrade',100)
+    assert digest(Path(str(browser)+'.previous'))==pin and read(root/'next-channel.txt')=='stable'
+    assert digest(root/('update-agent-'+bridge+'.exe'))==os.environ['SIGNED_INSTALLER']
+    shortcut(env,browser,'')
+    w=get(browser)
+    control(w[0],'설정 및 기록')
+    control(w[0],'브라우저 정보')
+    assert control(w[0],'베타로 업데이트',False) and not control(w[0],'확인하고 베타로 재시작',False)
+    close(w);quiet(root/('update-agent-'+bridge+'.exe'))
+    assert not (root/'next-130b').exists()
+    log('pristine stock public discovery, verified download, exit install, shortcut and default OFF',installer=os.environ['SIGNED_INSTALLER'])
+
+def legacy124():
+    # Leave the old version in place. Exercise its own signed public discovery
+    # independently from the proposed-release transport in TestEmptyQueue.
+    local=Path(tempfile.mkdtemp(prefix='original-124-',dir=os.environ['RUNNER_TEMP'])).resolve()
+    profile=local/'HwigoatRust/session.json'
+    profile.parent.mkdir()
+    profile.write_text(json.dumps(dict(auto_update=False,tabs=items,active=1)),encoding='utf8')
+    setup=local/'HwigoatRustSetup'
+    installed=setup/'installed-version.txt'
+    browser=local/'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+    source=base/'Hwigoat_Rust_Setup_v1.2.4_x64.exe'
+    agent=setup/'update-agent-1.2.4.exe'
+    env=dict(os.environ,LOCALAPPDATA=str(local))
+    launch([source],env)
+    w=get(browser)
+    close(w);quiet(agent)
+    assert read(installed)=='1.2.4' and digest(agent)==digest(source)
+    assert not (setup/'pending-update').exists()
+    launch([agent,'--upgrade-start','124-1'],env)
+    state=json.loads((setup/'upgrade-state.json').read_bytes())
+    assert state['phase']=='ready' and state['version']=='1.2.6',state
+    pending=setup/'pending-update/Hwigoat_Rust_Setup_v1.2.6_x64.exe'
+    assert digest(pending)=='3027dba86464e7602ebf7a3c7539bd294585908321647689bb14897b8429bb75'
+    assert read(installed)=='1.2.4'
+    log('public 1.2.4 agent chooses historical v1.2.6, no direct bridge',sha256=digest(pending),applied=False)
 
 def lane(mode,public=False):
     legacy=mode=='125d'
@@ -395,6 +453,8 @@ with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
         (lab/'installed-version.txt').write_text('1.2.4')
         protocol('124',lab)
         log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
+    if public:fresh_public_install()
+    legacy124()
     lane('selected',public)
     lane('125d',public)
     if not public:
