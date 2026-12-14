@@ -1,120 +1,102 @@
-name: 1.2.6 | opt-in and offline return from 1.3.0b
+name: One-time verified 261214_1.2.6 release and genuine Windows receipt
 on:
   push:
     branches: [verify/1.2.6-next-return]
+concurrency:
+  group: hwigoat-return-release
+  cancel-in-progress: false
 permissions:
   contents: read
-  actions: read
-concurrency:
-  group: opt-in-next-126
-  cancel-in-progress: false
 jobs:
-  verify:
-    runs-on: windows-latest
-    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/1.2.6-next-return'
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: pwsh
+  publish:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/1.2.6-next-return' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 18
     env:
       UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-      GO111MODULE: 'off'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
+          fetch-depth: 3
+      - name: Assert the release and app input boundary
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD^)" = 3c9a9ca4da36e235782d8f2427aec4ea413de516
+          test "$(git rev-parse HEAD^^)" = 580e2fc12976706493f5f6ca9c7f1b9c270e350c
+          git diff --exit-code HEAD^^ HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml' ':(exclude)opt-in/stable-one-shot.py' ':(exclude)opt-in/public_windows.py' ':(exclude)opt-in/bridge-notes.md'
+          /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey'
+      - name: Recheck the public Christmas trust anchor and exact archived bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I opt-in/verify_sign.py fetch
+          gh api repos/hwigoat/Hwigoat-Rust/actions/artifacts/16711488550/zip > verified.zip
+          echo '635582e93eb22f84dbf5542b8dadc079255d22099ece4f2324e160cf39e70a28  verified.zip' | sha256sum -c -
+          /usr/bin/python3 -I - <<'PYTHON'
+          import zipfile
+          with zipfile.ZipFile('verified.zip') as z:
+              names=['Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe','update.json','update.sig.sha256','descriptor.sig','descriptor.txt']
+              assert sorted(z.namelist())==sorted(names)
+              assert z.testzip() is None
+              z.extractall('bridge')
+          PYTHON
+          sha256sum bridge/*
+      - name: Reproduce only the exact authenticated Ed25519 signature tested by Windows
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: /usr/bin/python3 -I -u opt-in/stable-one-shot.py signature
+      - name: Independently verify both signatures under the deployed public key
+        run: |
+          set -euo pipefail
+          cd bridge
+          echo '58af4d2b055b5e1dcb1d3fa99834f46947afa2f0315d2cd116109f0568aba7db  Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe' | sha256sum -c -
+          echo 'b6713471b9c0e716e18ea2bee2edc618ec8c200771894dcc8d7565489c589fd4  update.sig' | sha256sum -c -
+          /usr/bin/python3 -I - <<'PYTHON'
+          import os,base64
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+          from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+          key=Ed25519PublicKey.from_public_bytes(base64.b64decode(os.environ['UPDATE_PUBLIC_KEY'],validate=True))
+          Path('../deployed.pem').write_bytes(key.public_bytes(Encoding.PEM,PublicFormat.SubjectPublicKeyInfo))
+          PYTHON
+          for f in update.json descriptor.txt; do
+            base64 --decode "${f%.*}.sig" > ../check.sig
+            openssl pkeyutl -verify -pubin -inkey ../deployed.pem -rawin -in "$f" -sigfile ../check.sig
+            echo "Verified $f"
+          done
+      - name: Recheck public beta bytes and publish only a new stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I -u opt-in/stable-one-shot.py publish
+  receive:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: verified-next-65b39fe8680355ee32c88d5f53a29ea2c9e8dadb
-          run-id: 49190706897
-          github-token: ${{ github.token }}
-          path: runtime
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.11'
-          cache: false
-      - name: Verify untouched shipping source, published installer, existing Ed25519 trust anchor
+      - name: Fresh public discovery, verified upgrade, opt-in and two independent return routes
+        env:
+          SIGNED_INSTALLER: '58af4d2b055b5e1dcb1d3fa99834f46947afa2f0315d2cd116109f0568aba7db'
+          SIGNATURE_SHA: 'b6713471b9c0e716e18ea2bee2edc618ec8c200771894dcc8d7565489c589fd4'
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          POST_PUBLIC: '1'
+        shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse HEAD^) -cne '580e2fc12976706493f5f6ca9c7f1b9c270e350c') {throw 'Unexpected parent'}
-          git diff --exit-code 580e2fc12976706493f5f6ca9c7f1b9c270e350c HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml'
-          if ($LASTEXITCODE) {throw 'Release inputs changed'}
-          if ((git rev-parse refs/tags/v261211_1.2.6) -cne 'a5b3e3dafab168698ae9e55a6ffc8bad7b37c0b0') {throw 'Wrong shipping tag'}
-          git diff --exit-code v261211_1.2.6 HEAD -- . ':(exclude)opt-in/**' ':(exclude).github/workflows/verify-optin-126.yml'
-          if ($LASTEXITCODE) {throw 'Source outside the review scope changed'}
-          python -m pip install cryptography pillow psutil
-          if ($LASTEXITCODE) {throw 'Dependencies missing'}
+          python -m pip install cryptography psutil
+          if ($LASTEXITCODE) {throw 'Missing dependencies'}
           python -I opt-in/verify_sign.py fetch
-          if ($LASTEXITCODE) {throw 'Stock verification failed'}
-          python opt-in/build.py work
-          if ($LASTEXITCODE) {throw 'Generation failed'}
-          Copy-Item stock/Cargo.lock work/project/Cargo.lock
-          foreach ($v in @('124','125d','126_delivery')) {
-            python opt-in/build.py "parser-$v" $v
-            if ($LASTEXITCODE) {throw 'Parser generation failed'}
-          }
-          python -u opt-in/bootstrap.py
-          if ($LASTEXITCODE) {throw 'Stock recovery unavailable'}
-      - name: Test and build the stable bridge UI and verify anti-replay and opt-in isolation
-        run: |
-          cd work/project
-          cargo test --locked --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE){throw 'Rust tests failed'}
-          cargo build --locked --release --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE){throw 'Bridge build failed'}
-          cd ..
-          Copy-Item project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe prebuilt.exe
-          go test -v .
-          if ($LASTEXITCODE){throw 'Agent tests failed'}
-          go vet .
-          if ($LASTEXITCODE){throw 'Agent vet failed'}
-      - name: Bind the verified 1.3.0b ZIP to an opt-in-only signed descriptor
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: python -I opt-in/verify_sign.py descriptor
-      - name: Build the one allowed bridge for this runner
-        id: build
-        run: |
-          $pin=(Get-Content -Raw stock/release-proof.json | ConvertFrom-Json).candidate_exe_sha256
-          $sig=(Get-Content -Raw bridge/descriptor.sig).Trim()
-          cd work
-          $dst='../bridge/Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe'
-          go build -trimpath -ldflags "-s -w -X main.stockHash=$pin -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY -X main.nextSignature=$sig" -o $dst .
-          if ($LASTEXITCODE){throw 'Packaging failed'}
-          "sha=$((Get-FileHash $dst -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
-      - name: Sign only the in-run bridge using the existing deployed key
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          BUILT_SHA: ${{ steps.build.outputs.sha }}
-        run: python -I opt-in/verify_sign.py bridge
-      - name: Get the public listing used by unmodified discovery
-        run: |
-          Invoke-WebRequest -Uri 'https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases?per_page=30' -OutFile bridge/listing.json
-      - name: Empty queue, settings, normal restarts, return shortcuts, denied write and recovery
-        run: python -u opt-in/windows.py
-
-      - name: Preserve verified candidate bytes and exact signature digest without publishing a stable feed
-        run: |
-          $ErrorActionPreference='Stop'
-          $folder=New-Item -ItemType Directory verified
-          $expected='4e82248d824553773bac018797a95082c3885a80b219d3babce83c29657a64e0'
-          $exe='Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe'
-          $actual=(Get-FileHash "bridge/$exe").Hash.ToLowerInvariant()
-          if ($actual -ne '${{ steps.build.outputs.sha }}') {throw 'Tested file changed'}
-          $signature=(Get-FileHash bridge/update.sig).Hash.ToLowerInvariant()
-          $same=($expected -ceq $actual)
-          $source='580e2fc12976706493f5f6ca9c7f1b9c270e350c'
-          Write-Host "Tested source $source EXE $actual match_prior=$same signature_digest=$signature"
-          "Source $source. Verified Windows SHA-256 $actual. Previous hash match = $same." >> $env:GITHUB_STEP_SUMMARY
-          Copy-Item "bridge/$exe",bridge/update.json,bridge/descriptor.txt,bridge/descriptor.sig -Destination $folder
-          Set-Content verified/update.sig.sha256 -Value $signature -Encoding ascii -NoNewline
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-bridge-${{ github.sha }}
-          path: verified/
-          retention-days: 7
-          if-no-files-found: error
+          if ($LASTEXITCODE) {throw 'Original stock pin mismatch'}
+          python -I -u opt-in/public_windows.py
