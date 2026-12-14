@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -63,18 +64,55 @@ func confirm(again bool) bool {
 	return message(title, body, 4|0x20|0x100) == 6 // Yes/No, default No.
 }
 func alert(body string) { message("휘고트 전환 안내", body, 0x30) }
+func processImage(pid uint32) (string, error) {
+	h, e := syscall.OpenProcess(0x1000, false, pid)
+	if e != nil {
+		return "", e
+	}
+	defer syscall.CloseHandle(h)
+	buf := make([]uint16, 32768)
+	n := uint32(len(buf))
+	ok, _, err := sysK.NewProc("QueryFullProcessImageNameW").Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
+	if ok == 0 {
+		return "", err
+	}
+	return syscall.UTF16ToString(buf[:n]), nil
+}
+func engineIdle(engine string) bool {
+	snap, e := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if e != nil {
+		return false
+	}
+	defer syscall.CloseHandle(snap)
+	var item syscall.ProcessEntry32
+	item.Size = uint32(unsafe.Sizeof(item))
+	for e = syscall.Process32First(snap, &item); e == nil; e = syscall.Process32Next(snap, &item) {
+		if !strings.EqualFold(syscall.UTF16ToString(item.ExeFile[:]), "HwigoatRustCef.exe") {
+			continue
+		}
+		img, err := processImage(item.ProcessID)
+		if err != nil || strings.EqualFold(img, engine) {
+			return false
+		}
+	}
+	return e == syscall.ERROR_NO_MORE_FILES
+}
 func checkIdle(root string) error {
 	if e := os.Setenv("HWIGOAT_AUTOMATIC", "1"); e != nil {
 		return e
 	}
 	if e := closeBrowser(root); e != nil {
-		return e
+		return errors.New("browser busy")
 	}
 	engine := filepath.Join(root, betaDir, "installed", "engine", "HwigoatRustCef.exe")
-	return ps(envWith(os.Environ(), "EXPECTED_ENGINE="+engine), `$ErrorActionPreference="Stop"
- foreach($p in @(Get-Process -Name HwigoatRustCef -ErrorAction SilentlyContinue)){
-  if(!$p.Path -or ($p.Path -eq $env:EXPECTED_ENGINE)){exit 1}
- }`)
+	deadline := time.Now().Add(10 * time.Second)
+	for !engineIdle(engine) {
+		if time.Now().After(deadline) {
+			return errors.New("CEF busy")
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return nil
 }
 func registerReturn(root string) error {
 	agent := filepath.Join(root, "update-agent-"+deploymentID+".exe")
@@ -156,7 +194,7 @@ func monitor(root string) {
 		return
 	}
 	defer syscall.CloseHandle(syscall.Handle(eventHandle))
-	proc, err := syscall.OpenProcess(0x00100000, false, uint32(supervised.Process.Pid))
+	proc, err := syscall.OpenProcess(0x00101000, false, uint32(supervised.Process.Pid))
 	if err != nil {
 		return
 	}
@@ -173,19 +211,40 @@ func monitor(root string) {
 		}
 		// Only request an ordinary close of the exact supervised process. CEF
 		// retains its own download, detached-window and save-failure close guards.
-		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(`$ErrorActionPreference="Stop"
-   $p=Get-Process -Id %d
-   if($p.Path -ne $env:EXPECTED_ENGINE -or !$p.CloseMainWindow()){exit 1}
-   if(!$p.WaitForExit(35000) -or $p.ExitCode -ne 0){exit 2}`, supervised.Process.Pid))
-		cmd.Env = envWith(os.Environ(), "EXPECTED_ENGINE="+supervised.Path)
-		hideUpgradeProcess(cmd)
-		if cmd.Run() != nil {
+		if !closeSupervised(proc, supervised) {
+			_ = writeSmall(root, "return-result.txt", "close blocked")
 			alert("베타 창이 정상적으로 닫히지 않았습니다. 저장과 다운로드를 마친 후 다시 시도하세요.")
 			continue
 		}
 		finishReturn(root, false)
 		return
 	}
+}
+
+// Use the handle of the process we actually launched, never a process name,
+// a newly assigned PID or a shell's view of an already-closed window.
+func closeSupervised(proc syscall.Handle, c *exec.Cmd) bool {
+	pid := uint32(c.Process.Pid)
+	path, e := processImage(pid)
+	if e != nil || !strings.EqualFold(path, c.Path) {
+		return false
+	}
+	// CloseMainWindow sends WM_CLOSE and respects CEF's own close guards.
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", fmt.Sprintf(`$ErrorActionPreference="Stop"
+    $p=Get-Process -Id %d
+    if($p.Path -ne $env:EXPECTED_ENGINE -or !$p.CloseMainWindow()){exit 1}
+    exit 0`, pid))
+	cmd.Env = envWith(os.Environ(), "EXPECTED_ENGINE="+c.Path)
+	hideUpgradeProcess(cmd)
+	if cmd.Run() != nil {
+		return false
+	}
+	outcome, e := syscall.WaitForSingleObject(proc, 35000)
+	if e != nil || outcome != syscall.WAIT_OBJECT_0 {
+		return false
+	}
+	var code uint32
+	return syscall.GetExitCodeProcess(proc, &code) == nil && code == 0
 }
 
 // The selector waits on an anonymous pipe so its PID cannot be recycled
@@ -199,13 +258,6 @@ func selectorParent(root, pid string) bool {
 	if e != nil || anchor(root, false) != nil || verifyHash(exe, hashBytes(prebuiltBinary)) != nil {
 		return false
 	}
-	h, e := syscall.OpenProcess(0x1000, false, uint32(ppid))
-	if e != nil {
-		return false
-	}
-	defer syscall.CloseHandle(h)
-	buf := make([]uint16, 32768)
-	n := uint32(len(buf))
-	ok, _, _ := sysK.NewProc("QueryFullProcessImageNameW").Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
-	return ok != 0 && strings.EqualFold(syscall.UTF16ToString(buf[:n]), exe)
+	img, e := processImage(uint32(ppid))
+	return e == nil && strings.EqualFold(img, exe)
 }

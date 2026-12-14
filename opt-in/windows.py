@@ -384,7 +384,12 @@ def lane(mode,public=False):
     assert proc.returncode==2 and read(channel)==beta and digest(profile)==digest(backup)
     log(mode+' two normal restarts from actual shortcut and replay rejection')
     def returned(reason):
-        until(lambda:read(result)=='returned','automatic return startup',75)
+        def return_state():
+            r=read(result)
+            if window(agent,'휘고트 전환 안내'):
+                raise RuntimeError(('native return error',r,read(channel),read(receipt),digest(browser),digest(profile)==digest(backup)))
+            return r=='returned'
+        until(return_state,'automatic return startup',68)
         assert digest(browser)==pin and digest(stableAgent)==digest(installer)
         assert read(channel)=='stable' and read(receipt)==bridge and not processes(engine)
         assert digest(profile)==digest(backup)

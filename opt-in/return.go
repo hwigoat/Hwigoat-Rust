@@ -202,7 +202,13 @@ func switchStable(root string, selectAgain bool) error {
 }
 func finishReturn(root string, again bool) {
 	if e := switchStable(root, again); e != nil {
-		_ = writeSmall(root, "return-result.txt", "blocked")
+		reason := "blocked"
+		for _, known := range []string{"browser busy", "CEF busy", "stable session changed", "stale channel", "unexpected browser", "bad stock recovery pin", "stale stable browser", "missing signed bridge receipt", "unexpected agent", "invalid opt-in signature"} {
+			if e.Error() == known {
+				reason = "blocked: " + known
+			}
+		}
+		_ = writeSmall(root, "return-result.txt", reason)
 		alert("복귀 또는 선택 화면 전환을 완료하지 못했습니다. 브라우저가 닫혔는지, 파일 상태와 쓰기 권한이 정상인지 확인하세요. 프로필은 그대로 보존됩니다.")
 		return
 	}
