@@ -56,3 +56,25 @@ func TestNextMetadata(t *testing.T) {
 		}
 	}
 }
+
+// The generated update.go and upgrade_123.go are unchanged from the public
+// selector. Exercise that parser with its actual installed-version floor.
+func TestPublishedSelectorDiscovery(t *testing.T) {
+	const current = "261214_1.2.6"
+	for _, tc := range []struct {
+		tag                      string
+		parsed, newerThanCurrent bool
+	}{
+		{"1.2.6a", false, false}, {"1.2.6b", false, false}, {"1.2.7", false, false},
+		{"1.2.6.1", false, false}, {"1.3.0b_pb", false, false}, {"1.3.0", false, false},
+		{"v1.2.6a", false, false}, {"v1.2.6.1", true, false}, {"v1.2.7", true, true},
+		{current, true, false},
+	} {
+		id, ok := releaseTagVersion(tc.tag)
+		higher := ok && newer(id, current)
+		if ok != tc.parsed || higher != tc.newerThanCurrent {
+			t.Fatalf("unexpected discovery %s %s %v", tc.tag, id, higher)
+		}
+		t.Logf("installed=%s tag=%s parsed=%t higher=%t", current, tc.tag, ok, higher)
+	}
+}

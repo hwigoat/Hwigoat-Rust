@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 env=os.environ
 assert __debug__ and env['GITHUB_REPOSITORY']=='hwigoat/Hwigoat-Rust'
-assert env['GITHUB_REF']=='refs/heads/verify/1.2.6-next-return' and env['GITHUB_EVENT_NAME']=='push'
+assert env['GITHUB_REF']=='refs/heads/verify/next-invite-126' and env['GITHUB_EVENT_NAME']=='push'
 assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==env['GITHUB_SHA']
 assert not subprocess.run(['git','diff','--quiet','HEAD','--']).returncode
 root=Path('stock')
@@ -55,13 +55,13 @@ proof=json.loads(Path('runtime/Windows-evidence.json').read_bytes())
 assert digest(runtime)==proof['zip_sha256']=='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'
 assert proof['source']=='65b39fe8680355ee32c88d5f53a29ea2c9e8dadb'
 assert 0<runtime.stat().st_size<=384<<20
-bridge='261214_1.2.6'
+bridge='1.2.7'
 dist=Path('bridge')
 assert digest(Path('work/prebuilt.exe'))==digest(Path('work/project/target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe'))
 if mode=='descriptor':
     # This message cannot be parsed as a stable update manifest.
     descriptor=b"""Hwigoat/opt-in/windows-x64/v1
-261214_1.2.6
+1.2.7
 1.3.0b_pb
 1.3.0
 65b39fe8680355ee32c88d5f53a29ea2c9e8dadb

@@ -237,7 +237,7 @@ func externalReturn(root string, again bool) {
 // invocation, stale queues and a mismatched origin before modifying files.
 func verifiedDelivery(root string) bool {
 	v := recordedVersion(root)
-	if v != stockID && v != compatible125d && v != canonical125d {
+	if v != "261214_1.2.6" && v != stockID && v != compatible125d && v != canonical125d {
 		return false
 	}
 	key, e := trustedKey()

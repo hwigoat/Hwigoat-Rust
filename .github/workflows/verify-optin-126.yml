@@ -1,17 +1,17 @@
-name: 1.2.6 | opt-in and offline return from 1.3.0b
+name: 1.2.6 | One-time 1.3.0b invitation (verification only)
 on:
   push:
-    branches: [verify/1.2.6-next-return]
+    branches: [verify/next-invite-126]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: opt-in-next-126
+  group: verify-invite-126
   cancel-in-progress: false
 jobs:
   verify:
     runs-on: windows-latest
-    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/1.2.6-next-return'
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/next-invite-126'
     timeout-minutes: 40
     defaults:
       run:
@@ -41,6 +41,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ((git rev-parse refs/tags/v261211_1.2.6) -cne 'a5b3e3dafab168698ae9e55a6ffc8bad7b37c0b0') {throw 'Wrong shipping tag'}
+          if ((git rev-parse HEAD:opt-in/choice.go) -cne (git rev-parse 580e2fc12976706493f5f6ca9c7f1b9c270e350c:opt-in/choice.go)) {throw 'Changed beta protocol'}
           git diff --exit-code v261211_1.2.6 HEAD -- . ':(exclude)opt-in/**' ':(exclude).github/workflows/verify-optin-126.yml'
           if ($LASTEXITCODE) {throw 'Source outside the review scope changed'}
           python -m pip install cryptography pillow psutil
@@ -50,10 +51,6 @@ jobs:
           python opt-in/build.py work
           if ($LASTEXITCODE) {throw 'Generation failed'}
           Copy-Item stock/Cargo.lock work/project/Cargo.lock
-          foreach ($v in @('124','125d','126_delivery')) {
-            python opt-in/build.py "parser-$v" $v
-            if ($LASTEXITCODE) {throw 'Parser generation failed'}
-          }
           python -u opt-in/bootstrap.py
           if ($LASTEXITCODE) {throw 'Stock recovery unavailable'}
       - name: Test and build the stable bridge UI and verify anti-replay and opt-in isolation
@@ -79,7 +76,7 @@ jobs:
           $pin=(Get-Content -Raw stock/release-proof.json | ConvertFrom-Json).candidate_exe_sha256
           $sig=(Get-Content -Raw bridge/descriptor.sig).Trim()
           cd work
-          $dst='../bridge/Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe'
+          $dst='../bridge/Hwigoat_Rust_Setup_v1.2.7_x64.exe'
           go build -trimpath -ldflags "-s -w -X main.stockHash=$pin -X main.updatePublicKey=$env:UPDATE_PUBLIC_KEY -X main.nextSignature=$sig" -o $dst .
           if ($LASTEXITCODE){throw 'Packaging failed'}
           "sha=$((Get-FileHash $dst -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
@@ -88,8 +85,5 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           BUILT_SHA: ${{ steps.build.outputs.sha }}
         run: python -I opt-in/verify_sign.py bridge
-      - name: Get the public listing used by unmodified discovery
-        run: |
-          Invoke-WebRequest -Uri 'https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases?per_page=30' -OutFile bridge/listing.json
-      - name: Empty queue, settings, normal restarts, return shortcuts, denied write and recovery
-        run: python -u opt-in/windows.py
+      - name: Real Windows UI, deferral, dismissal, opt-in, return and re-selection
+        run: python -u opt-in/invite_windows.py

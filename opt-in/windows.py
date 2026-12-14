@@ -491,32 +491,5 @@ def lane(mode,public=False):
     returned('independent Windows return with broken beta')
     assert digest(migrated)==before_beta
 
-public=os.environ.get('POST_PUBLIC')=='1'
-with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    origin=f'http://127.0.0.2:{server.server_port}'
-    items=[dict(url=origin+'/'+name,title='Migration fixture') for name in ('one','two')]
-    try:
-        if not public:
-            lab=Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
-            (lab/'installed-version.txt').write_text('1.2.4')
-            protocol('124',lab)
-            log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
-        if public:fresh_public_install()
-        legacy124()
-        errors=[]
-        for case in (['selected','125d'] if public else ['selected','125d','corrupt','conflict']):
-            print('Begin Windows verification',case,flush=True)
-            try:lane(case,public)
-            except Exception as ex:
-                import traceback
-                traceback.print_exc()
-                errors.append((case,repr(ex)))
-                if public:raise
-                for prev in Path(os.environ['RUNNER_TEMP']).glob('return-*'):
-                    if prev.is_dir():
-                        aux=prev/'HwigoatRustSetup'/('update-agent-'+bridge+'.exe')
-                        msg=window(aux,'휘고트 전환 안내',True)
-                        if msg:u.PostMessageW(msg[0],0x10,0,0)
-        if errors:raise RuntimeError(errors)
-    finally:server.shutdown()
+if __name__ == '__main__':
+    raise SystemExit('This historical script targets the released bridge. Use invite_windows.py on this branch.')

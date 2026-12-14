@@ -21,11 +21,14 @@ for stage in '103 104 105 106 107 108 110 111 112 120 121 122 123 124 125 125_po
         sys.exit(0)
 subprocess.run([sys.executable,str(root/'make_brand.py')],check=True)
 old='261211_1.2.6'
-bridge='261214_1.2.6'
+# Internal monotone receipt for a CI-only transaction. No tag or public release.
+bridge='1.2.7'
 p=root/'project/src/main.rs'
 ui=root/'project/src/ui.html'
 patch(root/'setup.go',f'const deploymentID = "{old}"',f'const deploymentID = "{bridge}"')
-patch(root/'upgrade_123_test.go',f'const id="{old}"',f'const id="{bridge}"',2)
+patch(root/'upgrade_123_test.go',f'const id="{old}"','const id="261214_1.2.6"',2)
+patch(root/'upgrade_123_test.go','if id!=deploymentID{','if !newer(deploymentID,id){')
+patch(root/'upgrade_123_test.go','if deploymentID!=id ||','if !newer(deploymentID,id) ||')
 patch(root/'setup.go','if runUpgradeMode(root)','if runChoice(root)||runUpgradeMode(root)')
 patch(p,f'update-agent-{old}.exe',f'update-agent-{bridge}.exe',2)
 # Keep stable update discovery and its format independent from this choice.
@@ -70,3 +73,32 @@ patch(root/'setup.go','if automatic{_ = os.Setenv("HWIGOAT_AUTOMATIC","1")}', ''
         os.Exit(2)
     }
     _ = os.Setenv("HWIGOAT_AUTOMATIC","1")''')
+
+# Reuse the local trusted chrome and its existing clipped flyout surface.
+patch(p,'upgrade_banner:bool,','upgrade_banner:bool,invite:bool,')
+patch(p,'upgrade_banner:false,','upgrade_banner:false,invite:false,',2)
+patch(p,'"upgrade_banner":self.upgrade_banner,','"upgrade_banner":self.upgrade_banner,"next_invite":self.invite,')
+patch(p,'fn close_transients(&mut self){','fn close_transients(&mut self){\n    self.invite=false;')
+patch(p,'if escape&&self.download_preview{','if escape&&self.invite{self.hide_invite();return;}\n    if escape&&self.download_preview{')
+patch(p,'let popup=self.download_preview&&','let popup=(self.download_preview||self.invite)&&')
+patch(p,'if open{self.close_suggestions();}', 'if open{self.invite=false;self.close_suggestions();}')
+patch(p,'let next=if allowed{value}else{0};','let next=if allowed{value}else{0};\n        if next>0{self.invite=false;}')
+patch(p,'self.saved.idle_snow && !self.panel','self.saved.idle_snow && !self.invite && !self.panel')
+patch(p,'fn run_multi()', (here/'invite.rs').read_text(encoding='utf8')+'\nfn run_multi()')
+patch(p,'let mut upgrade_dismissed=false;', 'let mut invitation=NextInvite::new(&base);\n    let mut upgrade_dismissed=false;')
+patch(p,'if now>=next_status{','''let invite_due=invitation.tick(&mut windows,now,
+            startup_agent.is_none() && upgrade.phase!="ready" && active_drag.is_none());
+        if now>=next_status{''')
+patch(p,'if startup_agent.is_some(){schedule(next_upgrade_poll);}', '''if let Some(t)=invite_due{schedule(t);}
+        if startup_agent.is_some(){schedule(next_upgrade_poll);}''')
+patch(p,'"next_confirm" if app.panel', '''"invite_try"|"invite_later" if app.invite && app.active_id()==Some(c.id) => {
+                                            if c.action=="invite_try" && NextInvite::available(app) {
+                                                app.panel=true;
+                                                app.panel_page="about";
+                                                app.show();
+                                                let _=app.chrome.focus();
+                                                let _=app.chrome.evaluate_script("openChoice()");
+                                            } else {app.hide_invite();}
+                                        },
+                                        "next_confirm" if app.panel''')
+patch(ui,'</style><body>',(here/'invite.css').read_text(encoding='utf8')+'</style><body>'+(here/'invite.html').read_text(encoding='utf8'))
