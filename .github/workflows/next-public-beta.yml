@@ -1,59 +1,46 @@
-name: Hwigoat The Next 1.3.0b | Return-enabled beta payload verification
+name: Publish the verified 1.3.0b ZIP and verify anonymous download
 on:
   push:
-    branches: [verify/1.3.0b-return-cef]
+    branches: [release/1.3.0b-pb-verified]
 permissions:
   contents: read
 concurrency:
-  group: hwigoat-return-130b
+  group: hwigoat-return-release
   cancel-in-progress: false
 jobs:
-  checks:
+  publish:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/release/1.3.0b-pb-verified' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 18
+    permissions:
+      actions: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: UI regression tests and dependency audit
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-next-65b39fe8680355ee32c88d5f53a29ea2c9e8dadb
+          run-id: 49190706897
+          github-token: ${{ github.token }}
+          path: out
+      - name: Check provenance and publish only a new prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -u cef-browser/tools/public-beta/publish.py
+      - name: Independently download the public ZIP and checksum without credentials
         run: |
-          set -eu
-          node --test cef-browser/tools/test-*.cjs
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$RUNNER_TEMP/audit.tgz" https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
-          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/audit.tgz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/audit"
-          tar xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP/audit"
-          audit=$(find "$RUNNER_TEMP/audit" -name cargo-audit -type f -print -quit)
-          "$audit" audit --file browser-core/Cargo.lock
-          "$audit" audit --file cef-browser/Cargo.lock
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 35
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build from the exact source and assemble a standalone, unsigned ZIP
-        run: ./cef-browser/tools/public-beta/package.ps1
-      - name: Verify the extracted ZIP using native Windows input and VP9
-        run: |
-          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
-          python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
-          if ($LASTEXITCODE) {throw 'Pinned encoder unavailable'}
-          python -u cef-browser/tools/public-beta/gate.py out/Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip out/Windows-evidence.json
-          if ($LASTEXITCODE) {throw 'Public beta verification failed'}
-          Copy-Item release-notes/1.3.0b_pb.md out/
-          Get-Content out/Windows-evidence.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-next-${{ github.sha }}
-          path: out/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+          set -euo pipefail
+          mkdir check
+          cd check
+          url=https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.0b_pb
+          zip=Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip
+          for f in "$zip" SHA256.txt; do
+            curl --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --max-time 240 -fsSL "$url/$f" -o "$f"
+          done
+          cmp SHA256.txt ../out/SHA256.txt
+          echo "433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842  $zip" | sha256sum -c -
+          cmp "$zip" "../out/$zip"
+          sha256sum "$zip" SHA256.txt | tee -a "$GITHUB_STEP_SUMMARY"
