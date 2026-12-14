@@ -1,101 +1,60 @@
-name: Stable v1.2.7 | one release and public Windows receipt
+name: v1.2.7 | attach public receipt evidence to this release only
 on:
   push:
     branches: [release/stable-invite-127]
+permissions:
+  contents: write
+  actions: read
 concurrency:
   group: hwigoat-return-release
   cancel-in-progress: false
-permissions:
-  contents: read
-  actions: read
-env:
-  UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
 jobs:
-  receive:
-    name: receive
-    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/release/stable-invite-127' && github.run_attempt == 1
-    runs-on: windows-latest
-    timeout-minutes: 42
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Prime pristine 261214 before publication
-        shell: pwsh
-        run: |
-          python -m pip install cryptography psutil
-          if ($LASTEXITCODE) {throw 'Missing dependencies'}
-          python -u opt-in/receive_127.py prime
-      - name: Wait for the separately verified release on the same clean Windows runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          for ($i=0; $i -lt 110; $i++) {
-            $jobs=gh api "repos/hwigoat/Hwigoat-Rust/actions/runs/$env:GITHUB_RUN_ID/jobs" | ConvertFrom-Json
-            if ($LASTEXITCODE) {throw 'Unable to confirm publication job'}
-            $job=@($jobs.jobs | Where-Object { $_.name -eq 'publish' })
-            if ($job.Count -eq 1 -and $job[0].status -eq 'completed') {
-              if ($job[0].conclusion -ne 'success') {throw 'Release not confirmed'}
-              exit 0
-            }
-            Start-Sleep -Seconds 10
-          }
-          throw 'No confirmed publication'
-      - name: Public 261214 to v1.2.7 with no queue injection, invitation, consent and both 1.2.6 returns
-        run: python -u opt-in/receive_127.py receive
-  publish:
-    name: publish
+  evidence:
     if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/release/stable-invite-127' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-    permissions:
-      contents: write
-      actions: read
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Bound one-time operation to the exact application source and retained archive
+      - name: Append receipt evidence to release 481171971 after checking the exact body, commit and Windows results
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD^)" = ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3
-          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/verify-optin-126.yml' ':(exclude)opt-in/release-127.json' ':(exclude)opt-in/origins-127.json' ':(exclude)opt-in/stable-127.md' ':(exclude)opt-in/ship_127.py' ':(exclude)opt-in/receive_127.py'
-          gh api repos/hwigoat/Hwigoat-Rust/actions/artifacts/16721846213/zip > signed.zip
-          echo '19fd5e43377c1f7c0f3e8f1a4b2d78eccdfce19cdaf394f7077b8b5e8aecab4a  signed.zip' | sha256sum -c -
-      - name: Check exact signed manifest, beta descriptor and locked Windows bytes independently
-        run: /usr/bin/python3 -I -u opt-in/ship_127.py verify
-      - name: Require previous public installation, stage new assets, promote once and verify anonymous downloads
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: /usr/bin/python3 -I -u opt-in/ship_127.py publish
-  direct:
-    needs: [publish, receive]
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        origin: [christmas, legacy]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Isolated original release to v1.2.7 through public auto-update, first invitation and Later
-        shell: pwsh
-        run: |
-          python -m pip install cryptography psutil
-          if ($LASTEXITCODE) {throw 'Missing dependencies'}
-          python -u opt-in/receive_127.py ${{ matrix.origin }}
+          /usr/bin/python3 -I - <<'PY'
+          import os,json,urllib.request,hashlib
+          repo='hwigoat/Hwigoat-Rust'
+          path='releases/481171971'
+          source='ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3'
+          base='https://github.com/'+repo+'/actions/runs/'
+          def api(endpoint,body=None):
+              assert body is None or endpoint==path
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/'+endpoint,method='GET' if body is None else 'PATCH',
+                  headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json','Accept':'application/vnd.github+json'},
+                  data=None if body is None else json.dumps({'body':body}).encode())
+              with urllib.request.urlopen(req,timeout=40) as r:return json.load(r)
+          assert __debug__ and api('git/ref/heads/release/stable-invite-127')['object']['sha']==os.environ['GITHUB_SHA']
+          assert api('commits/'+os.environ['GITHUB_SHA'])['parents'][0]['sha']=='f0a20784715e2ecda7c77cb431662e972d13baac'
+          assert api('git/ref/tags/v1.2.7')['object']['sha']==source
+          assert api('releases/latest')['id']==481171971
+          run=api('actions/runs/49223829749')
+          assert run['head_sha']=='8f0e630631f34fcea793f57eb267716e42422e3c' and run['conclusion']=='success'
+          assert {j['id'] for j in api('actions/runs/49223829749/jobs')['jobs'] if j['conclusion']=='success'}=={151431366490,151431366754,151431366841}
+          assert api('actions/jobs/151430116162')['conclusion']=='success'
+          r=api(path)
+          assert r['target_commitish']==source and r['tag_name']=='v1.2.7' and not r['draft'] and not r['prerelease']
+          assert len(r['assets'])==6 and [a['digest'] for a in r['assets'] if a['name']=='Hwigoat_Rust_Setup_v1.2.7_x64.exe']==['sha256:492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35']
+          assert hashlib.sha256(r['body'].encode()).hexdigest()=='aa6d609cfb93249b1dfacb47172f30f92cafc46c7f7ccb4d9b10185a415d544b'
+          previous='[공개 수신 검증 기록]('+base+'49223431836)'
+          assert r['body'].count(previous)==1
+          evidence=f"""[게시 및 최초 조회 기록]({base}49223431836) · [공개 수신 재검증 통과]({base}49223829749)
+
+          게시 직후 첫 조회에서는 업데이트가 보이지 않았습니다. 이후 새 Windows 환경에서 [기존 호환판]({base}49223829749/job/151431366841)이 빈 대기열로 시작해 공개 업데이트를 발견하고 서명을 검증한 뒤 정상 종료와 재실행으로 설치했습니다. 첫 안내, 나중에, 전환 취소, 선택적 베타 진입, 설정과 시작 메뉴에서의 1.2.6 복귀를 확인했습니다.
+
+          [크리스마스 원본]({base}49223829749/job/151431366490)과 [1.2.5d]({base}49223829749/job/151431366754)는 각각 공개 업데이트를 직접 받아 설치하고 첫 안내에서 나중에를 누른 뒤 재실행하는 단계까지 확인했습니다."""
+          body=r['body'].replace(previous,evidence)
+          api(path,body)
+          live=api(path)
+          assert live['body']==body and api('releases/latest')['id']==r['id']
+          for k in ('id','tag_name','target_commitish','prerelease','draft','name','published_at'):assert live[k]==r[k]
+          def assets(o):return {a['id']:(a['name'],a['digest'],a['size']) for a in o['assets']}
+          assert assets(live)==assets(r)
+          print('PASS v1.2.7 receipt references recorded, identical tag, publication and assets')
+          PY
