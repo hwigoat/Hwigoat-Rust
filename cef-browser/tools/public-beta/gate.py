@@ -192,7 +192,10 @@ def choose(folder):
 if __name__=='__main__':
     assert os.environ.get('GITHUB_ACTIONS')=='true' and __debug__
     archive=Path(sys.argv[1]).resolve(strict=True)
-    results={'source':os.environ['GITHUB_SHA'],'zip_sha256':digest(archive)}
+    source='65b39fe8680355ee32c88d5f53a29ea2c9e8dadb'
+    assert sp.check_output(['git','rev-parse','HEAD~2'],text=True).strip()==source
+    results={'source':source,'zip_sha256':digest(archive),'receiver_sha':os.environ['GITHUB_SHA']}
+    assert results['zip_sha256']=='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'
     with tempfile.TemporaryDirectory(prefix='next-pb-',ignore_cleanup_errors=True) as name:
         tmp=Path(name)
         with zipfile.ZipFile(archive) as z:
