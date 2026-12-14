@@ -40,7 +40,8 @@ def until(fn,label,sec=45):
 def processes(p):
     return [proc for proc in psutil.process_iter(['exe','name']) if
         (proc.info['name'] or '').lower()==p.name.lower() and proc.info['exe'] and Path(proc.info['exe']).resolve()==p.resolve()]
-def window(p,title=None):
+u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
+def window(p,title=None,dialog_only=False):
     pids={proc.pid:proc for proc in processes(p)}
     found=[]
     @enum
@@ -49,6 +50,9 @@ def window(p,title=None):
         u.GetWindowThreadProcessId(h,C.byref(n))
         if n.value in pids and u.IsWindowVisible(h):
             b=C.create_unicode_buffer(400)
+            if dialog_only:
+                u.GetClassNameW(h,b,len(b))
+                if b.value!='#32770':return True
             u.GetWindowTextW(h,b,len(b))
             if b.value and (title is None or b.value==title):found.append((h,pids[n.value]))
         return True
@@ -135,7 +139,7 @@ u.WindowFromPoint.argtypes=[W.POINT]
 u.WindowFromPoint.restype=W.HWND
 u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
 def dialog(agent,text,button):
-    h,proc=until(lambda:window(agent,text),'native dialog '+ascii(text),55)
+    h,proc=until(lambda:window(agent,text,True),'native dialog '+ascii(text),55)
     def target():
         b=u.GetDlgItem(h,button)
         return b if b and u.IsWindowEnabled(b) and u.IsWindowVisible(b) else 0
@@ -155,13 +159,15 @@ def dialog(agent,text,button):
         u.mouse_event(2,0,0,0,0);time.sleep(.08);u.mouse_event(4,0,0,0,0)
         print('Native dialog click',ascii(text),button,x,y)
         time.sleep(.65)
-    if window(agent,text)==(h,proc) and target()==b:
+    if window(agent,text,True)==(h,proc) and target()==b:
         # Native BN_CLICKED notification, with a bounded send to the exact
         # process and HWND. Never edit a result file or an app state in tests.
         value=C.c_size_t()
         print('Win32 dialog command',ascii(text),button)
         assert u.SendMessageTimeoutW(h,0x111,button,b,2,5000,C.byref(value))
-    until(lambda:not window(agent,text),'dialog dismiss '+ascii(text),10)
+    if window(agent,text) and not window(agent,text,True):
+        print('Only a non-dialog window still matches the shortcut title')
+    until(lambda:window(agent,text,True)!=(h,proc) or target()!=b,'dialog dismiss '+ascii(text),10)
 def shortcut(env,agent,mode):
     # Resolve and check the actual newly installed Windows Start Menu link.
     ps=r"""
@@ -414,7 +420,7 @@ def lane(mode,public=False):
     def returned(reason):
         def return_state():
             r=read(result)
-            if window(agent,'휘고트 전환 안내'):
+            if window(agent,'휘고트 전환 안내',True):
                 raise RuntimeError(('native return error',r,read(channel),read(receipt),digest(browser),digest(profile)==digest(backup)))
             return r=='returned'
         until(return_state,'automatic return startup',68)
@@ -468,6 +474,7 @@ def lane(mode,public=False):
         dialog(agent,'휘고트 1.2.6 복귀',6)
         dialog(agent,'휘고트 전환 안내',1)
         quiet(agent)
+        print('Return attempt with OS lock',read(result),read(channel))
         assert read(result)=='blocked' and read(channel)==beta and digest(migrated)==before_beta and digest(profile)==digest(backup)
         log('OS replacement denied, both profiles and prior choice intact')
     finally:C.WinDLL('kernel32').CloseHandle(W.HANDLE(lock))
@@ -489,9 +496,13 @@ with ThreadingHTTPServer(('127.0.0.2',0),Fixture) as server:
             log('1.2.4 skips date-only bridge in shipped protocol, direct path unsupported')
         if public:fresh_public_install()
         legacy124()
-        lane('selected',public)
-        lane('125d',public)
-        if not public:
-            lane('corrupt')
-            lane('conflict')
+        errors=[]
+        for case in (['selected','125d'] if public else ['selected','125d','corrupt','conflict']):
+            try:lane(case,public)
+            except Exception as ex:
+                import traceback
+                traceback.print_exc()
+                errors.append((case,repr(ex)))
+                if public:raise
+        if errors:raise RuntimeError(errors)
     finally:server.shutdown()
