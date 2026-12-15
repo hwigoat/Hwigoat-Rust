@@ -8,9 +8,13 @@ mod features_122;
 use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 mod native_chrome;
+#[cfg(not(feature = "next-webview2"))]
 mod video_engine;
 use webview2_backend::*;
 use features_122::*;
+const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
+const NEXT_PROFILE: &str = "HwigoatTheNext131WebView2";
+const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
 const HOME:&str="https://www.google.com/";
 const BAR:u32=88;
 const SHORTCUT_BAR:u32=30;
@@ -245,7 +249,7 @@ fn sync(&self){
     let (private,tab)=self.download_scope();
     let downloads=if (self.panel&&self.panel_page=="downloads")||self.download_preview{download_rows(private,tab)}else{vec![]};
     let count=download_count(private,tab); self.last_download_count.set(count);
-    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":env!("CARGO_PKG_VERSION"),"browser_preview":!release_build(),"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
+    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":env!("CARGO_PKG_VERSION"),"browser_preview":!release_build(),"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":!NEXT_WEBVIEW2&&self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
@@ -291,6 +295,7 @@ fn toggle_tab_audio(&mut self,id:u64){
     // Do not select, load, navigate or write the session to toggle a tab.
 }
 fn command(&mut self,c:Command){
+    #[cfg(not(feature = "next-webview2"))]
     if c.action=="open_video_engine"{
         // The trusted chrome supplies only a command; use the live tab's URL, not IPC input.
         self.notice=match self.tabs.get(self.active) {
@@ -401,7 +406,7 @@ else if allowed(&t.entry.url)&&!sensitive_url(&t.entry.url){if self.saved.bookma
 "memory_mode"=>match c.value.as_str(){"standard"=>{self.saved.memory_saver=false;self.saved.auto_release=false;},"balanced"=>{self.saved.memory_saver=true;self.saved.auto_release=false;},"aggressive" if automatic_release_ready()=>{self.saved.memory_saver=true;self.saved.auto_release=true;},_=>{}},
 "release_minutes"=>{if let Ok(n)=c.value.parse::<u64>(){if matches!(n,3|10|30){self.saved.release_minutes=n;}}},
 "native_frame"=>{if self.native.is_none(){self.saved.native_frame=!self.window.is_decorated();self.window.set_decorations(self.saved.native_frame);}},
-"auto_update"=>{self.saved.auto_update=!self.saved.auto_update;},
+"auto_update"=>{if !NEXT_WEBVIEW2{self.saved.auto_update=!self.saved.auto_update;}},,
 "update_check"=>{self.notice="Updates are checked at startup and final exit.".into();},
 "update_status"=>{self.notice=update_status();},
 "open_claude"=>{self.notice=if open_external("https://claude.ai/"){"Claude opened in default browser. Login sessions are not transferred.".into()}else{"Could not open external browser".into()};},
@@ -436,8 +441,9 @@ fn open_external(target:&str)->bool{if !allowed(target){return false;}
     let url:Vec<u16>=target.encode_utf16().chain(Some(0)).collect();
     unsafe{ShellExecuteW(0,verb.as_ptr(),url.as_ptr(),std::ptr::null(),std::ptr::null(),1)>32}
 }
-fn cef_ota_preview()->bool{option_env!("HWIGOAT_CEF_OTA_PREVIEW")==Some("1")}
+fn cef_ota_preview()->bool{!NEXT_WEBVIEW2&&option_env!("HWIGOAT_CEF_OTA_PREVIEW")==Some("1")}
 fn update_root()->Option<PathBuf>{
+    if NEXT_WEBVIEW2 { return None; }
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(if cef_ota_preview(){
         "HwigoatRust130CefUpdatePreview"
     }else{"HwigoatRustSetup"}))
@@ -503,8 +509,8 @@ fn wait_upgrade_install()->Result<(),Box<dyn std::error::Error>>{
 fn update_status()->String{
     update_root().and_then(|p|fs::read_to_string(p.join("update-status.txt")).ok()).map(|s|s.chars().take(300).collect()).unwrap_or_else(||"No update status yet.".into())
 }
-fn release_build()->bool {!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
-fn set_app_identity(){let name=if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
+fn release_build()->bool {!NEXT_WEBVIEW2&&!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
+fn set_app_identity(){let name=if NEXT_WEBVIEW2{"Hwigoat.TheNext.131WebView2"}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
 fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
 #[link(name="user32")] extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
 fn show_error(msg:&str){let text:Vec<u16>=msg.encode_utf16().chain(Some(0)).collect();let title:Vec<u16>="Hwigoat Rust".encode_utf16().chain(Some(0)).collect();unsafe{MessageBoxW(0,text.as_ptr(),title.as_ptr(),0x10);}}
@@ -525,6 +531,7 @@ fn lock_instance(base:&Path)->Result<InstanceGuard,Box<dyn std::error::Error>>{
 fn ui_origin(s:&str)->bool {matches!(s,"https://hwigoat.localhost/"|"hwigoat://localhost/"|"https://hwigoat.localhost"|"hwigoat://localhost")}
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
+    #[cfg(not(feature = "next-webview2"))]
     if let Some(url)=video_engine::launch_argument() {
         video_engine::launch(&url,false)?;
         return Ok(());
@@ -535,7 +542,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let smoke=std::env::var_os("HWIGOAT_SMOKE_FILE").map(PathBuf::from);
     let launch_mark=if smoke.is_none(){std::env::var_os("HWIGOAT_LAUNCH_MARK").filter(|s|!s.is_empty()).map(PathBuf::from)}else{None};
     trace(concat!("Starting Rust application ", env!("CARGO_PKG_VERSION")));
-    let base=if let Some(ref m)=smoke {m.with_extension("profile")} else {PathBuf::from(std::env::var("LOCALAPPDATA")?).join("HwigoatRust")};
+    let base=if let Some(ref m)=smoke {m.with_extension("profile")} else {PathBuf::from(std::env::var("LOCALAPPDATA")?).join(if NEXT_WEBVIEW2 {NEXT_PROFILE} else {"HwigoatRust"})};
     fs::create_dir_all(&base)?;
     let instance=lock_instance(&base)?;
     let path=base.join("session.json");
@@ -547,7 +554,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let task_icon=Icon::from_rgba(include_bytes!("app.rgba").to_vec(),64,64)?;
     let shell_requested=native_chrome::requested();
     let native_frame=shell_requested||saved.native_frame||std::env::var_os("HWIGOAT_NATIVE_FRAME").is_some();
-    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title("Hwigoat Rust").with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)).with_min_inner_size(LogicalSize::new(620,400)).with_visible(std::env::var_os("HWIGOAT_AUTOMATIC").is_none()).build(&ev)?;
+    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title(PRODUCT_NAME).with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)).with_min_inner_size(LogicalSize::new(620,400)).with_visible(std::env::var_os("HWIGOAT_AUTOMATIC").is_none()).build(&ev)?;
     trace("Native window created; creating UI WebView");
     // Retain the existing browsing user-data folder; isolate the trusted UI in a named profile.
     let mut shared_ctx=WebContext::new(Some(base.join("web-profile")));
@@ -915,7 +922,7 @@ fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,
     let task_icon=Icon::from_rgba(include_bytes!("app.rgba").to_vec(),64,64)?;
     let shell_requested=native_chrome::requested();
     let native_frame=shell_requested||saved.native_frame||std::env::var_os("HWIGOAT_NATIVE_FRAME").is_some();
-    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title("Hwigoat Rust").with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)).with_min_inner_size(LogicalSize::new(620,400)).build(target)?;
+    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title(PRODUCT_NAME).with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)).with_min_inner_size(LogicalSize::new(620,400)).build(target)?;
     trace("Native window created; creating UI WebView");
     // Retain the existing browsing user-data folder; isolate the trusted UI in a named profile.
     let mut shared_ctx=WebContext::new(Some(base.join("web-profile")));
@@ -951,7 +958,9 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     if use_release_profile {wait_upgrade_install()?;}
     // Never share the stable browser's profile or update root with the CEF OTA preview.
     let isolated=(!cef_ota_preview()).then(||std::env::var_os("HWIGOAT_130_TEST_PROFILE")).flatten().map(PathBuf::from);
-    let base=match isolated {Some(path)=>path,None=>PathBuf::from(std::env::var("LOCALAPPDATA")?).join(if use_release_profile{
+    let base=match isolated {Some(path)=>path,None=>PathBuf::from(std::env::var("LOCALAPPDATA")?).join(if NEXT_WEBVIEW2 {
+        NEXT_PROFILE
+    }else if use_release_profile{
         "HwigoatRust"
     }else if cef_ota_preview(){"HwigoatRust130CefUpdatePreviewProfile"}else{"HwigoatRust130Preview"})};
     let updates_enabled=use_release_profile||cef_ota_preview();

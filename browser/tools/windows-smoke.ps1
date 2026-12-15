@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Exe)
+param([Parameter(Mandatory=$true)][string]$Exe, [string]$Version = "1.3.0")
 $ErrorActionPreference = "Stop"
 $exePath = (Resolve-Path $Exe).Path
 $jobs = @(@{Name='compat';Native=$false},@{Name='native';Native=$true})
@@ -18,7 +18,7 @@ foreach ($job in $jobs) {
     if (!$proc.WaitForExit(95000)) { throw "Browser smoke timeout: $($job.Name)." }
     $proc.Refresh()
     if ($proc.ExitCode -ne 0) { throw "Browser smoke exit code $($proc.ExitCode): $($job.Name)." }
-    $expected = "UI IPC and content DOM verified`nversion=1.3.0`n"
+    $expected = "UI IPC and content DOM verified`nversion=$Version`n"
     if (!(Test-Path $marker) -or ((Get-Content $marker -Raw) -ne $expected)) {
       throw "Missing or unexpected output: $($job.Name)."
     }

@@ -268,14 +268,22 @@ pub fn build_trusted_chrome(
         .with_https_scheme(true)
         .with_custom_protocol("hwigoat".into(), |_, _| {
             trace("UI protocol requested");
+            let html = if cfg!(feature = "next-webview2") {
+                let html = include_str!("ui.html").replace("Hwigoat Rust", "Hwigoat The Next");
+                let button = concat!(
+                    "<button id=\"videoEngineButton\" class=\"icon\" title=\"휘고트 비디오 엔진 (PIP)\" ",
+                    "aria-label=\"휘고트 비디오 엔진\" data-a=\"open_video_engine\" data-icon=\"globe\"></button>"
+                );
+                std::borrow::Cow::Owned(html.replace(button, "").into_bytes())
+            } else {
+                std::borrow::Cow::Borrowed(include_bytes!("ui.html").as_slice())
+            };
             wry::http::Response::builder()
                 .header("Content-Type", "text/html; charset=utf-8")
                 .header("Content-Security-Policy", "frame-ancestors 'none'")
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Referrer-Policy", "no-referrer")
-                .body(std::borrow::Cow::Borrowed(
-                    include_bytes!("ui.html").as_slice(),
-                ))
+                .body(html)
                 .unwrap()
         })
         .with_url("hwigoat://localhost/")
