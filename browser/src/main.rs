@@ -406,7 +406,7 @@ else if allowed(&t.entry.url)&&!sensitive_url(&t.entry.url){if self.saved.bookma
 "memory_mode"=>match c.value.as_str(){"standard"=>{self.saved.memory_saver=false;self.saved.auto_release=false;},"balanced"=>{self.saved.memory_saver=true;self.saved.auto_release=false;},"aggressive" if automatic_release_ready()=>{self.saved.memory_saver=true;self.saved.auto_release=true;},_=>{}},
 "release_minutes"=>{if let Ok(n)=c.value.parse::<u64>(){if matches!(n,3|10|30){self.saved.release_minutes=n;}}},
 "native_frame"=>{if self.native.is_none(){self.saved.native_frame=!self.window.is_decorated();self.window.set_decorations(self.saved.native_frame);}},
-"auto_update"=>{if !NEXT_WEBVIEW2{self.saved.auto_update=!self.saved.auto_update;}},,
+"auto_update"=>{if !NEXT_WEBVIEW2{self.saved.auto_update=!self.saved.auto_update;}},
 "update_check"=>{self.notice="Updates are checked at startup and final exit.".into();},
 "update_status"=>{self.notice=update_status();},
 "open_claude"=>{self.notice=if open_external("https://claude.ai/"){"Claude opened in default browser. Login sessions are not transferred.".into()}else{"Could not open external browser".into()};},
