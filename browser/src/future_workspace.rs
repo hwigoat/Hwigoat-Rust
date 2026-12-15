@@ -1,0 +1,213 @@
+//! The optional workspace owns its UI controller and the local file index.
+use crate::{future_files::{FileSearch, SearchPoll}, Msg, ScopedProxy, Window, WebView, rect};
+use std::{ffi::c_void, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, ptr};
+use serde_json::{json, Value};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use tao::platform::windows::WindowExtWindows;
+
+pub const RAIL: u32 = 236;
+pub const HEADER: u32 = 58;
+
+// Wry creates a separate native child as the WebView2 controller's
+// ParentWindow. Position visible web content above the trusted surface
+// without focusing it or moving either controller.
+pub fn raise(view: &WebView) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    let mut container = Default::default();
+    unsafe {
+        if view.controller().ParentWindow(&mut container).is_ok() {
+            let _ = SetWindowPos(container.0 as _, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        }
+    }
+}
+const URL: &str = "hwigoat-future://localhost/";
+fn origin(s: &str) -> bool {
+    matches!(s, URL | "hwigoat-future://localhost" | "https://hwigoat-future.localhost/" | "https://hwigoat-future.localhost")
+}
+
+pub struct Workspace {
+    pub view: WebView,
+    pub epoch: u64,
+    pub ready: bool,
+    pub overlay: bool,
+    pub files: bool,
+    query: String,
+    request: u64,
+    folder: Option<usize>,
+    root: Option<PathBuf>,
+    search: Option<FileSearch>,
+    last_files: String,
+    picker_error: bool,
+    scope_reset: bool,
+}
+
+impl Workspace {
+    pub fn new(window: &Window, ctx: &mut WebContext, template: &WebView, proxy: ScopedProxy, epoch: u64) -> wry::Result<Self> {
+        let view = WebViewBuilder::new_with_web_context(ctx)
+            .with_environment(template.environment())
+            .with_profile_name("HwigoatFutureWorkspace")
+            .with_https_scheme(true)
+            .with_custom_protocol("hwigoat-future".into(), |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Referrer-Policy", "no-referrer")
+                    .body(std::borrow::Cow::Borrowed(include_bytes!("future_glass.html").as_slice())).unwrap()
+            })
+            .with_url(URL)
+            .with_bounds(rect(window, 0, None))
+            .with_visible(false)
+            .with_navigation_handler(|u| origin(&u)||u=="about:blank")
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_devtools(false)
+            .with_ipc_handler(move |r| {
+                if origin(&r.uri().to_string()) && r.body().len() < 8192 {
+                    let _ = proxy.send_event(Msg::FutureCommand(epoch, r.body().clone()));
+                }
+            })
+            .build_as_child(window)?;
+        Ok(Self { view, epoch, ready: false, overlay: true, files: false, query: String::new(),
+            request: 0, folder: None, root: None, search: None, last_files: String::new(), picker_error: false, scope_reset: false })
+    }
+
+    pub fn open(&mut self, files: bool) {
+        self.overlay = true;
+        self.files = files;
+        self.last_files.clear();
+    }
+    pub fn close_overlay(&mut self) {
+        self.overlay = false;
+        self.files = false;
+    }
+    pub fn select_folder(&mut self, window: &Window, proxy: ScopedProxy) {
+        self.scope_reset = true;
+        self.last_files.clear();
+        let Some(path) = pick_folder(window) else { return; };
+        self.folder = None;
+        self.root = Some(path);
+        self.refresh(proxy);
+    }
+    pub fn refresh(&mut self, proxy: ScopedProxy) {
+        self.search.take();
+        self.scope_reset = true;
+        self.folder = None;
+        self.query.clear();
+        self.last_files.clear();
+        self.picker_error = false;
+        if let Some(path) = self.root.clone() {
+            let epoch = self.epoch;
+            let wake = std::sync::Arc::new(move || { let _ = proxy.send_event(Msg::FutureFiles(epoch)); });
+            match FileSearch::start_with_wake(path, wake) {
+                Ok(s) => {s.query_at(&self.query, self.folder); self.search = Some(s);}
+                Err(_) => self.picker_error = true,
+            }
+        }
+    }
+    pub fn query(&mut self, text: String, request: u64) {
+        // UI searches use monotonically increasing requests, so old replies cannot win.
+        if request < self.request || text.len() > 512 { return; }
+        self.request = request;
+        self.scope_reset = false;
+        self.query = text;
+        self.last_files.clear();
+        if let Some(search) = &self.search { search.query_at(&self.query, self.folder); }
+    }
+    pub fn navigate_result(&mut self, id: Option<usize>, window: &Window) {
+        let Some(search) = &self.search else { return; };
+        let SearchPoll::Ready(page) = search.poll() else { return; };
+        let folder = if let Some(id) = id {
+            match page.rows.iter().find(|r| r.id == id) {
+                Some(row) if row.folder => Some(id),
+                Some(_) => {
+                    if let Ok(dir) = search.reveal_folder(id) { reveal_folder(window, dir.as_ref()); }
+                    return;
+                },
+                None => return,
+            }
+        } else { page.parent };
+        self.folder = folder;
+        self.scope_reset = true;
+        self.query.clear();
+        self.last_files.clear();
+        search.query_at("", folder);
+    }
+    pub fn render_files(&mut self) {
+        if !self.ready || !self.overlay || !self.files { return; }
+        let root = self.root.as_ref().and_then(|r| r.file_name()).map(|s| s.to_string_lossy());
+        let mut data = json!({"request":if self.scope_reset {0} else {self.request},"root":root,"rows":[],"status":"empty","indexed":0,"matches":0,"partial":false,"folder":null,"parent":null,"folder_name":null});
+        match self.search.as_ref().map(FileSearch::poll) {
+            None if self.picker_error => data["status"] = json!("failed"),
+            None => {},
+            Some(SearchPoll::Failed) => data["status"] = json!("failed"),
+            Some(SearchPoll::Indexing) => data["status"] = json!("indexing"),
+            Some(SearchPoll::Pending) => data["status"] = json!("pending"),
+            Some(SearchPoll::Ready(page)) => {
+                let rows: Vec<Value> = page.rows.into_iter().map(|r|
+                    json!({"id":r.id,"name":r.name,"relative":r.relative,"folder":r.folder})).collect();
+                data["rows"] = json!(rows);
+                data["status"] = json!("ready");
+                data["indexed"] = json!(page.indexed);
+                data["matches"] = json!(page.matches);
+                data["partial"] = json!(page.partial);
+                data["folder"] = json!(page.folder);
+                data["parent"] = json!(page.parent);
+                data["folder_name"] = json!(page.folder_name);
+            }
+        }
+        let data = data.to_string();
+        if self.last_files != data && self.view.evaluate_script(&format!("window.renderFutureFiles?.({data})")).is_ok() {
+            self.last_files = data;
+        }
+    }
+}
+
+#[repr(C)]
+struct BrowseInfo {
+    owner: isize,
+    root: *const c_void,
+    display: *mut u16,
+    title: *const u16,
+    flags: u32,
+    callback: Option<unsafe extern "system" fn(isize, u32, isize, isize) -> i32>,
+    parameter: isize,
+    image: i32,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHBrowseForFolderW(info: *mut BrowseInfo) -> *mut c_void;
+    fn SHGetPathFromIDListW(id: *const c_void, path: *mut u16) -> i32;
+    fn SHOpenFolderAndSelectItems(id: *const c_void, count: u32, items: *const *const c_void, flags: u32) -> i32;
+    fn SHParseDisplayName(name: *const u16, binding: *const c_void, id: *mut *mut c_void, flags: u32, attrs: *mut u32) -> i32;
+}
+#[link(name = "ole32")]
+extern "system" { fn CoTaskMemFree(mem: *mut c_void); }
+
+fn pick_folder(window: &Window) -> Option<PathBuf> {
+    let title: Vec<u16> = "퓨처글래스에서 검색할 로컬 폴더를 선택하세요".encode_utf16().chain(Some(0)).collect();
+    let mut display = [0u16; 260];
+    let mut info = BrowseInfo { owner: window.hwnd() as isize, root: ptr::null(),
+        display: display.as_mut_ptr(), title: title.as_ptr(),
+        // Filesystem folders only, no network scope, modern UI, no create button.
+        flags: 0x0001 | 0x0040 | 0x0200, callback: None, parameter: 0, image: 0 };
+    unsafe {
+        let id = SHBrowseForFolderW(&mut info);
+        if id.is_null() { return None; }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(id, path.as_mut_ptr()) != 0;
+        CoTaskMemFree(id);
+        let end = path.iter().position(|&c| c == 0)?;
+        (ok && end != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..end])))
+    }
+}
+
+fn reveal_folder(_window: &Window, path: &Path) {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let mut id = ptr::null_mut();
+        let hr = SHParseDisplayName(wide.as_ptr(), ptr::null(), &mut id, 0, ptr::null_mut());
+        if hr >= 0 && !id.is_null() { let _ = SHOpenFolderAndSelectItems(id, 0, ptr::null(), 0); }
+        if !id.is_null() { CoTaskMemFree(id); }
+    }
+}

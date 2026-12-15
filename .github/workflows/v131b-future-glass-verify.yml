@@ -1,0 +1,66 @@
+name: 1.3.1b Future Glass verification (not a release)
+on:
+  push:
+    branches: [verify/1.3.1b-future-glass]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: browser
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build the standalone Windows candidate
+        run: |
+          cargo test --locked --features next-webview2
+          if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+          cargo build --locked --release --features next-webview2
+          if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
+      - name: Verify the normal WebView2 UI without media fixtures
+        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+      - name: Enter Future Glass and return to the same WebView2 tab
+        env:
+          HWIGOAT_SMOKE_FUTURE: '1'
+        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Import synthetic 1.3.0 beta metadata and relaunch through the normal entry point
+        run: python -u tests/windows_next_profile.py target/release/hwigoat-rust.exe
+      - name: Install the hash-pinned test-only media encoder
+        run: |
+          $requirements = Join-Path $env:RUNNER_TEMP 'hwigoat-131-media-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $requirements -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $requirements
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned test encoder unavailable' }
+      - name: Generate deterministic H.264/AAC and VP9 fixtures
+        run: |
+          $encoder = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $encoder -PathType Leaf)) { throw 'Pinned FFmpeg executable not found' }
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-131-media'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          & $encoder -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x180:rate=24' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 3 -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart (Join-Path $root 'h264.mp4')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not encode H.264/AAC fixture' }
+          & $encoder -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x180:rate=24' -t 3 -c:v libvpx-vp9 -pix_fmt yuv420p -an (Join-Path $root 'vp9.webm')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not encode VP9 fixture' }
+          "HWIGOAT_SMOKE_MEDIA_DIR=$root" >> $env:GITHUB_ENV
+      - name: Verify the UI and both decoded video tracks in a normal WebView2 tab
+        run: |
+          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-The-Next-131b-FutureGlass-INTERNAL
+          path: browser/target/release/hwigoat-rust.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hwigoat-The-Next-131b-FutureGlass-smoke-logs
+          path: browser/smoke-logs/
+          if-no-files-found: ignore

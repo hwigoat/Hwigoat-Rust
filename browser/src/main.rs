@@ -10,10 +10,13 @@ mod webview2_backend;
 #[cfg(feature = "next-webview2")]
 mod beta_metadata;
 mod native_chrome;
+mod future_files;
+mod future_workspace;
 #[cfg(not(feature = "next-webview2"))]
 mod video_engine;
 use webview2_backend::*;
 use features_122::*;
+const RELEASE_DISPLAY: &str = "1.3.1b";
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = "HwigoatTheNext131WebView2";
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
@@ -34,7 +37,7 @@ fn trace(s:&str) {
 fn test_origin(s:&str)->bool {matches!(s,"hwigoat-test://localhost/"|"https://hwigoat-test.localhost/"|"hwigoat-test://localhost"|"https://hwigoat-test.localhost")}
 
 #[derive(Deserialize)] struct Command {action:String, #[serde(default)] value:String, #[serde(default)] id:u64}
-#[derive(Debug)] enum Msg {Command(String),Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
+#[derive(Debug)] enum Msg {Command(String),FutureCommand(u64,String),FutureFiles(u64),FutureSmoke(String),Noop,Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
 #[derive(Clone)] struct ScopedProxy{inner:EventLoopProxy<Msg>,id:u64}
 impl ScopedProxy{
     fn send_event(&self,msg:Msg)->Result<(),()>{
@@ -66,9 +69,72 @@ struct UpgradeState{
     #[serde(default)]
     total:Option<u64>,
 }
-struct App {panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
+struct App {future:Option<future_workspace::Workspace>,future_epoch:u64,panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
 fn rect(w:&Window,top:u32,height:Option<u32>)->Rect {let s=w.inner_size().to_logical::<u32>(w.scale_factor());Rect{position:LogicalPosition::new(0,top as i32).into(),size:LogicalSize::new(s.width.max(1),height.unwrap_or(s.height.saturating_sub(top)).max(1)).into()}}
 impl App {
+fn future_active(&self)->bool{self.future.as_ref().is_some_and(|f|f.ready)&&!self.panel&&!self.fullscreen.active()}
+fn content_rect(&self,bar:u32)->Rect{
+    if self.future_active() {
+        let size=self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
+        Rect{position:LogicalPosition::new(future_workspace::RAIL as i32,future_workspace::HEADER as i32).into(),
+             size:LogicalSize::new(size.width.saturating_sub(future_workspace::RAIL).max(1),size.height.saturating_sub(future_workspace::HEADER).max(1)).into()}
+    }else{rect(&self.window,bar,None)}
+}
+fn open_future(&mut self){
+    if !NEXT_WEBVIEW2||self.future.is_some(){return;}
+    self.future_epoch=self.future_epoch.saturating_add(1);
+    match future_workspace::Workspace::new(&self.window,&mut self.ctx,&self.chrome,self.proxy.clone(),self.future_epoch){
+        Ok(f)=>{self.future=Some(f);}
+        Err(_)=>{self.notice="퓨처글래스를 열지 못했습니다. 기본 모드를 유지합니다.".into();self.sync();}
+    }
+}
+fn future_loaded(&mut self){
+    if let Some(f)=self.future.as_mut(){if f.ready{return;} f.ready=true;}
+    self.exit_page_fullscreen();self.fullscreen.browser=false;self.apply_fullscreen();
+    self.panel=false;self.close_transients();self.last_layout.set(None);
+    self.layout();self.sync();
+    if let Some(f)=self.future.as_ref(){let _=f.view.focus();}
+}
+fn close_future_overlay(&mut self){
+    if let Some(f)=self.future.as_mut(){f.close_overlay();}
+    self.last_layout.set(None);self.layout();self.sync();
+    if let Some(v)=self.tabs.get(self.active).and_then(|t|t.view.as_ref()){let _=v.focus();}
+}
+fn future_action(&mut self,c:&Command)->bool{
+    match c.action.as_str(){
+        "future_close"=>{
+            self.future.take();self.invalidate_ui();self.last_layout.set(None);self.close_transients();
+            self.layout();self.sync();let _=self.chrome.focus();
+        },
+        "future_overlay_close"=>self.close_future_overlay(),
+        "future_overlay_open"|"focus_address"|"open_tabs"=>{
+            let files=c.value=="files";
+            let hotkey=c.action!="future_overlay_open";
+            let Some(f)=self.future.as_mut() else{return true;};
+            f.open(files);self.last_layout.set(None);self.layout();self.sync();
+            if let Some(f)=self.future.as_mut(){
+                let _=f.view.focus();
+                if hotkey {let _=f.view.evaluate_script(if c.action=="open_tabs"{"window.openFutureCommand?.('tabs',false)"}else{"window.openFutureCommand?.('web',false)"});}
+                f.render_files();
+            }
+        },
+        "future_select_folder"|"future_refresh"|"future_search"|"future_open"|"future_parent"=>{
+            if !self.future_active(){return true;}
+            let Some(f)=self.future.as_mut().filter(|f|f.overlay&&f.files) else{return true;};
+            match c.action.as_str(){
+                "future_select_folder"=>f.select_folder(&self.window,self.proxy.clone()),
+                "future_refresh"=>f.refresh(self.proxy.clone()),
+                "future_search"=>f.query(c.value.clone(),c.id),
+                "future_open"=>{if let Ok(id)=usize::try_from(c.id){f.navigate_result(Some(id),&self.window);}},
+                "future_parent"=>f.navigate_result(None,&self.window),
+                _=>{},
+            }
+            f.render_files();
+        },
+        _=>return false,
+    }
+    true
+}
 fn add(&mut self,e:Entry,private:bool){if self.tabs.len()>=80{self.notice="Tab limit reached (80)".into();return;}let id=self.next;self.next+=1;self.tabs.push(Tab{audio:TabAudio::default(),id,entry:e,private,view:None,zoom:1.,low:Cell::new(None),shown:Cell::new(None),hidden_since:Cell::new(None),downloads:0});self.active=self.tabs.len()-1;}
 fn show(&mut self){self.close_transients();if self.tabs.is_empty(){self.add(Entry{url:HOME.into(),title:"New tab".into()},false);} self.reconcile_fullscreen();if self.tabs[self.active].view.is_none(){let bar=self.bar();let t=&self.tabs[self.active];let id=t.id;let private=t.private;let muted=t.audio.muted;let requested=t.entry.url.clone();let result=build_content(&self.window,&mut self.ctx,&self.chrome,self.proxy.clone(),id,private,&t.entry.url,bar);match result{Ok(v)=>{
     if private {
@@ -173,17 +239,22 @@ fn fullscreen_key(&mut self,id:u64,escape:bool){
 fn layout(&self){self.layout_impl(true);}
 fn layout_transient(&self){self.layout_impl(false);}
 fn layout_impl(&self,refresh_memory:bool){
-    let bar=self.bar();
+    let bar=if self.future_active(){future_workspace::HEADER}else{self.bar()};
     let size=self.window.inner_size();
     let key=(size.width,size.height,self.window.scale_factor().to_bits(),bar,self.panel);
     let resized=self.last_layout.get()!=Some(key);
     if resized{
         // A fullscreen content controller occupies the complete client area.
         // Hide the trusted chrome view instead of leaving a one-pixel overlay.
-        let show_native=self.native.is_some()&&!self.panel&&!self.fullscreen.active();
+        let show_native=self.native.is_some()&&!self.panel&&!self.fullscreen.active()&&!self.future_active();
         if let Some(native)=&self.native {native.show(size.width,self.window.scale_factor(),show_native);}
         let native_drawer=show_native&&self.download_preview;
-        let chrome_visible=!self.fullscreen.active()&&(!show_native||native_drawer);
+        let future_visible=self.future_active();
+        if let Some(f)=self.future.as_ref(){
+            if future_visible{let _=f.view.set_bounds(rect(&self.window,0,None));}
+            let _=f.view.set_visible(future_visible);
+        }
+        let chrome_visible=!self.fullscreen.active()&&!future_visible&&(!show_native||native_drawer);
         let bounds_ok=!chrome_visible||self.chrome.set_bounds(if native_drawer{rect(&self.window,native_chrome::HEIGHT,Some(264))}else{rect(&self.window,0,if self.panel{None}else{Some(bar)})}).is_ok();
         let visible_ok=self.chrome_visible.get()==Some(chrome_visible)||(bounds_ok&&self.chrome.set_visible(chrome_visible).is_ok());
         if visible_ok{self.chrome_visible.set(Some(chrome_visible));}
@@ -191,7 +262,7 @@ fn layout_impl(&self,refresh_memory:bool){
         if chrome_ok{self.last_layout.set(Some(key));}
     }
     for(i,t)in self.tabs.iter().enumerate(){if let Some(v)=&t.view{
-        let visible=display_content(i==self.active,self.panel);
+        let visible=display_content(i==self.active,self.panel || (self.future_active()&&self.future.as_ref().is_some_and(|f|f.overlay)));
         if !refresh_memory&&!visible{continue;}
         if i==self.active {t.hidden_since.set(None);} else if t.hidden_since.get().is_none(){t.hidden_since.set(Some(Instant::now()));}
         // Hide before applying the low-memory hint; restore before showing.
@@ -203,9 +274,10 @@ fn layout_impl(&self,refresh_memory:bool){
         }
         // Hidden controllers do not need resize work; resize before first display.
         if visible && (resized||t.shown.get()!=Some(true)){
-            if v.set_bounds(rect(&self.window,bar,None)).is_err(){self.last_layout.set(None);}
+            if v.set_bounds(self.content_rect(bar)).is_err(){self.last_layout.set(None);}
         }
         if visible && t.shown.get()!=Some(true){if v.set_visible(true).is_ok(){t.shown.set(Some(true));}}
+        if visible&&self.future_active(){future_workspace::raise(v);}
     }}
 }
 fn release_background(&mut self, automatic:bool){
@@ -227,6 +299,13 @@ fn engine_groups(&self)->usize{
     pids.len()
 }
 fn sync(&self){
+    if self.future_active(){
+        let f=self.future.as_ref().unwrap();
+        let tabs: Vec<_>=self.tabs.iter().map(|t|serde_json::json!({"id":t.id,"title":t.entry.title,"url":t.entry.url,"private":t.private,"muted":t.audio.muted,"playing":t.audio.playing})).collect();
+        let data=serde_json::json!({"tabs":tabs,"active":self.active_id(),"url":self.tabs.get(self.active).map(|t|t.entry.url.as_str()).unwrap_or(""),"future_overlay":f.overlay,"future_files":f.files,"native_frame":self.window.is_decorated(),"private_active":self.download_scope().0,"notice":self.notice,"maximized":self.window.is_maximized(),"browser_version":RELEASE_DISPLAY});
+        let _=f.view.evaluate_script(&format!("window.renderState?.({data})"));
+        return;
+    }
     if let Some(native)=&self.native {
         if !self.panel {
             if !self.fullscreen.active() {
@@ -251,7 +330,7 @@ fn sync(&self){
     let (private,tab)=self.download_scope();
     let downloads=if (self.panel&&self.panel_page=="downloads")||self.download_preview{download_rows(private,tab)}else{vec![]};
     let count=download_count(private,tab); self.last_download_count.set(count);
-    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":env!("CARGO_PKG_VERSION"),"browser_preview":!release_build(),"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":!NEXT_WEBVIEW2&&self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
+    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":if NEXT_WEBVIEW2{RELEASE_DISPLAY}else{env!("CARGO_PKG_VERSION")},"future_available":NEXT_WEBVIEW2&&self.future.is_none(),"browser_preview":!release_build(),"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":!NEXT_WEBVIEW2&&self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
@@ -297,6 +376,10 @@ fn toggle_tab_audio(&mut self,id:u64){
     // Do not select, load, navigate or write the session to toggle a tab.
 }
 fn command(&mut self,c:Command){
+    if c.action=="future_enter"{self.open_future();return;}
+    if self.future_active()&&matches!(c.action.as_str(),"focus_address"|"open_tabs"){
+        self.future_action(&c);return;
+    }
     #[cfg(not(feature = "next-webview2"))]
     if c.action=="open_video_engine"{
         // The trusted chrome supplies only a command; use the live tab's URL, not IPC input.
@@ -568,7 +651,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let native=if shell_requested {native_chrome::NativeChrome::create(window.hwnd() as _,proxy.clone())}else{None};
     if shell_requested && native.is_none() {return Err("Native toolbar creation failed".into());}
     if native.is_some() {trace("Native browser controls created");}
-    let mut app=App{panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
     // A model exists before the page is initialized; create the second controller only
@@ -581,6 +664,9 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let mut content_ok=false;
     let smoke_media=smoke.is_some()&&std::env::var_os("HWIGOAT_SMOKE_MEDIA_DIR").is_some();
     let mut media_ok=!smoke_media;
+    let future_smoke=smoke.is_some()&&NEXT_WEBVIEW2&&std::env::var_os("HWIGOAT_SMOKE_FUTURE").is_some();
+    let mut future_probe_done=false;
+    let mut future_probing=false;
     let mut launch_reported=false;
     let mut next_probe=Instant::now();
     let mut next_release=Instant::now()+Duration::from_secs(30);
@@ -592,6 +678,23 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{app.exit_clean(false,smoke.is_none());*flow=ControlFlow::Exit;return;},
             Event::WindowEvent{event:WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..},..}=>{app.layout();app.sync();},
             Event::UserEvent(Msg::UiLoaded(u))=>{trace(&format!("UI load finished: {u}"));app.invalidate_ui();app.sync();},
+            Event::UserEvent(Msg::FutureCommand(epoch,raw)) if future_smoke=>{
+                if app.future.as_ref().is_some_and(|f| f.epoch==epoch)
+                    && serde_json::from_str::<Command>(&raw).is_ok_and(|c|c.action=="ready"){
+                    app.future_loaded();
+                }
+            },
+            Event::UserEvent(Msg::FutureSmoke(result)) if future_smoke=>{
+                if result=="true" && app.future_active() && app.tabs.get(app.active).is_some_and(|t|t.shown.get()==Some(false)){
+                    app.future_action(&Command{action:"future_close".into(),value:String::new(),id:0});
+                    if app.future.is_none()&&app.tabs.get(app.active).is_some_and(|t|t.shown.get()==Some(true)){
+                        future_probe_done=true;
+                        trace("Future Glass WebView, command surface, and return to original tab verified");
+                    }
+                }
+                future_probing=false;
+            },
+
             Event::UserEvent(Msg::Command(s))=>{
                 if let Ok(c)=serde_json::from_str::<Command>(&s){
                     if c.action=="ready" {
@@ -658,7 +761,18 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             }
         }
         if let Some(ref m)=smoke {
-            if ready&&ui_ok&&content_ok&&media_ok && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
+            if future_smoke&&ready&&ui_ok&&content_ok&&!future_probe_done{
+                if app.future.is_none(){app.open_future();}
+                if !future_probing&&app.future_active(){
+                    if let Some(f)=app.future.as_ref(){
+                        let p=app.proxy.clone();
+                        future_probing=f.view.evaluate_script_with_callback(
+                            "Boolean(document.querySelector('.rail')&&document.querySelector('#workspace')&&!document.querySelector('#workspace').hidden&&typeof window.renderFutureFiles==='function')",
+                            move |r|{let _=p.send_event(Msg::FutureSmoke(r));}).is_ok();
+                    }
+                }
+            }
+            if ready&&ui_ok&&content_ok&&media_ok && (!future_smoke||future_probe_done) && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
                 if app.native.is_some(){trace("Native controls and populated tab strip verified");}
                 let ui_pid=browser_pid(&app.chrome);
                 let page_pid=app.tabs.get(app.active).and_then(|t|t.view.as_ref()).and_then(browser_pid);
@@ -954,7 +1068,7 @@ fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,
     }
     let entries=session.tabs;let selected=session.active;
     let save_tx=Some(tx);let save_thread=None;
-    let mut app=App{panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
 
@@ -1076,6 +1190,23 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
                     // Route native accelerator commands through the same close/new
                     // window policy as UI buttons, and discard stale hidden-tab keys.
                     let event=match *msg{
+                        Msg::FutureCommand(epoch,raw) if app.future.as_ref().is_some_and(|f|f.epoch==epoch)=>{
+                            match serde_json::from_str::<Command>(&raw){
+                                Ok(c) if c.action=="ready"=>{app.future_loaded();Msg::Noop}
+                                Ok(c) if app.future_active()=>{
+                                    if app.future_action(&c){Msg::Noop}
+                                    else if matches!(c.action.as_str(),"navigate"|"open_url_tab"|"new"|"select"|"close"|"private"|"back"|"forward"|"reload"|"new_window"|"restore"|"bookmark"|"mute_tab"|"panel"|"open_settings"|"open_history"|"open_bookmarks"|"open_downloads"|"open_update_center"|"window_minimize"|"window_maximize"|"window_close"|"window_drag"|"fullscreen"){
+                                        if matches!(c.action.as_str(),"navigate"|"open_url_tab"|"new"|"select"|"private"){app.close_future_overlay();}
+                                        Msg::Command(raw)
+                                    }else{Msg::Noop}
+                                },
+                                _=>Msg::Noop,
+                            }
+                        },
+                        Msg::FutureFiles(epoch)=>{
+                            if !app.panel&&!app.fullscreen.active(){if let Some(f)=app.future.as_mut().filter(|f|f.epoch==epoch){f.render_files();}}
+                            Msg::Noop
+                        },
                         Msg::BrowserKey(tab,action,arg) if w.started&&app.active_id()==Some(tab)&&!app.panel=>{
                             Msg::Command(serde_json::json!({"action":action,"id":tab,"value":arg.to_string()}).to_string())
                         },
