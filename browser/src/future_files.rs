@@ -488,6 +488,26 @@ mod tests {
         assert!(search.reveal_folder(usize::MAX).is_err());
     }
     #[test]
+    fn duplicate_filenames_reveal_the_selected_nested_directory() {
+        let f = Fixture::new();
+        for branch in ["A", "B"] {
+            let directory = f.0.join(branch).join("부품");
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("샘플.txt"), b"synthetic").unwrap();
+        }
+        let (search, rx) = start(&f);
+        next(&search, &rx);
+        search.query("샘플.txt");
+        let page = next(&search, &rx);
+        assert_eq!(page.matches, 2);
+        for branch in ["A", "B"] {
+            let relative = format!("{branch}/부품/샘플.txt");
+            let row = page.rows.iter().find(|row| row.relative.replace('\\', "/") == relative).unwrap();
+            let guard = search.reveal_folder(row.id).unwrap();
+            assert_eq!(guard.as_ref(), f.0.join(branch).join("부품"));
+        }
+    }
+    #[test]
     fn latest_query_wins_and_results_are_bounded() {
         let f = Fixture::new();
         for id in 0..(MAX_RESULTS + 4) {
