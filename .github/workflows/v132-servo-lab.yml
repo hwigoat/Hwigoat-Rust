@@ -12,23 +12,55 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: servo/servo
           ref: d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
           path: servo-upstream
           persist-credentials: false
-      - shell: pwsh
+      # Match the Python/uv and LLVM prerequisites of the pinned Servo checkout.
+      - name: Install upstream Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version-file: servo-upstream/.python-version
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.16"
+          enable-cache: false
+      - name: Install upstream LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: "20.1"
+          directory: ${{ runner.temp }}/llvm
+      - name: Export and check the Windows build environment
+        shell: pwsh
+        run: |
+          $llvmBin = Join-Path $env:LLVM_PATH "bin"
+          if (!(Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Pinned libclang.dll not installed" }
+          "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
+          $uv = uv --version
+          if ($LASTEXITCODE -ne 0 -or $uv -notmatch '^uv 0\.11\.16(?:[ (]|$)') { throw "Expected uv 0.11.16, got $uv" }
+          $uv
+      - name: Prepare the fixed offline fixture
+        shell: pwsh
         run: python experiments/servo-lab/prepare.py servo-upstream
+      - name: Fetch pinned Servo dependencies
+        working-directory: servo-upstream
+        shell: pwsh
+        run: .\mach fetch
       - name: Build the real Servo embedding example
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
         working-directory: servo-upstream
         shell: pwsh
         run: |
-          .\mach fetch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked -p servo --example winit_minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Observe fixture DOM, CSS, and a presented frame
+      - name: Verify real Servo pixels, offline navigation, and history
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "servo-lab.out"
@@ -38,10 +70,10 @@ jobs:
           $env:LOCALAPPDATA = $isolated.FullName
           $env:USERPROFILE = $isolated.FullName
           $exe = Resolve-Path "servo-upstream/target/debug/examples/winit_minimal.exe"
-          $proc = Start-Process -FilePath $exe -WorkingDirectory $isolated.FullName -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          $proc = Start-Process -FilePath $exe -ArgumentList "--verify-offline" -WorkingDirectory $isolated.FullName -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
           try {
             for ($i = 0; $i -lt 60; $i++) {
-              if ((Test-Path $out) -and (Select-String -Quiet -SimpleMatch "HWIGOAT_SERVO_DEV: DOM_CSS_FRAME_PRESENTED" $out)) {
+              if ((Test-Path $out) -and (Select-String -Quiet -SimpleMatch "HWIGOAT_SERVO_DEV: OFFLINE_HISTORY_PRESENTED" $out)) {
                 Get-Content $out
                 exit 0
               }
@@ -49,7 +81,7 @@ jobs:
               Start-Sleep -Seconds 1
             }
             Get-Content $out, $err -ErrorAction SilentlyContinue
-            throw "Servo did not report fixture layout and a presented frame"
+            throw "Servo did not verify both fixture frames and history navigation"
           } finally {
             if (!$proc.HasExited) { Stop-Process -Id $proc.Id }
           }
