@@ -7,6 +7,8 @@ use tao::platform::windows::{WindowBuilderExtWindows,WindowExtWindows};
 mod features_122;
 use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
+#[cfg(feature = "next-webview2")]
+mod beta_metadata;
 mod native_chrome;
 #[cfg(not(feature = "next-webview2"))]
 mod video_engine;
@@ -994,6 +996,12 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         Err(e)=>return Err(e),
     };
     let path=base.join("session.json");
+    #[cfg(feature = "next-webview2")]
+    if std::env::args_os().any(|arg| arg == "--import-130-beta-profile") {
+        let data=PathBuf::from(std::env::var("LOCALAPPDATA")?);
+        if base != data.join(NEXT_PROFILE) { return Err("Import requires the standard Next profile".into()); }
+        beta_metadata::import_manual_once(&data,&path)?;
+    }
     let mut global:Saved=load_session(&path)?;
     sanitize_saved(&mut global);
     let mut sessions=std::mem::take(&mut global.windows);

@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Import synthetic 1.3.0 beta metadata and relaunch through the normal entry point
+        run: python -u tests/windows_next_profile.py target/release/hwigoat-rust.exe
       - name: Install the hash-pinned test-only media encoder
         run: |
           $requirements = Join-Path $env:RUNNER_TEMP 'hwigoat-131-media-requirements.txt'
