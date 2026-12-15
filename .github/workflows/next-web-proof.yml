@@ -1,4 +1,4 @@
-name: Renderer lifetime observation of 236a9e1
+name: Cold and sustained default VP9 of 236a9e1
 on:
   push:
     branches: [verify/1.3.1-web-proof]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   web:
     runs-on: windows-latest
-    timeout-minutes: 9
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,11 +24,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: "python -m pip install --only-binary=:all: Pillow psutil"
-      - name: Observe anonymous renderer roles before first navigation and after tab close
-        run: python -u stability/renderproof.py
+      - name: Install pinned Windows test encoder
+        run: |
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content media.txt -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r media.txt
+      - name: Measure startup, sustained, pause and total drops in each rotated trial
+        run: python -u stability/soak.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: renderer-observation
+          name: evidence-sustained-236a9e1
           path: evidence/
           retention-days: 2
