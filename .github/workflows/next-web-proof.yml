@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install --only-binary=:all: Pillow
+      - run: "python -m pip install --only-binary=:all: Pillow"
       - name: Load public MDN videos and inspect the public YouTube watch page
         run: python -u stability/webproof.py
       - if: always()
