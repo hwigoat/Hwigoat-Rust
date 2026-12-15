@@ -193,13 +193,32 @@ pub fn build_content(
         WebViewBuilder::new_with_web_context(ctx).with_environment(chrome.environment())
     };
     let builder = if smoke {
+        let media_root = std::env::var_os("HWIGOAT_SMOKE_MEDIA_DIR").map(std::path::PathBuf::from);
         builder
             .with_https_scheme(true)
-            .with_custom_protocol("hwigoat-test".into(), |_, _| {
-                trace("Test protocol requested");
+            .with_custom_protocol("hwigoat-test".into(), move |_, req| {
+                let (status, content_type, content) = match (req.uri().path(), media_root.as_ref()) {
+                    ("/", Some(_)) => (200, "text/html; charset=utf-8", std::borrow::Cow::Borrowed(
+                        include_bytes!("../tests/fixtures/webview2-codecs.html").as_slice()
+                    )),
+                    ("/", None) => (200, "text/html; charset=utf-8", std::borrow::Cow::Borrowed(TEST_HTML.as_bytes())),
+                    (path @ ("/h264.mp4" | "/vp9.webm"), Some(root)) => {
+                        let file = root.join(&path[1..]);
+                        match std::fs::read(file) {
+                            Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => (
+                                200, if path == "/h264.mp4" {"video/mp4"} else {"video/webm"},
+                                std::borrow::Cow::Owned(bytes)
+                            ),
+                            _ => (404, "text/plain", std::borrow::Cow::Borrowed(b"fixture missing".as_slice())),
+                        }
+                    }
+                    _ => (404, "text/plain", std::borrow::Cow::Borrowed(b"not found".as_slice())),
+                };
                 wry::http::Response::builder()
-                    .header("Content-Type", "text/html; charset=utf-8")
-                    .body(std::borrow::Cow::Borrowed(TEST_HTML.as_bytes()))
+                    .status(status)
+                    .header("Content-Type", content_type)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(content)
                     .unwrap()
             })
             .with_url(TEST_URL)

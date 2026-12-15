@@ -577,6 +577,8 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let mut ready=false;
     let mut ui_ok=false;
     let mut content_ok=false;
+    let smoke_media=smoke.is_some()&&std::env::var_os("HWIGOAT_SMOKE_MEDIA_DIR").is_some();
+    let mut media_ok=!smoke_media;
     let mut launch_reported=false;
     let mut next_probe=Instant::now();
     let mut next_release=Instant::now()+Duration::from_secs(30);
@@ -619,6 +621,17 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             Event::UserEvent(Msg::Probe(is_ui,result))=>{
                 if is_ui && result=="true" && !ui_ok {ui_ok=true;trace("UI DOM and IPC acknowledgement verified");}
                 if !is_ui && result=="true" && !content_ok {content_ok=true;trace("Content DOM and JavaScript verified");}
+                if !is_ui && result!="true" && smoke_media {
+                    if let Ok(value)=serde_json::from_str::<serde_json::Value>(&result){
+                        let h=&value["h264.mp4"];
+                        let v=&value["vp9.webm"];
+                        if !h.is_null()&&!v.is_null(){
+                            trace(&format!("Normal tab codec results: {value}"));
+                            if h["ok"].as_bool()==Some(true)&&v["ok"].as_bool()==Some(true){media_ok=true;}
+                            else{std::process::exit(5);}
+                        }
+                    }
+                }
             },
             _=>{}
         }
@@ -643,7 +656,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             }
         }
         if let Some(ref m)=smoke {
-            if ready&&ui_ok&&content_ok && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
+            if ready&&ui_ok&&content_ok&&media_ok && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
                 if app.native.is_some(){trace("Native controls and populated tab strip verified");}
                 let ui_pid=browser_pid(&app.chrome);
                 let page_pid=app.tabs.get(app.active).and_then(|t|t.view.as_ref()).and_then(browser_pid);
@@ -664,6 +677,10 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                 if !content_ok {if let Some(v)=app.tabs.get(app.active).and_then(|t|t.view.as_ref()){
                     let p=app.proxy.clone();
                     if let Err(e)=v.evaluate_script_with_callback("Boolean(document.title==='Hwigoat engine test' && document.getElementById('engine-test')?.textContent==='HWIGOAT_RENDER_OK')",move |r|{let _=p.send_event(Msg::Probe(false,r));}){trace(&format!("Content probe error: {e}"));}
+                }}
+                if !media_ok {if let Some(v)=app.tabs.get(app.active).and_then(|t|t.view.as_ref()){
+                    let p=app.proxy.clone();
+                    if let Err(e)=v.evaluate_script_with_callback("window.codecResults || null",move |r|{let _=p.send_event(Msg::Probe(false,r));}){trace(&format!("Media probe error: {e}"));}
                 }}
             }
             if start_time.elapsed()>=Duration::from_secs(75){trace(&format!("Smoke deadline: ready={ready}, ui_dom={ui_ok}, content_dom={content_ok}"));std::process::exit(4);}

@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hwigoat engine test</title>
+<main id="engine-test">HWIGOAT_RENDER_OK</main>
+<script>
+window.codecResults = {};
+async function probe(file) {
+  let video, objectUrl;
+  try {
+    const response = await fetch(file);
+    if (!response.ok) throw Error("fixture HTTP " + response.status);
+    objectUrl = URL.createObjectURL(await response.blob());
+    video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.style.width = "200px";
+    document.body.append(video);
+    video.src = objectUrl;
+    await video.play();
+    const deadline = performance.now() + 12000;
+    while (performance.now() < deadline) {
+      const frames = video.getVideoPlaybackQuality().totalVideoFrames;
+      if (video.currentTime >= 0.5 && frames >= 5 && video.videoWidth > 0) {
+        return {ok: true, seconds: video.currentTime, frames};
+      }
+      if (video.error || video.ended) break;
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    throw Error("no decoded frame progression, media error " + video.error?.code);
+  } catch (error) {
+    return {ok: false, error: String(error)};
+  } finally {
+    if (video) { video.pause(); video.removeAttribute("src"); video.load(); video.remove(); }
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+(async () => {
+  for (const file of ["h264.mp4", "vp9.webm"]) window.codecResults[file] = await probe(file);
+})();
+</script>
