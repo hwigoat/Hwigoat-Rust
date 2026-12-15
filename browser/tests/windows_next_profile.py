@@ -25,30 +25,56 @@ def wait(check, process, description):
 def close_window(process):
     user = ctypes.WinDLL("user32", use_last_error=True)
     cb_type = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    user.EnumWindows.argtypes = (cb_type, w.LPARAM)
-    user.EnumWindows.restype = w.BOOL
-    user.IsWindowVisible.argtypes = (w.HWND,)
-    user.GetWindowThreadProcessId.argtypes = (w.HWND, ctypes.POINTER(w.DWORD))
-    user.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
-    handles = []
+    for name, args, result in (
+        ("EnumWindows", (cb_type, w.LPARAM), w.BOOL),
+        ("GetWindowThreadProcessId", (w.HWND, ctypes.POINTER(w.DWORD)), w.DWORD),
+        ("IsWindowVisible", (w.HWND,), w.BOOL),
+        ("GetWindow", (w.HWND, w.UINT), w.HWND),
+        ("GetWindowTextW", (w.HWND, w.LPWSTR, ctypes.c_int), ctypes.c_int),
+        ("GetClassNameW", (w.HWND, w.LPWSTR, ctypes.c_int), ctypes.c_int),
+        ("PostMessageW", (w.HWND, w.UINT, w.WPARAM, w.LPARAM), w.BOOL),
+    ):
+        f = getattr(user, name)
+        f.argtypes, f.restype = args, result
+
+    windows = []
+    matches = []
 
     @cb_type
     def find(hwnd, _):
         pid = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value == process.pid and user.IsWindowVisible(hwnd):
-            handles.append(hwnd)
+        if pid.value == process.pid:
+            title = ctypes.create_unicode_buffer(256)
+            cls = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, len(title))
+            user.GetClassNameW(hwnd, cls, len(cls))
+            owner = user.GetWindow(hwnd, 4)  # GW_OWNER
+            visible = bool(user.IsWindowVisible(hwnd))
+            windows.append((hex(hwnd), title.value, cls.value, owner, visible))
+            if visible and not owner and title.value == "Hwigoat The Next":
+                matches.append(hwnd)
         return True
 
     def collect():
-        user.EnumWindows(find, 0)
-        return bool(handles)
+        windows.clear()
+        matches.clear()
+        if not user.EnumWindows(find, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return len(matches) == 1
 
-    wait(collect, process, "native window")
-    if len(handles) != 1 or not user.PostMessageW(handles[0], 0x0010, 0, 0):
-        raise RuntimeError("Could not close the candidate window once via WM_CLOSE")
-    if process.wait(30):
-        raise RuntimeError(f"Nonzero exit on closing: {process.returncode}")
+    try:
+        wait(collect, process, "one visible, unowned Hwigoat The Next window")
+    except RuntimeError as exc:
+        raise RuntimeError(f"{exc}; candidate windows: {windows!r}") from exc
+    print(f"Closing main window {hex(matches[0])}; candidate windows: {windows!r}", flush=True)
+    if not user.PostMessageW(matches[0], 0x0010, 0, 0):  # WM_CLOSE
+        raise RuntimeError("Could not post WM_CLOSE to main window") from ctypes.WinError(ctypes.get_last_error())
+    try:
+        if process.wait(30):
+            raise RuntimeError(f"Nonzero exit on closing: {process.returncode}")
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("WM_CLOSE was posted but the browser did not exit") from exc
 
 
 def verify(exe):
@@ -100,11 +126,11 @@ def verify(exe):
                             "HWIGOAT_NATIVE_FRAME", "HWIGOAT_NATIVE_SHELL"):
                     env.pop(key, None)
                 env.update(LOCALAPPDATA=str(base), HWIGOAT_LAUNCH_MARK=str(marker))
-                for attempt in range(2):
+                for attempt, flags in enumerate((["--import-130-beta-profile"], [], ["--import-130-beta-profile"])):
                     marker.unlink(missing_ok=True)
                     with lock:
                         visits.clear()
-                    process = subprocess.Popen([str(exe), "--import-130-beta-profile"], env=env)
+                    process = subprocess.Popen([str(exe), *flags], env=env)
                     try:
                         wait(lambda: marker.exists() and "version=1.3.1" in
                              marker.read_text(encoding="utf-8"), process, "normal startup marker")
@@ -129,7 +155,8 @@ def verify(exe):
                     assert legacy.read_bytes() == b"stable profile sentinel\n"
                     with lock:
                         assert not any(x in visits for x in ("/first", "/must-not-load")), visits
-                    print(f"Normal launch {attempt + 1}: selected tab requested; metadata persisted", flush=True)
+                    stage = ("initial import", "plain relaunch", "repeat import")[attempt]
+                    print(f"{stage}: selected tab requested; metadata persisted", flush=True)
 
                     if attempt == 0:
                         output["bookmarks"][0]["title"] = "changed in Next"
