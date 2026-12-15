@@ -120,7 +120,11 @@ impl Workspace {
             match page.rows.iter().find(|r| r.id == id) {
                 Some(row) if row.folder => Some(id),
                 Some(_) => {
-                    if let Ok(dir) = search.reveal_folder(id) { reveal_folder(window, dir.as_ref()); }
+                    let opened = search.reveal_folder(id)
+                        .is_ok_and(|dir| reveal_folder(window, dir.as_ref()));
+                    if !opened {
+                        crate::show_error("폴더를 열 수 없어요. 폴더가 이동되었는지 확인한 뒤 파일 목록을 새로 고쳐 주세요.");
+                    }
                     return;
                 },
                 None => return,
@@ -178,8 +182,8 @@ struct BrowseInfo {
 extern "system" {
     fn SHBrowseForFolderW(info: *mut BrowseInfo) -> *mut c_void;
     fn SHGetPathFromIDListW(id: *const c_void, path: *mut u16) -> i32;
-    fn SHOpenFolderAndSelectItems(id: *const c_void, count: u32, items: *const *const c_void, flags: u32) -> i32;
-    fn SHParseDisplayName(name: *const u16, binding: *const c_void, id: *mut *mut c_void, flags: u32, attrs: *mut u32) -> i32;
+    fn ShellExecuteW(owner: isize, verb: *const u16, file: *const u16,
+        parameters: *const u16, directory: *const u16, show: i32) -> isize;
 }
 #[link(name = "ole32")]
 extern "system" { fn CoTaskMemFree(mem: *mut c_void); }
@@ -202,12 +206,13 @@ fn pick_folder(window: &Window) -> Option<PathBuf> {
     }
 }
 
-fn reveal_folder(_window: &Window, path: &Path) {
+fn reveal_folder(window: &Window, path: &Path) -> bool {
+    const SW_SHOWNORMAL: i32 = 1;
+    let verb: Vec<u16> = "explore".encode_utf16().chain(Some(0)).collect();
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // The path is a validated containing directory, not a command or a file.
     unsafe {
-        let mut id = ptr::null_mut();
-        let hr = SHParseDisplayName(wide.as_ptr(), ptr::null(), &mut id, 0, ptr::null_mut());
-        if hr >= 0 && !id.is_null() { let _ = SHOpenFolderAndSelectItems(id, 0, ptr::null(), 0); }
-        if !id.is_null() { CoTaskMemFree(id); }
+        ShellExecuteW(window.hwnd() as isize, verb.as_ptr(), wide.as_ptr(),
+            ptr::null(), ptr::null(), SW_SHOWNORMAL) > 32
     }
 }
