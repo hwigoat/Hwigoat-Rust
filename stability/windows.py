@@ -150,11 +150,47 @@ def trial(lane,path,i):
         while fin['wall']<rows[-1]['time']:fin=event(q,deadline)
         assert fin['paused'] and fin['id']==r['id'] and abs(fin['current']-r['current'])<.1
         summarize(lane,i,'paused',rows,r,fin)
+def youtube():
+    video.PAGE=Path('stability/youtube.html').read_bytes()
+    with video.serve(b'','vp9') as (url,q),browser(new,tmp/'youtube') as (app,h):
+        win.navigate(h,url)
+        first=last=None
+        deadline=time.monotonic()+28
+        try:
+            while True:
+                last=event(q,deadline)
+                if 'error' in last:break
+                if last.get('state')==1:
+                    if first is None:first=last
+                    if last['clock']-first['clock']>=3:break
+        except TimeoutError:pass
+        save(test='youtube-iframe',first=first,last=last)
+        assert first and last.get('clock',0)-first['clock']>=3
+def pip():
+    g.exe=new;g.trace=tmp/'pip.log'
+    page('pip')
+    with video.serve(streams['vp9'],'vp9') as (url,q),g.running(tmp/'pip',True) as (g.app,g.h):
+        win.navigate(g.h,url)
+        deadline=time.monotonic()+18
+        first=event(q,deadline)
+        g.click('pip')
+        entered=None
+        while not entered:
+            r=event(q,deadline)
+            if r['pip']:entered=r
+        save(test='pip-enter',frame=entered)
+        while r['frames']-entered['frames']<20:r=event(q,deadline)
+        win.focus(g.h,g.app)
+        g.click('pip')
+        while r['pip']:r=event(q,deadline)
+        assert first['id']==r['id'] and r['frames']>entered['frames']
+        save(test='pip-exit',frame=r)
 def main():
     global tmp,new,streams
     tmp=Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP']))
     z=next(Path('out').glob('*.zip'))
     new=unpack(z)
+    Path('out/path.tmp').write_text(str(new),encoding='utf8')
     assert (new.parent/'SOURCE.txt').read_text(encoding='utf-8-sig').strip()==os.environ['GITHUB_SHA']
     save(source=os.environ['GITHUB_SHA'],zip_sha256=g.digest(z),libcef=g.digest(new.parent/'libcef.dll'))
     streams={k:video.encode(tmp/(k+ext),k) for k,ext in [('vp9','.webm'),('h264','.mp4')]}
@@ -170,5 +206,6 @@ def main():
     lanes=[('1.2.6',install()),('1.3.0b',old),('1.3.1',new)]
     for i in range(3):
         for lane,path in lanes[i:]+lanes[:i]:run(trial,lane,path,i)
+    run(pip);run(youtube)
     assert not failures,failures
 if __name__=='__main__':main()

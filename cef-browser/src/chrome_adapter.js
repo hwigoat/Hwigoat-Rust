@@ -124,6 +124,13 @@ function renderRecovery(s){
 }
 window.renderState=function(s){
   originalRender(s);
+  // The shared settings renderer retains its entire list and one closure per
+  // entry after closing. Rust is the source of truth on the next panel open.
+  if(listKey && (!s.panel || s.private_active || settingsPage!=='library')){
+    $('bookmarks').replaceChildren();
+    $('history').replaceChildren();
+    listKey='';
+  }
   if(s.panel){
     const toggle=document.getElementById('glassToggle');
     if(toggle){
@@ -151,6 +158,18 @@ window.renderState=function(s){
       document.getElementById('glassToggle').after(media);
     }
   }else media?.remove();
+  let check=document.getElementById('checkBeta');
+  if(s.panel && !s.private_active && s.beta_updates){
+    if(!check){
+      check=document.createElement('button');check.type='button';check.id='checkBeta';
+      check.textContent='베타 업데이트 확인';
+      check.onclick=e=>{
+        if(e.isTrusted && state.panel && state.beta_updates && !state.private_active)
+          send('check_beta','',state.active);
+      };
+      document.getElementById('glassToggle').after(check);
+    }
+  }else check?.remove();
   let back=document.getElementById('stableReturn');
   if(s.panel && !s.private_active && s.return_available){
     if(!back){

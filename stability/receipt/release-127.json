@@ -1,0 +1,15 @@
+{
+  "run": 49222458474,
+  "source": "ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3",
+  "artifact": 16721846213,
+  "archive_sha256": "19fd5e43377c1f7c0f3e8f1a4b2d78eccdfce19cdaf394f7077b8b5e8aecab4a",
+  "installed": "5ae51eb4d86d9f77e6fac3e12762755d4143a5bf6a5004366cfbda293b929083",
+  "files": {
+    "Hwigoat_Rust_Setup_v1.2.7_x64.exe": "492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35",
+    "update.json": "4c724e4a77cc3ffba58e4e42267acea2fdf2efbe4e63a5bd5869062a8e4169c3",
+    "update.sig": "b48a4d0ab11636cf0a862247be318ff94830b9ab2b77db3566cece0290277140",
+    "descriptor.txt": "f72da896964bfe8e4267222d19e130b69eacbf0599e821c200ee8905afcdfc7d",
+    "descriptor.sig": "3a6efe16caf402a2f66cee14360964a16d4a2eebe61d59b6ab63f92590b005c4",
+    "SHA256.txt": "07479249599913062f52d9bdd2c87621c246b6251f01b83a9437e0ac7fb35038"
+  }
+}

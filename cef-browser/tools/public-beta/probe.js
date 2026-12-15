@@ -27,10 +27,12 @@
       return;
     }
 
+    const pip=q("#videoEngineButton");if(pip)note("pip",pip);
     const settings=q('.toolbar [data-a=panel]');
     if(settings)note('settings',settings);
     if(state.panel){
       const media=q("#compatMedia");if(media)note("media",media);
+      const check=q("#checkBeta");if(check)note("check",check);
       const back=q('#stableReturn');if(back)note('restore',back);
       const b=q('#glassToggle');
       if(b)note(state.future_glass?'off':'on',b);

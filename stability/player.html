@@ -14,6 +14,10 @@ function report(extra){
     audio:v.webkitAudioDecodedByteCount,context:a?.state,peak,seek,...extra};
   fetch(location.pathname+"/sample",{method:"POST",body:JSON.stringify(data),cache:"no-store"}).catch(()=>{});
 }
+if(test==='pip'){
+  for(const name of ['enterpictureinpicture','leavepictureinpicture'])v.addEventListener(name,()=>report({name}));
+  setInterval(()=>report({beat:true}),500);
+}
 function frame(t,f){
   frames=f.presentedFrames;media=f.mediaTime;
   if(an){an.getFloatTimeDomainData(buf);for(const x of buf)peak=Math.max(peak,Math.abs(x));}

@@ -6,6 +6,8 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) {throw 'MSVC not found'}
 & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+$helper=New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'media-stage')
+& ./cef-browser/media/build.ps1 -Bundle $helper.FullName
 rustup target add x86_64-pc-windows-msvc
 if ($LASTEXITCODE) {throw 'Target installation failed'}
 $env:CEF_PATH=(& ./cef-browser/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'next-sdk'))
@@ -27,7 +29,7 @@ if ($level.level -ne 'asInvoker' -or $level.uiAccess -ne 'false'){throw 'Unexpec
 if ((Get-AuthenticodeSignature (Join-Path $bundle 'HwigoatRustCef.dll')).Status -ne 'NotSigned') {throw 'Check DLL signature and release notes'}
 if (!(Test-Path "$bundle/CREDITS.html") -or !(Test-Path "$bundle/LICENSE.txt")) {throw 'License notices missing'}
 $env:GITHUB_SHA | Set-Content "$bundle/SOURCE.txt" -Encoding ascii
-& ./cef-browser/media/build.ps1 -Bundle $bundle
+Move-Item -LiteralPath (Join-Path $helper 'media') -Destination $bundle
 New-Item -ItemType Directory 'out' | Out-Null
 $zip=Join-Path $env:GITHUB_WORKSPACE "out/$name.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$zip,[IO.Compression.CompressionLevel]::Fastest,$true)

@@ -33,8 +33,9 @@ function adapter(mount=true){
   const window={renderState:()=>{},__hwigoatReadyAck:true};
   const document={body,createElement:x=>new Node(x),getElementById:x=>nodes.get(x)||null,querySelectorAll:()=>[]};
   const source=fs.readFileSync(path.join(__dirname,'../src/chrome_adapter.js'),'utf8');
-  vm.runInNewContext(source,{document,window,send:(...args)=>commands.push(args)});
-  if(!mount)return {window,nodes};
+  const ctx={document,window,listKey:'',settingsPage:'library',$:document.getElementById,send:(...args)=>commands.push(args)};
+  vm.runInNewContext(source,ctx);
+  if(!mount)return {window,nodes,ctx};
   window.renderState({active:1,blank:true});
   const home=nodes.get('cefPreviewHome');
   const [brand,heading,note,form,actions,privacy]=home.children[0].children;
@@ -98,4 +99,18 @@ test('video and navigation allocate neither home nor the checkpoint list',()=>{
   assert.equal(first.hidden,true);
   window.renderState({active:4,blank:true});
   assert.equal(nodes.get('cefPreviewHome'),first);
+});
+
+test('closing library releases duplicate list rows and serialized history',()=>{
+  const {window,nodes,ctx}=adapter(false);
+  for(const id of ['bookmarks','history']){
+    const box=ctx.document.createElement('div');box.id=id;box.append('fixture');
+  }
+  ctx.listKey='private list snapshot';
+  window.renderState({active:1,panel:true});
+  assert.equal(nodes.get('history').children.length,1);
+  window.renderState({active:1,panel:false});
+  assert.equal(nodes.get('history').children.length,0);
+  assert.equal(nodes.get('bookmarks').children.length,0);
+  assert.equal(ctx.listKey,'');
 });

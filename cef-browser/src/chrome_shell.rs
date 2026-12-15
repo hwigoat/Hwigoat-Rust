@@ -177,14 +177,21 @@ impl Chrome {
         }).collect()};
         let count=if private{0}else{downloads.entries.values().filter(|d|d.active).count()};
         let h=88+if shortcuts.is_empty(){0}else{30}+self.drawer.get();
-        let mut snap=json!({"tabs":rows,"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
+        let mut snap=json!({"active":active,"url":if raw==BLANK_TAB{""}else{raw},"blank":blank,"light":profile.as_ref().is_some_and(|p|p.saved.light),
             "native_frame":false,"maximized":state.window.borrow().as_ref().is_some_and(|w|w.is_maximized()!=0),"panel":panel,"panel_page":self.section.get(),"private_active":private,"fullscreen":full,
             "download_preview":state.recent_tab.get().is_some(),"native_download_preview":true,"bookmarked":data.is_some_and(|p|p.saved.bookmarks.iter().any(|e|e.url==raw)),
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
-            "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
+            "download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
+        // Move the already-built values into the snapshot. json! would
+        // deep-copy every favicon, title, address and download name here.
+        snap["tabs"]=Value::Array(rows);
+        snap["downloads"]=Value::Array(dl);
         if panel && !private && !full && tabs.get(active).is_some_and(|t|compat_media::allowed(&t.url)){
             snap["media_available"]=json!(true);
+        }
+        if panel && !private && !full && stable_return::updates(){
+            snap["beta_updates"]=json!(true);
         }
         if panel && !private && !full && stable_return::available(){
             snap["return_available"]=json!(true);
@@ -249,7 +256,7 @@ impl Chrome {
             "pb_observe" if std::env::var_os("HWIGOAT_PB_UI_PROBE").is_some()=>{
                 // Fixed event names and numeric hit points, never paths or text from the web.
                 if let Some((name,point))=value.split_once(':')
-                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home","media","restore"].contains(&name)
+                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home","media","restore","check","pip"].contains(&name)
                     && let Some((x,y))=point.split_once(',')
                     && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>()) {
                     let mut p=Point{x,y};
@@ -349,6 +356,14 @@ impl Chrome {
                 && !state.policy_private(active) && state.panel.section.get().is_some() => {
                     let ok=state.tabs.borrow().get(active).is_some_and(|t|compat_media::open(&t.url).is_ok());
                     self.notice.replace(if ok{"별도 호환 창에서 재생하세요."}else{"호환 창을 열 수 없습니다."}.into());
+                },
+            "check_beta" if active!=0 && id==active && value.is_empty()
+                && !state.policy_private(active) && state.panel.section.get().is_some()
+                && self.rendered.get() && stable_return::updates() => {
+                    let msg=if !state.main_close_allowed(){"진행 중인 다운로드와 분리한 창을 먼저 확인하세요."}
+                        else if stable_return::check(){"공개 베타 업데이트를 확인합니다."}
+                        else {"베타 실행기를 다시 시작하세요."};
+                    self.notice.replace(msg.into());
                 },
             "return_stable" if active!=0 && id==active && value.is_empty()
                 && !state.policy_private(active) && state.panel.section.get().is_some()

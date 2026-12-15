@@ -29,6 +29,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
+    outputs:
+      digest: ${{ steps.freeze.outputs.digest }}
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
     defaults:
       run:
         shell: pwsh
@@ -41,9 +44,38 @@ jobs:
           python-version: '3.12'
       - name: Build from the exact source and assemble a standalone, unsigned ZIP
         run: ./cef-browser/tools/public-beta/package.ps1
-      - name: Verify the extracted ZIP using native Windows input and VP9
+      - name: Freeze candidate for independent Windows verification
+        id: freeze
+        run: |
+          "digest=$((Get-FileHash out/*.zip).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        id: bundle
+        with:
+          name: unsigned-candidate-${{ github.sha }}
+          path: out/*.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  playback:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-candidate-${{ github.sha }}
+          path: out
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pin local media encoder
+        shell: pwsh
         run: |
           'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content video-requirements.txt -Encoding ascii
+          if ((Get-FileHash out/*.zip).Hash.ToLowerInvariant() -cne '${{ needs.windows.outputs.digest }}'){throw 'Unexpected media package'}
           python -m pip install --require-hashes --only-binary=:all: -r video-requirements.txt
           if ($LASTEXITCODE) {throw 'Pinned encoder unavailable'}
       - name: Codec probes and interleaved default playback and pause
@@ -51,6 +83,18 @@ jobs:
       - name: Verify native browsing, private boundaries and theme in the same ZIP
         if: always() && hashFiles('out/*.zip') != ''
         run: python -u cef-browser/tools/public-beta/gate.py out/Hwigoat-The-Next-1.3.1-pb-Windows-x64.zip out/Windows-evidence.json
+      - name: WASAPI positive control and background audio (diagnostic)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $meter = Join-Path $env:RUNNER_TEMP 'measure-process-audio.exe'
+          cl.exe /nologo /EHsc /std:c++17 /DNOMINMAX /W4 "/Fe:$meter" benchmarks/measure-process-audio.cpp /link Ole32.lib Mmdevapi.lib
+          if ($LASTEXITCODE) {throw 'Audio meter unavailable'}
+          python -u benchmarks/smoke-background-audio.py (Get-Content out/path.tmp) $meter benchmarks
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,3 +104,45 @@ jobs:
             out/*.txt
           if-no-files-found: warn
           retention-days: 7
+
+  handoff:
+    needs: windows
+    if: always() && !cancelled() && needs.windows.outputs.artifact != '' && github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/1.3.1-stability'
+    runs-on: windows-latest
+    timeout-minutes: 26
+    env:
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+      GO111MODULE: 'off'
+      GOFLAGS: '-buildvcs=false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-candidate-${{ github.sha }}
+          path: out
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify channel policy and build beta-only supervisor
+        id: agent
+        run: |
+          python -m pip install --only-binary=:all: cryptography psutil
+          if ($LASTEXITCODE) {throw 'Verification dependencies unavailable'}
+          if ([Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY).Length -ne 32){throw 'Production trust root required'}
+          go test -v ./stability/beta
+          if ($LASTEXITCODE) {throw 'Policy failure'}
+          go vet ./stability/beta
+          if ($LASTEXITCODE) {throw 'Vet failure'}
+          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.publicKey=$env:UPDATE_PUBLIC_KEY" -o out/NextBeta.exe ./stability/beta
+          if ($LASTEXITCODE) {throw 'Supervisor failure'}
+          "digest=$((Get-FileHash out/NextBeta.exe).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Verify production Ed25519 on exact ZIP for this runner only
+        env:
+          PACKAGE_HASH: ${{ needs.windows.outputs.digest }}
+          LAUNCHER_HASH: ${{ steps.agent.outputs.digest }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: python -I stability/sign.py
+      - name: Public Christmas to 1.2.7 to 1.3.0b, signed offline handoff and both returns
+        run: python -u stability/receipt/check.py
