@@ -27,7 +27,7 @@ def shot(name,h):
     assert win.foreground()==h and win.rect(h,g.C.byref(rect))
     # Only the visible client of this clean, unsigned, non-logged-in CI profile.
     ImageGrab.grab(bbox=(rect.left+9,rect.top+91,rect.right-10,rect.bottom-10)).save(out/(name+'.png'))
-def tree(stage):
+def tree(stage,classify=lambda pid:{}):
     _,_,rows=win.private_bytes(g.app.pid,'cef',True)
     annotate(win,g.app.pid,rows)
     render=[]
@@ -39,7 +39,7 @@ def tree(stage):
             ct,ex,k,u=[g.W.FILETIME() for i in range(4)]
             assert win.process_times(handle,*map(g.C.byref,[ct,ex,k,u]))
             cpu=sum((v.dwHighDateTime<<32)+v.dwLowDateTime for v in (k,u))/1e4
-            render.append(dict(pid=p['pid'],private_mib=round(p['private_bytes']/1048576,2),cpu_ms=round(cpu,2)))
+            render.append(dict(**classify(p['pid']),pid=p['pid'],private_mib=round(p['private_bytes']/1048576,2),cpu_ms=round(cpu,2)))
         finally:win.close(handle)
     save(stage,renderers=render)
 def web(ext):
@@ -103,4 +103,4 @@ def main():
         except Exception as e:
             traceback.print_exc();errors.append((name,str(e)))
     assert not errors,errors
-main()
+if __name__=='__main__':main()
