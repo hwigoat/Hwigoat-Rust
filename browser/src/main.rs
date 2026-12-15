@@ -997,10 +997,10 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     };
     let path=base.join("session.json");
     #[cfg(feature = "next-webview2")]
-    if std::env::args_os().any(|arg| arg == "--import-130-beta-profile") {
+    if let Some(source) = beta_metadata::selected_source()? {
         let data=PathBuf::from(std::env::var("LOCALAPPDATA")?);
         if base != data.join(NEXT_PROFILE) { return Err("Import requires the standard Next profile".into()); }
-        beta_metadata::import_manual_once(&data,&path)?;
+        beta_metadata::import_once(&data,&path,source)?;
     }
     let mut global:Saved=load_session(&path)?;
     sanitize_saved(&mut global);

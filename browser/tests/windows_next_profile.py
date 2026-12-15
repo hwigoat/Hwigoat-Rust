@@ -77,7 +77,7 @@ def close_window(process):
         raise RuntimeError("WM_CLOSE was posted but the browser did not exit") from exc
 
 
-def verify(exe):
+def verify(exe, kind):
     visits = []
     lock = threading.Lock()
 
@@ -101,12 +101,18 @@ def verify(exe):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 base = Path(tmp)
-                source = base / "HwigoatRust-Cef-1.3.0-PublicBeta" / "browser.json"
+                old_beta = Path("HwigoatRust-Cef-1.3.0-PublicBeta/browser.json")
+                paths = {
+                    "manual": (base / old_beta, "--import-130-beta-profile"),
+                    "bridged": (base / "HwigoatRustSetup/next-130b/installed/data" / old_beta, "--import-130-bridged-profile"),
+                    "stable": (base / "HwigoatRust/session.json", "--import-legacy-stable-profile"),
+                }
+                source, flag = paths[kind]
                 dest = base / "HwigoatTheNext131WebView2" / "session.json"
-                legacy = base / "HwigoatRust" / "session.json"
+                legacy = base / "HwigoatRust" / "untouched-profile-sentinel.txt"
                 marker = base / "launch.ok"
                 for file in (source, legacy):
-                    file.parent.mkdir()
+                    file.parent.mkdir(parents=True, exist_ok=True)
                 legacy.write_bytes(b"stable profile sentinel\n")
                 prefix = f"http://127.0.0.1:{server.server_port}"
                 src = {
@@ -126,7 +132,7 @@ def verify(exe):
                             "HWIGOAT_NATIVE_FRAME", "HWIGOAT_NATIVE_SHELL"):
                     env.pop(key, None)
                 env.update(LOCALAPPDATA=str(base), HWIGOAT_LAUNCH_MARK=str(marker))
-                for attempt, flags in enumerate((["--import-130-beta-profile"], [], ["--import-130-beta-profile"])):
+                for attempt, flags in enumerate(([flag], [], [flag])):
                     marker.unlink(missing_ok=True)
                     with lock:
                         visits.clear()
@@ -166,4 +172,6 @@ def verify(exe):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]).resolve(strict=True))
+    for kind in ("manual", "bridged", "stable"):
+        print(f"Testing {kind} source", flush=True)
+        verify(Path(sys.argv[1]).resolve(strict=True), kind)

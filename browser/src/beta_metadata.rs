@@ -7,6 +7,46 @@ use std::{fs, io, os::windows::fs::MetadataExt, path::Path};
 
 const MANUAL_BETA_PROFILE: &str = "HwigoatRust-Cef-1.3.0-PublicBeta";
 
+#[derive(Clone, Copy, Debug)]
+pub enum ImportSource {
+    Stable,
+    ManualBeta,
+    BridgedBeta,
+}
+
+impl ImportSource {
+    fn directories(self) -> &'static [&'static str] {
+        match self {
+            Self::Stable => &["HwigoatRust"],
+            Self::ManualBeta => &[MANUAL_BETA_PROFILE],
+            Self::BridgedBeta => &["HwigoatRustSetup", "next-130b", "installed", "data", MANUAL_BETA_PROFILE],
+        }
+    }
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Stable => "session.json",
+            Self::ManualBeta | Self::BridgedBeta => "browser.json",
+        }
+    }
+}
+
+pub fn selected_source() -> Result<Option<ImportSource>, &'static str> {
+    let mut chosen = None;
+    for arg in std::env::args_os().skip(1) {
+        let source = match arg.to_str() {
+            Some("--import-legacy-stable-profile") => ImportSource::Stable,
+            Some("--import-130-beta-profile") => ImportSource::ManualBeta,
+            Some("--import-130-bridged-profile") => ImportSource::BridgedBeta,
+            _ => continue,
+        };
+        if chosen.replace(source).is_some() {
+            return Err("Choose exactly one previous profile");
+        }
+    }
+    Ok(chosen)
+}
+
 fn normal_path(path: &Path, directory: bool) -> io::Result<()> {
     let stat = fs::symlink_metadata(path)?;
     if stat.file_attributes() & 0x400 != 0 || (if directory { !stat.is_dir() } else { !stat.is_file() }) {
@@ -62,7 +102,7 @@ fn convert(old: Saved) -> Saved {
 }
 
 /// Called only for the explicit flag, while owning the new profile's mutex.
-pub fn import_manual_once(data: &Path, dest: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn import_once(data: &Path, dest: &Path, from: ImportSource) -> Result<(), Box<dyn std::error::Error>> {
     if !data.is_absolute() {
         return Err("An absolute browser data root is required".into());
     }
@@ -73,9 +113,12 @@ pub fn import_manual_once(data: &Path, dest: &Path) -> Result<(), Box<dyn std::e
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    let source_dir = data.join(MANUAL_BETA_PROFILE);
-    normal_path(&source_dir, true)?;
-    let source = source_dir.join("browser.json");
+    let mut source_dir = data.to_path_buf();
+    for part in from.directories() {
+        source_dir.push(part);
+        normal_path(&source_dir, true)?;
+    }
+    let source = source_dir.join(from.filename());
     normal_path(&source, false)?;
     let old = serde_json::from_slice(&read_session_bytes(&source)?)?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
