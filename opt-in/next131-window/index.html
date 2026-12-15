@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>휘고트 더 넥스트 업데이트 창</title><link rel="stylesheet" href="update-window.css"></head>
+<body><main>
+<dialog id="next131Update" aria-labelledby="updateTitle" aria-describedby="updateSummary">
+  <header><span class="badge">THE NEXT / 1.3.1</span><button type="button" id="updateClose" aria-label="업데이트 창 닫기">×</button></header>
+  <h1 id="updateTitle">새로워진 휘고트 더 넥스트를 이용해보세요</h1>
+  <p id="updateSummary">1.3.1은 일반 탭을 WebView2로 되돌린 선택 업데이트예요. 선택하면 다운로드와 검증을 마친 뒤 브라우저를 다시 열어요. 시작하기 전에 작성 중인 내용을 저장해 주세요.</p>
+  <section class="progress" aria-labelledby="updateStatus"><span id="updateStatus" role="status"></span><progress id="updateProgress" max="100" aria-label="업데이트 진행률" hidden></progress></section>
+  <footer><button type="button" id="updateLater" autofocus>나중에</button><button type="button" id="updateAllow">베타 허용하고 업데이트</button></footer>
+</dialog>
+</main><script type="module" src="update-preview.mjs"></script></body></html>
