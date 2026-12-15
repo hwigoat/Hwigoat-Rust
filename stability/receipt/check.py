@@ -190,6 +190,7 @@ next_profile=installed/'data'/beta_profile.parent.name/'browser.json'
 launcher=store/'NextBeta.exe'
 next_title='Hwigoat The Next 1.3.1 | Public Beta'
 def spawn(p=bootstrap):
+    if trace.exists():trace.unlink()
     return sp.Popen([str(p)],env=env)
 def prompt(accept):
     dialog(bootstrap,'휘고트 공개 베타 전환',6 if accept else 7)

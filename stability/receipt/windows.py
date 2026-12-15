@@ -126,6 +126,26 @@ u.WindowFromPoint.restype=W.HWND
 u.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,C.POINTER(C.c_size_t)]
 def dialog(agent,text,button):
     h,proc=until(lambda:window(agent,text,True),'native dialog '+ascii(text),55)
+    if button==1:
+        # Informational MB_OK only. Its control ID varies across Windows
+        # builds. Require exactly one visible button and close this dialog.
+        children=[]
+        @enum
+        def button_child(w,_):
+            b=C.create_unicode_buffer(80)
+            u.GetClassNameW(w,b,len(b))
+            if b.value=='Button' and u.IsWindowVisible(w) and u.IsWindowEnabled(w):children.append(w)
+            return True
+        u.EnumChildWindows.argtypes=[W.HWND,enum,W.LPARAM]
+        def single():
+            children.clear()
+            u.EnumChildWindows(h,button_child,0)
+            return len(children)==1
+        until(single,'single informational button',10)
+        assert window(agent,text,True)==(h,proc) and u.PostMessageW(h,0x10,0,0)
+        until(lambda:window(agent,text,True)!=(h,proc),'information dialog closed',10)
+        print('Closed single-button dialog',ascii(text))
+        return
     def target():
         b=u.GetDlgItem(h,button)
         return b if b and u.IsWindowEnabled(b) and u.IsWindowVisible(b) else 0

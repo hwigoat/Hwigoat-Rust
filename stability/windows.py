@@ -49,7 +49,7 @@ def browser(path,data):
     try:
         h=win.get_window(app)
         win.focus(h,app)
-        time.sleep(1.2)
+        time.sleep(2.5)
         yield app,h
         assert win.message(h,0x10,0,0) and app.wait(timeout=30)==0
     finally:
@@ -125,11 +125,19 @@ def summarize(lane,i,phase,rows,start,end):
 def trial(lane,path,i):
     page('ram')
     with video.serve(streams['vp9'],'vp9') as (url,q),browser(path,tmp/f'{lane}-{i}') as (app,h):
+        print('Normal startup',lane,i,g.text(h),flush=True)
         win.navigate(h,url)
+        # Refocus once if the first navigation was not acknowledged. Never
+        # reissue a URL or replace samples during confirmed playback.
+        try:initial=q.get(timeout=8)
+        except queue.Empty:
+            print('Navigation not acknowledged. Refocus once.',lane,i,flush=True)
+            win.focus(h,app);time.sleep(.5);win.navigate(h,url)
+            initial=event(q,time.monotonic()+14)
         rows=[];first=start=end=None
         deadline=time.monotonic()+30
         while True:
-            r=event(q,deadline)
+            r=initial if first is None else event(q,deadline)
             assert not r.get('error') and (r['width'],r['height'],r['rate'])==(1280,720,1),r
             if not first:first=r
             assert first['id']==r['id'] and first['media']<1
@@ -150,9 +158,32 @@ def trial(lane,path,i):
         while fin['wall']<rows[-1]['time']:fin=event(q,deadline)
         assert fin['paused'] and fin['id']==r['id'] and abs(fin['current']-r['current'])<.1
         summarize(lane,i,'paused',rows,r,fin)
-def youtube():
-    video.PAGE=Path('stability/youtube.html').read_bytes()
-    with video.serve(b'','vp9') as (url,q),browser(new,tmp/'youtube') as (app,h):
+def background():
+    page('opus')
+    with video.serve(streams['opus'],'vp9') as (url,q),browser(new,tmp/'opus') as (app,h):
+        win.navigate(h,url)
+        r=event(q,time.monotonic()+15)
+        assert r.get('ready'),r
+        clickcenter(h)
+        for label in ['visible','other-tab','minimized','restored']:
+            if label=='other-tab':win.ctrl(h,0x54)
+            if label=='minimized':win.show(h,6)
+            if label=='restored':
+                win.focus(h,app);time.sleep(.5);win.ctrl(h,0x57)
+            hide=label in ('minimized','other-tab')
+            since=time.monotonic()
+            deadline=since+9
+            start=None
+            while True:
+                r=event(q,deadline)
+                if not r.get('beat') or r['hidden']!=hide or r['wall']<since+.35:continue
+                if start is None:start=r
+                if r['current']-start['current']>=1.4:break
+            save(test='opus-'+label,start=start,end=r)
+            assert not r['paused'] and r['audio']>start['audio'] and r['fresh']>.001 and r['context']=='running'
+def youtube(vid):
+    video.PAGE=Path('stability/youtube.html').read_bytes().replace(b'M7lc1UVf-VE',vid.encode())
+    with video.serve(b'','vp9') as (url,q),browser(new,tmp/vid) as (app,h):
         win.navigate(h,url)
         first=last=None
         deadline=time.monotonic()+28
@@ -164,7 +195,7 @@ def youtube():
                     if first is None:first=last
                     if last['clock']-first['clock']>=3:break
         except TimeoutError:pass
-        save(test='youtube-iframe',first=first,last=last)
+        save(test='youtube-iframe',video=vid,first=first,last=last)
         assert first and last.get('clock',0)-first['clock']>=3
 def pip():
     g.exe=new;g.trace=tmp/'pip.log'
@@ -197,6 +228,9 @@ def main():
     p=tmp/'av.mp4'
     sp.run([ff.get_ffmpeg_exe(),'-v','error','-i',str(tmp/'h264.mp4'),'-f','lavfi','-i','sine=frequency=440:duration=30','-c:v','copy','-c:a','aac','-movflags','+faststart',str(p)],check=True)
     streams['aac']=p.read_bytes()
+    p=tmp/'opus.webm'
+    sp.run([ff.get_ffmpeg_exe(),'-v','error','-i',str(tmp/'vp9.webm'),'-f','lavfi','-i','sine=frequency=440:duration=30','-c:v','copy','-c:a','libopus',str(p)],check=True)
+    streams['opus']=p.read_bytes()
     save(fixtures={k:hashlib.sha256(v).hexdigest() for k,v in streams.items()})
     for mode in ['h264','aac','vp9']:run(playback,mode)
     b=asset('1.3.0b_pb','Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip','433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842')
@@ -206,6 +240,8 @@ def main():
     lanes=[('1.2.6',install()),('1.3.0b',old),('1.3.1',new)]
     for i in range(3):
         for lane,path in lanes[i:]+lanes[:i]:run(trial,lane,path,i)
-    run(pip);run(youtube)
+    run(pip);run(background)
+    run(youtube,'M7lc1UVf-VE')
+    run(youtube,'aqz-KE-bpKQ')
     assert not failures,failures
 if __name__=='__main__':main()

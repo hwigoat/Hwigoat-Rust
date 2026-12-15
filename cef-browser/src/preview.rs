@@ -849,6 +849,10 @@ impl State {
     }
 
     fn ensure_content_view(self: &Shared<Self>, id: TabId) -> bool {
+        self.ensure_content_view_at(id,None)
+    }
+
+    fn ensure_content_view_at(self: &Shared<Self>, id: TabId, first: Option<&url::Url>) -> bool {
         if self.views.borrow().contains_key(&id) {
             return true;
         }
@@ -858,7 +862,7 @@ impl State {
                 .tabs
                 .borrow()
                 .get(id)
-                .map(|tab| CefString::from(tab.url.as_str()));
+                .map(|tab| CefString::from(first.unwrap_or(&tab.url).as_str()));
             let mut client = LabClient::new(self.clone(), id);
             let mut delegate = ContentDelegate::new();
             let settings = BrowserSettings::default();

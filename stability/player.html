@@ -23,7 +23,7 @@ function frame(t,f){
   if(an){an.getFloatTimeDomainData(buf);for(const x of buf)peak=Math.max(peak,Math.abs(x));}
   if(t-last>=240){last=t;report({});}
   if(test==="ram" && media>=11){v.pause();report({stop:true});setInterval(()=>report({still:true}),500);return;}
-  if(test!=="ram" && media>3 && media<6 && !v.seeking && !seek){v.currentTime=12;}
+  if(test!=="ram" && test!=="opus" && media>3 && media<6 && !v.seeking && !seek){v.currentTime=12;}
   v.requestVideoFrameCallback(frame);
 }
 v.addEventListener('seeked',()=>{if(v.currentTime>=11.8)seek=true});
@@ -31,13 +31,16 @@ v.onerror=()=>report({error:"MediaError "+v.error?.code+" "+v.error?.message});
 v.requestVideoFrameCallback(frame);
 v.src=location.pathname+"/stream";
 function play(){v.play().catch(e=>report({error:String(e)}));}
-if(test==="aac"){
+if(test==="aac"||test==="opus"){
   v.onloadedmetadata=()=>report({ready:true});
   document.addEventListener("click",()=>{
     a=new AudioContext(); an=a.createAnalyser();buf=new Float32Array(an.fftSize);
     a.createMediaElementSource(v).connect(an);an.connect(a.destination);
     a.resume();v.muted=false;play();
-    setInterval(()=>report({beat:true}),500);
+    setInterval(()=>{
+      an.getFloatTimeDomainData(buf);
+      report({beat:true,fresh:Math.max(...buf.map(Math.abs))});
+    },500);
   },{once:true});
 }else{v.muted=true;play();}
 </script>

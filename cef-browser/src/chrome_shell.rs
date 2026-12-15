@@ -85,12 +85,20 @@ impl Chrome {
         self.focus_pending.set(false);
         self.drawer.set(0);state.hide_recent();
         state.panel.section.set(None);
-        if !state.ensure_content_view(id) {
+        // A cold tab has no page or history to restore. Set its first URL
+        // on creation instead of committing about:blank then issuing LoadURL.
+        // The actual address still comes from the normal main-frame callback.
+        let cold=state.defer_empty_content(id);
+        if !state.ensure_content_view_at(id,cold.then_some(&url)) {
             self.navigation_failed(state,id,epoch);
             return;
         }
         if let Some(view)=state.views.borrow().get(&id).cloned(){view.set_visible(1);}
-        self.sync(state); // reveal the actual content BrowserView BEFORE loading
+        self.sync(state);
+        if cold {
+            if let Some(view)=state.views.borrow().get(&id).cloned(){view.request_focus();}
+            return;
+        }
         let mut task=NavigateContent::new(Shared::downgrade(state),id,epoch,url.to_string(),0);
         if post_task(ThreadId::UI,Some(&mut task))==0{self.navigation_failed(state,id,epoch);}
     }
