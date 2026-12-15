@@ -30,6 +30,7 @@
     const settings=q('.toolbar [data-a=panel]');
     if(settings)note('settings',settings);
     if(state.panel){
+      const media=q("#compatMedia");if(media)note("media",media);
       const back=q('#stableReturn');if(back)note('restore',back);
       const b=q('#glassToggle');
       if(b)note(state.future_glass?'off':'on',b);

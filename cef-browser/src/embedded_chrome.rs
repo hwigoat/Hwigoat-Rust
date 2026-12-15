@@ -26,5 +26,5 @@ pub fn build_html(source: &str) -> String {
             "시크릿 탭은 일반 탭과 쿠키 및 사이트 저장소를 공유하지 않으며, 방문 기록과 탭 복원에 남지 않습니다. 현재 CEF 개발판은 시크릿 탭 다운로드를 지원하지 않습니다. 웹사이트나 네트워크 관리자로부터 활동을 숨기지는 않습니다.",
         )
         .replace("Hwigoat Rust","Hwigoat The Next").replace("HWIGOAT RUST","HWIGOAT THE NEXT")
-        .replace("CEF 개발판","CEF 공개 베타").replace("WebView2","CEF").replace("1.3.0 개발판","1.3.0b Public Beta")
+        .replace("CEF 개발판","CEF 공개 베타").replace("WebView2","CEF").replace("1.3.0 개발판","1.3.1 Public Beta")
 }

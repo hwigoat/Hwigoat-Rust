@@ -9,6 +9,8 @@ use crate::{BLANK_TAB,typed_address,web_address};
 mod glass;
 #[path = "stable_return.rs"]
 mod stable_return;
+#[path = "compat_media.rs"]
+mod compat_media;
 
 pub(super) struct Chrome {
     glass: glass::Glass,
@@ -181,6 +183,9 @@ impl Chrome {
             "shortcuts":shortcuts,"bookmarks":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.bookmarks.as_slice()).unwrap_or_default(),"history":data.filter(|_|panel&&self.section.get()=="library").map(|p|p.saved.history.as_slice()).unwrap_or_default(),
             "downloads":dl,"download_count":count,"notice":self.notice.borrow().as_str(),"loaded":views.len(),"engine_groups":1,"low_count":0,
             "memory_saver":false,"auto_release":false,"auto_update":false,"upgrade":{"phase":"disabled"}});
+        if panel && !private && !full && tabs.get(active).is_some_and(|t|compat_media::allowed(&t.url)){
+            snap["media_available"]=json!(true);
+        }
         if panel && !private && !full && stable_return::available(){
             snap["return_available"]=json!(true);
         }
@@ -244,7 +249,7 @@ impl Chrome {
             "pb_observe" if std::env::var_os("HWIGOAT_PB_UI_PROBE").is_some()=>{
                 // Fixed event names and numeric hit points, never paths or text from the web.
                 if let Some((name,point))=value.split_once(':')
-                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home","restore"].contains(&name)
+                    && ["settings","on","off","glass","picker","folder","child","private","plain","image","failed","closed","home","media","restore"].contains(&name)
                     && let Some((x,y))=point.split_once(',')
                     && let (Ok(x),Ok(y))=(x.parse::<i32>(),y.parse::<i32>()) {
                     let mut p=Point{x,y};
@@ -299,7 +304,7 @@ impl Chrome {
                             }; window.addEventListener('resize',emit);emit();
                         })()"#);
                     }
-                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat The Next 1.3.0b | Public Beta")));}
+                    if let Some(w)=state.window.borrow().clone(){w.set_title(Some(&CefString::from("Hwigoat The Next 1.3.1 | Public Beta")));}
                 }
                 if self.focus_pending.get(){self.focus();}
             },
@@ -340,6 +345,11 @@ impl Chrome {
             "fullscreen"=>if state.page_fullscreen.get().is_some(){state.act(Action::ExitPageFullscreen)}else{state.act(Action::BrowserFullscreen)},
             "open_video_engine"=>state.act(Action::Pip),
             "bookmark"=>state.act(Action::BookmarkActive),
+            "compat_media" if id==active && active!=0 && value.is_empty() && self.rendered.get()
+                && !state.policy_private(active) && state.panel.section.get().is_some() => {
+                    let ok=state.tabs.borrow().get(active).is_some_and(|t|compat_media::open(&t.url).is_ok());
+                    self.notice.replace(if ok{"별도 호환 창에서 재생하세요."}else{"호환 창을 열 수 없습니다."}.into());
+                },
             "return_stable" if active!=0 && id==active && value.is_empty()
                 && !state.policy_private(active) && state.panel.section.get().is_some()
                 && self.rendered.get() && stable_return::available() => {

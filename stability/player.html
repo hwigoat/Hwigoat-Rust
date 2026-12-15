@@ -1,0 +1,39 @@
+<!doctype html><meta charset=utf-8>
+<style>*{margin:0}video{width:100vw;height:100vh;object-fit:contain}</style>
+<video muted playsinline></video>
+<script>
+const v=document.querySelector("video"),id=crypto.randomUUID();
+const caps=Object.fromEntries(['video/mp4; codecs="avc1.64001f"','audio/mp4; codecs="mp4a.40.2"','video/webm; codecs="vp9"'].map(t=>[t,[v.canPlayType(t),MediaSource.isTypeSupported(t)]]));
+const test="MODE";
+let a,an,buf,peak=0,seek=false,last=-1000,frames=0,media=0;
+function report(extra){
+  const q=v.getVideoPlaybackQuality();
+  const data={id,ua:navigator.userAgent,caps,current:v.currentTime,frames,media,total:q.totalVideoFrames,
+    dropped:q.droppedVideoFrames,width:v.videoWidth,height:v.videoHeight,rate:v.playbackRate,
+    paused:v.paused,hidden:document.hidden,pip:!!document.pictureInPictureElement,
+    audio:v.webkitAudioDecodedByteCount,context:a?.state,peak,seek,...extra};
+  fetch(location.pathname+"/sample",{method:"POST",body:JSON.stringify(data),cache:"no-store"}).catch(()=>{});
+}
+function frame(t,f){
+  frames=f.presentedFrames;media=f.mediaTime;
+  if(an){an.getFloatTimeDomainData(buf);for(const x of buf)peak=Math.max(peak,Math.abs(x));}
+  if(t-last>=240){last=t;report({});}
+  if(test==="ram" && media>=11){v.pause();report({stop:true});setInterval(()=>report({still:true}),500);return;}
+  if(test!=="ram" && media>3 && media<6 && !v.seeking && !seek){v.currentTime=12;}
+  v.requestVideoFrameCallback(frame);
+}
+v.addEventListener('seeked',()=>{if(v.currentTime>=11.8)seek=true});
+v.onerror=()=>report({error:"MediaError "+v.error?.code+" "+v.error?.message});
+v.requestVideoFrameCallback(frame);
+v.src=location.pathname+"/stream";
+function play(){v.play().catch(e=>report({error:String(e)}));}
+if(test==="aac"){
+  v.onloadedmetadata=()=>report({ready:true});
+  document.addEventListener("click",()=>{
+    a=new AudioContext(); an=a.createAnalyser();buf=new Float32Array(an.fftSize);
+    a.createMediaElementSource(v).connect(an);an.connect(a.destination);
+    a.resume();v.muted=false;play();
+    setInterval(()=>report({beat:true}),500);
+  },{once:true});
+}else{v.muted=true;play();}
+</script>

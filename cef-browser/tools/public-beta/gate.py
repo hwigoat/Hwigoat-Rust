@@ -54,7 +54,7 @@ def running(data,probe=False):
     app=sp.Popen([str(exe)],cwd=exe.parent,env=env)
     try:
         h=win.get_window(app)
-        until(lambda:text(h)=='Hwigoat The Next 1.3.0b | Public Beta','branded chrome did not start',app,40)
+        until(lambda:text(h)=='Hwigoat The Next 1.3.1 | Public Beta','branded chrome did not start',app,40)
         win.focus(h,app)
         time.sleep(.9)
         yield app,h
@@ -201,7 +201,7 @@ if __name__=='__main__':
         exe=tmp/'extract'/archive.stem/'HwigoatRustCef.exe'
         assert exe.is_file() and not list(exe.parent.glob('*Update*.exe'))
         assert (exe.parent/'SOURCE.txt').read_text(encoding='utf-8-sig').strip()==results['source']
-        assert [x.name for x in exe.parent.rglob('*.exe')]==[exe.name]
+        assert set(exe.parent.rglob('*.exe'))=={exe,exe.parent/'media/Media.exe'}
         initial=snapshot(exe.parent)
         playback(tmp)
         data=tmp/'theme';protected=guard(data)
