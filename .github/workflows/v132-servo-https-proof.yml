@@ -91,16 +91,32 @@ jobs:
           if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) {
             throw 'No browser execution without enforced firewall profiles'
           }
-          $rule = 'HwigoatIntegratedServoPrivateDeny-' + [guid]::NewGuid()
-          $blocked = @('10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.168.0.0/16','198.18.0.0/15','224.0.0.0/4','168.63.129.16','::1','fc00::/7','fe80::/10','ff00::/8')
-          New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress $blocked | Out-Null
-          $active = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
-          $scope = @($active | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
-          if ($active.Enabled -ne 'True' -or $active.Action -ne 'Block' -or $active.Direction -ne 'Outbound' -or
-              ($active | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe -or $scope.Count -ne $blocked.Count) {
-            throw 'Effective self-contained egress deny rule is missing'
+          # Defender rejects explicit IPv6 loopback entries. The proof binary's
+          # transport separately rejects all IPv6, loopback and non-public IPv4
+          # before the TCP connect, while Defender retains the proven deny scopes.
+          $scopes = [ordered]@{
+            ipv4 = @('10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','168.63.129.16')
+            ipv6 = @('fc00::/7','fe80::/10','ff00::/8')
           }
-          Write-Host 'Verified active private-egress deny; no WebDriver, clipboard, devtools or auth prompt'
+          $rules = @()
+          foreach ($label in $scopes.Keys) {
+            $rule = "HwigoatIntegratedServoPrivateDeny-$label-" + [guid]::NewGuid()
+            $blocked = @($scopes[$label])
+            try {
+              New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress $blocked | Out-Null
+              $rules += $rule
+              $active = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
+              $scope = @($active | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
+              if ($active.Enabled -ne 'True' -or $active.Action -ne 'Block' -or $active.Direction -ne 'Outbound' -or
+                  ($active | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe -or $scope.Count -ne $blocked.Count) {
+                throw "Effective private-egress scope $label not verified"
+              }
+              Write-Host "Verified active private-egress firewall scope $label"
+            } catch {
+              if ($rules.Count) { Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue }
+              throw "No browser launch: could not enforce private egress scope $label. $($_.Exception.Message)"
+            }
+          }
           $out = Join-Path $isolated 'stdout.log'
           $err = Join-Path $isolated 'stderr.log'
           $profile = (New-Item -ItemType Directory -Path (Join-Path $isolated 'profile')).FullName
@@ -128,5 +144,5 @@ jobs:
               Get-Content -LiteralPath $out | Where-Object { $_ -match '^HWIGOAT_INTEGRATED_HTTPS (POLICY_SELF_CHECK_OK|PRESENTED case=(control|naver) url=https://(example.com|www.naver.com)/|PIXELS case=(control|naver) png=[0-9]+x[0-9]+ colors=[0-9]+)$' }
             }
             if ($proc -and !$proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-            Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+            Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue
           }

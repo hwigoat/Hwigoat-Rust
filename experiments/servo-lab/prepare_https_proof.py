@@ -160,10 +160,75 @@ def generate_https(raw):
     src = "\n".join(line for line in src.split("\n") if not line.startswith(("const FIXTURE:", "const SECOND:")))
     return src
 
+
+TCP_GUARD = r'''    fn call(&mut self, dest: Destination) -> Self::Future {
+        // CI proof only: preserve the original destination for the outer rustls
+        // connector. Connect this TCP stream to an already validated IPv4 peer,
+        // without a second hostname resolution between the check and connect.
+        Box::pin(async move {
+            fn err(kind: std::io::ErrorKind, message: &'static str) -> ConnectionError {
+                ConnectionError::HttpError(BoxError::from(std::io::Error::new(kind, message)))
+            }
+            let authority = dest.authority().ok_or_else(|| err(
+                std::io::ErrorKind::PermissionDenied, "HTTPS proof requires a named peer"))?;
+            let host = authority.host();
+            let allowed = host == "example.com" || ["naver.com", "naver.net", "pstatic.net"].iter().any(|&suffix| {
+                host == suffix || host.strip_suffix(suffix).is_some_and(|prefix| prefix.ends_with('.'))
+            });
+            if !allowed || authority.port_u16().unwrap_or(443) != 443 || dest.scheme_str() != Some("https") {
+                return Err(err(std::io::ErrorKind::PermissionDenied, "HTTPS proof scope rejected connection"));
+            }
+            let connect = async {
+                let addresses = tokio::net::lookup_host((host, 443)).await?;
+                let mut socket_error = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied, "HTTPS proof found no permitted public IPv4 peer");
+                for peer in addresses {
+                    let std::net::IpAddr::V4(ip) = peer.ip() else { continue; };
+                    let [a, b, c, d] = ip.octets();
+                    if ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_documentation()
+                        || a == 0 || a >= 224 || (a == 100 && (64..=127).contains(&b))
+                        || (a == 192 && b == 0 && c == 0)
+                        || (a == 198 && (b == 18 || b == 19)) || [a, b, c, d] == [168, 63, 129, 16] {
+                        continue;
+                    }
+                    match TcpStream::connect(peer).await {
+                        Ok(stream) => return Ok(TokioIo::new(stream)),
+                        Err(e) => socket_error = e,
+                    }
+                }
+                Err(socket_error)
+            };
+            tokio::time::timeout(Duration::from_secs(pref!(network_connection_timeout)), connect)
+                .await
+                .map_err(|e| ConnectionError::HttpError(BoxError::from(e)))?
+                .map_err(|e| ConnectionError::HttpError(BoxError::from(e)))
+        })
+    }
+'''
+
+def guard_transports(root):
+    path = root / "components/net/connector.rs"
+    src = path.read_text(encoding="utf-8")
+    start = src.index("    fn call(&mut self, dest: Destination) -> Self::Future {")
+    end = src.index("    fn poll_ready(", start)
+    if "replace_host(host)" not in src[start:end] or ".call(new_dest)" not in src[start:end]:
+        raise RuntimeError("Pinned Servo HTTP connector differs")
+    src = src[:start] + TCP_GUARD + src[end:]
+    path.write_text(src, encoding="utf-8", newline="\n")
+    ws = root / "components/net/websocket_loader.rs"
+    ws_src = ws.read_text(encoding="utf-8")
+    ws_src = replace_once(
+        ws_src,
+        "let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;",
+        'let try_socket: std::io::Result<TcpStream> = Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "WebSockets are disabled in this HTTPS proof"));',
+    )
+    ws.write_text(ws_src, encoding="utf-8", newline="\n")
+
 if __name__ == "__main__":
     root = Path(sys.argv[1]).resolve(strict=True)
     path = root / "components/servo/examples/winit_minimal.rs"
     raw = path.read_text(encoding="utf-8")
     generated = generate_https(raw)
     prepare(root)  # Exact pinned-HEAD check before writing the separate proof variant.
+    guard_transports(root)
     path.write_text(generated, encoding="utf-8", newline="\n")
