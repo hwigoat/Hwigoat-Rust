@@ -34,25 +34,54 @@ pub(crate) fn hold_managed_launch() -> io::Result<Option<std::fs::File>> {
     Ok(Some(file))
 }
 
-pub(crate) fn take_ticket() -> io::Result<Option<String>> {
-    let mut out = None;
-    for a in std::env::args_os() {
-        let Some(a) = a.to_str() else { continue };
-        let Some(ticket) = a.strip_prefix("--next-launch-ticket=") else { continue };
-        if out.is_some() || ticket.len() != 32
-            || !ticket.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid launcher readiness ticket"));
-        }
-        out = Some(ticket.to_owned());
-    }
-    Ok(out)
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetFileType(handle: isize) -> u32;
 }
 
-pub(crate) fn report_ready(ticket: &str, release: &str, app_id: &str) -> io::Result<()> {
-    // The launcher creates the pipe, validates the nonce and version, and
-    // checks this trusted host transition only after the UI/controller starts.
-    let mut child_pipe = io::stdout().lock();
-    writeln!(child_pipe, "HWIGOAT-NEXT-READY/1 {ticket} {release} {app_id}")?;
-    child_pipe.flush()
+pub(crate) struct ReadyTicket {
+    nonce: String,
+    pipe: std::fs::File,
+}
+
+pub(crate) fn take_ticket() -> io::Result<Option<ReadyTicket>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid launcher readiness channel");
+    let (mut nonce, mut handle) = (None, None);
+    for a in std::env::args_os() {
+        let Some(a) = a.to_str() else { continue };
+        if let Some(ticket) = a.strip_prefix("--next-launch-ticket=") {
+            if nonce.is_some() || ticket.len() != 32
+                || !ticket.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(invalid());
+            }
+            nonce = Some(ticket.to_owned());
+        } else if let Some(value) = a.strip_prefix("--next-launch-pipe=") {
+            if handle.is_some() || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            handle = Some(value.parse::<usize>().map_err(|_| invalid())?);
+        }
+    }
+    match (nonce, handle) {
+        (None, None) => Ok(None),
+        (Some(nonce), Some(handle)) => {
+            // Only an already inherited kernel pipe handle is accepted. This
+            // path cannot open files named by a command or a web document.
+            if handle == 0 || handle == usize::MAX || unsafe { GetFileType(handle as isize) } != 3 {
+                return Err(invalid());
+            }
+            use std::os::windows::io::FromRawHandle;
+            let pipe = unsafe { std::fs::File::from_raw_handle(handle as _) };
+            Ok(Some(ReadyTicket { nonce, pipe }))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub(crate) fn report_ready(mut ticket: ReadyTicket, release: &str, app_id: &str) -> io::Result<()> {
+    // The launcher creates the private pipe, validates the nonce/version, and
+    // only this host transition has access to the inherited write handle.
+    writeln!(ticket.pipe, "HWIGOAT-NEXT-READY/1 {} {release} {app_id}", ticket.nonce)?;
+    ticket.pipe.flush()
 }

@@ -12,7 +12,7 @@ lease, so termination of the companion cannot make an open browser unprotected.
 The normal browser uses the existing Next profile and unchanged AppUserModelID.
 
 The bounded readiness command starts the signed exe with a one-shot native
-nonce on an inherited stdout pipe and a disposable profile containing a local
+nonce on an explicitly inherited native pipe handle and a disposable profile containing a local
 loopback page only. The response originates in Rust after trusted UI IPC,
 native content-controller creation and successful identity registration, not
 from a web page or a writable readiness marker. A separate loopback request

@@ -1500,7 +1500,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         }
         #[cfg(feature = "next-webview2")]
         if identity_ready&&next_ticket.is_some()&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
-            if let Some(ticket)=next_ticket.take(){let _=next_launcher::report_ready(&ticket,RELEASE_DISPLAY,NEXT_APP_ID);}
+            if let Some(ticket)=next_ticket.take(){let _=next_launcher::report_ready(ticket,RELEASE_DISPLAY,NEXT_APP_ID);}
         }
         if !launch_reported&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
             if let Some(ref mark)=launch_mark{launch_reported=fs::write(mark,concat!("version=",env!("CARGO_PKG_VERSION"),"\nnormal profile UI IPC and content controller ready\n")).is_ok();}

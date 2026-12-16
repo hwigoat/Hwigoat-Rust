@@ -167,16 +167,27 @@ func probe(ctx context.Context, tag, exe string) error {
 	}
 	ticket := hex.EncodeToString(nonce)
 	want := "HWIGOAT-NEXT-READY/1 " + ticket + " " + tag + " " + appID
-	cmd := exec.CommandContext(ctx, exe, "--next-launch-ticket="+ticket)
-	cmd.Dir = root
-	cmd.Env = processEnv(root)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
+	// A windows-subsystem browser may have no stdout. Give it exactly one
+	// explicit raw pipe write handle (no path; no renderer-facing API).
+	var readEnd, writeEnd syscall.Handle
+	if err := syscall.CreatePipe(&readEnd, &writeEnd, nil, 0); err != nil {
 		return err
 	}
+	out := os.NewFile(uintptr(readEnd), "next-ready-reader")
+	defer out.Close()
+	writer := os.NewFile(uintptr(writeEnd), "next-ready-child")
+	defer writer.Close()
+	if err := syscall.SetHandleInformation(writeEnd, syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, exe, "--next-launch-ticket="+ticket, fmt.Sprintf("--next-launch-pipe=%d", uintptr(writeEnd)))
+	cmd.Dir = root
+	cmd.Env = processEnv(root)
+	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{writeEnd}}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	_ = writer.Close() // Only that child retains the write end.
 	answered := make(chan error, 1)
 	go func(){
 		scanner := bufio.NewScanner(io.LimitReader(out, 512))
@@ -204,15 +215,16 @@ func probe(ctx context.Context, tag, exe string) error {
 		observedExit = true
 		return fmt.Errorf("readiness child quit before acknowledgement: %v", err)
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("native readiness acknowledgement timed out: %w", ctx.Err())
 	}
 	select {
 	case <-gotPage:
+        fmt.Printf("PROBE %s: native acknowledgement and loopback content verified\n", tag)
 	case err := <-exited:
 		observedExit = true
 		return fmt.Errorf("readiness child quit before creating normal content: %v", err)
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("normal WebView2 loopback content request timed out: %w", ctx.Err())
 	}
 	if err := closeProbeWindows(uint32(cmd.Process.Pid)); err != nil {
 		return err
@@ -224,7 +236,7 @@ func probe(ctx context.Context, tag, exe string) error {
 		fmt.Printf("READY %s %s; isolated native browser closed normally\n", tag, appID)
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("isolated browser exit after WM_CLOSE timed out: %w", ctx.Err())
 	}
 }
 
