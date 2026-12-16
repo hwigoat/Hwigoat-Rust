@@ -191,6 +191,59 @@ try {
   $replay = (& $helper --apply '1.3.1d' $bundleD 2>&1 | Out-String)
   if ($LASTEXITCODE -eq 0 -or $replay -notmatch 'old or replayed') { throw "Recovery permitted bypass of update high-water: $replay" }
   Write-Output 'PASS: launcher-compatible 1.3.1c -> native 1.3.1d -> explicit 1.3.1c recovery; replay blocked; normal profile preserved.'
+  # Unpack and run the exact Setup ZIP entrypoint under a disposable second profile.
+  # Programs uses the disposable GitHub-hosted VM's new, specifically owned folder.
+  $apps = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hwigoat Browser (The Next)'
+  if (Test-Path -LiteralPath $apps) { throw 'Fixture refuses to reuse existing Programs links' }
+  $layout = Join-Path $work 'setup-layout'
+  $extracted = Join-Path $work 'setup-extracted'
+  New-Item -ItemType Directory -Path $layout | Out-Null
+  Copy-Item -LiteralPath $bundleD -Destination (Join-Path $layout 'bundle') -Recurse
+  Copy-Item -LiteralPath $helper -Destination (Join-Path $layout 'Hwigoat-Next-Setup.exe')
+  $fixtureZip = Join-Path $work 'Hwigoat-Next-1.3.1d-TEST-ONLY-Setup.zip'
+  Compress-Archive -Path (Join-Path $layout '*') -DestinationPath $fixtureZip
+  Expand-Archive -LiteralPath $fixtureZip -DestinationPath $extracted
+  $setupExe = Join-Path $extracted 'Hwigoat-Next-Setup.exe'
+  $packageCache = Join-Path $work 'package-user'
+  New-Item -ItemType Directory -Path $packageCache | Out-Null
+  $env:LOCALAPPDATA = $packageCache
+  $testManifest = Join-Path $extracted 'bundle/next-webview2-update.json'
+  $originalManifest = [IO.File]::ReadAllBytes($testManifest)
+  try {
+    [IO.File]::AppendAllText($testManifest,' ')
+    $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+    if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
+    [IO.File]::WriteAllBytes($testManifest,$originalManifest)
+    $packed = Start-Process -FilePath $setupExe -PassThru
+    Complete-SetupDialog $packed 7
+    $ws = New-Object -ComObject WScript.Shell
+    $target = $null
+    $mapping = [ordered]@{
+      'Hwigoat Browser.lnk'='--launch'
+      'Update settings.lnk'='--update-settings-ui'
+      'Version recovery.lnk'='--recovery-ui'
+    }
+    foreach ($link in $mapping.Keys) {
+      $linkPath = Join-Path $apps $link
+      if (!(Test-Path -LiteralPath $linkPath)) { throw "Missing Programs link $link" }
+      $shortcut = $ws.CreateShortcut($linkPath)
+      if ($shortcut.Arguments -cne $mapping[$link] -or !$shortcut.TargetPath.StartsWith((Join-Path $packageCache 'HwigoatTheNextUpdater\launcher'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Invalid installed target for $link"
+      }
+      if (!(Test-Path -LiteralPath $shortcut.TargetPath)) { throw "Missing durable helper for $link" }
+      $target = $shortcut.TargetPath
+    }
+    $zipSetupHash = (Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $zipSetupHash) { throw 'Durable helper changed from Setup executable' }
+    if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
+    if ((& $target --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
+    $again = Start-Process -FilePath $setupExe -Wait -PassThru
+    if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
+    Write-Output 'PASS: extracted signed-fixture offline Setup, durable verified updater, actual Programs links, clean repeat repair; tampered setup writes no shortcut.'
+  } finally {
+    if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+    $env:LOCALAPPDATA = $cache
+  }
 } finally {
   if ($runningBrowser -and !$runningBrowser.HasExited) {
     $null = $runningBrowser.CloseMainWindow()
