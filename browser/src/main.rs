@@ -9,6 +9,8 @@ use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 #[cfg(feature = "next-webview2")]
 mod beta_metadata;
+#[cfg(feature = "next-webview2")]
+mod next_launcher;
 mod native_chrome;
 mod future_files;
 mod future_workspace;
@@ -16,7 +18,7 @@ mod future_workspace;
 mod video_engine;
 use webview2_backend::*;
 use features_122::*;
-const RELEASE_DISPLAY: &str = "1.3.1c";
+const RELEASE_DISPLAY: &str = "1.3.1d";
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = "HwigoatTheNext131WebView2";
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
@@ -604,7 +606,8 @@ fn update_status()->String{
     update_root().and_then(|p|fs::read_to_string(p.join("update-status.txt")).ok()).map(|s|s.chars().take(300).collect()).unwrap_or_else(||"No update status yet.".into())
 }
 fn release_build()->bool {!NEXT_WEBVIEW2&&!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
-fn set_app_identity(){let name=if NEXT_WEBVIEW2{"Hwigoat.TheNext.131WebView2"}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
+const NEXT_APP_ID: &str = "Hwigoat.TheNext.131WebView2";
+fn set_app_identity()->bool{let name=if NEXT_WEBVIEW2{NEXT_APP_ID}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}hr>=0}
 fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
 #[link(name="user32")] extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
 fn show_error(msg:&str){let text:Vec<u16>=msg.encode_utf16().chain(Some(0)).collect();let title:Vec<u16>="Hwigoat Rust".encode_utf16().chain(Some(0)).collect();unsafe{MessageBoxW(0,text.as_ptr(),title.as_ptr(),0x10);}}
@@ -1111,6 +1114,10 @@ fn snapshot_windows(global:&Saved,windows:&std::collections::BTreeMap<u64,LiveWi
 }
 fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     use std::collections::BTreeMap;
+    #[cfg(feature = "next-webview2")]
+    let _managed_lease=next_launcher::hold_managed_launch()?;
+    #[cfg(feature = "next-webview2")]
+    let mut next_ticket=next_launcher::take_ticket()?;
     let use_release_profile=release_build() && std::env::var_os("HWIGOAT_130_TEST_PROFILE").is_none();
     if use_release_profile {wait_upgrade_install()?;}
     // Never share the stable browser's profile or update root with the CEF OTA preview.
@@ -1145,6 +1152,9 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     let mut sessions=std::mem::take(&mut global.windows);
     if sessions.is_empty(){sessions.push(WindowSession{tabs:std::mem::take(&mut global.tabs),active:global.active});}
     global.tabs.clear();global.active=0;
+    #[cfg(feature = "next-webview2")]
+    let identity_ready=set_app_identity();
+    #[cfg(not(feature = "next-webview2"))]
     set_app_identity();
     let ev=EventLoopBuilder::<Msg>::with_user_event().build();
     let raw_proxy=ev.create_proxy();
@@ -1487,6 +1497,10 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         let now=Instant::now();
         for w in windows.values_mut(){
             if !w.started&&w.created.elapsed()>=Duration::from_secs(3){w.started=true;w.app.show();}
+        }
+        #[cfg(feature = "next-webview2")]
+        if identity_ready&&next_ticket.is_some()&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
+            if let Some(ticket)=next_ticket.take(){let _=next_launcher::report_ready(&ticket,RELEASE_DISPLAY,NEXT_APP_ID);}
         }
         if !launch_reported&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
             if let Some(ref mark)=launch_mark{launch_reported=fs::write(mark,concat!("version=",env!("CARGO_PKG_VERSION"),"\nnormal profile UI IPC and content controller ready\n")).is_ok();}

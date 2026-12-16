@@ -1,0 +1,120 @@
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$work = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('n'))
+$base = Join-Path $work 'build-c'
+$dest = Join-Path $work 'build-d'
+$cache = Join-Path $work 'localappdata'
+New-Item -ItemType Directory -Path @($work,$base,$dest,$cache) | Out-Null
+$runningLauncher = $null
+$runningBrowser = $null
+$oldLocalAppData = $env:LOCALAPPDATA
+function Assert-Native([string]$Label) {
+  if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
+}
+function Expect-Version([string]$Version) {
+  $actual = @(& $helper --status)
+  Assert-Native 'Read verified active version'
+  if ($actual.Count -ne 1 -or $actual[0] -cne $Version) { throw "Expected active version $Version, got $actual" }
+}
+function Expect-LastClose([string]$Tag,[string]$Bundle) {
+  $response = (& $helper --apply $Tag $Bundle 2>&1 | Out-String)
+  if ($LASTEXITCODE -eq 0 -or $response -notmatch 'activation needs the last browser window to close') {
+    throw "Last-close guard was not proven: $response"
+  }
+  Write-Output 'Live browser prevented activation.'
+}
+
+try {
+  Push-Location (Join-Path $repo 'browser')
+  try {
+    cargo test --locked --features next-webview2
+    Assert-Native 'Exact 1.3.1d Browser tests'
+    cargo build --locked --release --features next-webview2
+    Assert-Native 'Exact 1.3.1d Browser build'
+    Copy-Item 'target/release/hwigoat-rust.exe' (Join-Path $dest 'hwigoat-rust.exe')
+    # A separately generated launcher-compatible predecessor fixture. It is
+    # not represented as the published 1.3.1c artifact.
+    $raw = Get-Content 'src/main.rs' -Raw
+    if (!$raw.Contains('const RELEASE_DISPLAY: &str = "1.3.1d";')) { throw 'Unexpected release display in candidate' }
+    $raw.Replace('const RELEASE_DISPLAY: &str = "1.3.1d";','const RELEASE_DISPLAY: &str = "1.3.1c";') | Set-Content 'src/main.rs' -Encoding utf8NoBOM
+    foreach ($p in @('Cargo.toml','Cargo.lock')) {
+      $raw = Get-Content $p -Raw
+      if (!$raw.Contains('version = "1.3.1-d"')) { throw "Unexpected internal version in $p" }
+      $raw.Replace('version = "1.3.1-d"','version = "1.3.1-c"') | Set-Content $p -Encoding utf8NoBOM
+    }
+    cargo build --locked --release --features next-webview2
+    Assert-Native 'Launcher-compatible predecessor fixture build'
+    Copy-Item 'target/release/hwigoat-rust.exe' (Join-Path $base 'hwigoat-rust.exe')
+  } finally { Pop-Location }
+
+  Push-Location $repo
+  try {
+    $pub = (go run ./next-update/test-fixtures/sign-local.go '1.3.1c' (Join-Path $base 'hwigoat-rust.exe') '1.3.1d' (Join-Path $dest 'hwigoat-rust.exe'))
+    Assert-Native 'Sign ephemeral local fixtures'
+    if ($pub -notmatch '^[A-Za-z0-9+/]{43}=$') { throw 'Unexpected ephemeral public key format' }
+    $helper = Join-Path $work 'hwigoat-next-launcher.exe'
+    go build -ldflags "-X main.publisherKey=$pub" -o $helper ./next-update/launcher
+    Assert-Native 'Build actual launcher command'
+  } finally { Pop-Location }
+
+  $env:LOCALAPPDATA = $cache
+  $browserProfile = Join-Path $cache 'HwigoatTheNext131WebView2'
+  New-Item -ItemType Directory -Path $browserProfile | Out-Null
+  $session = Join-Path $browserProfile 'session.json'
+  $sentinel = '{"tabs":[{"url":"http://127.0.0.1:1/isolated","title":"Normal-profile fixture"}],"bookmarks":[{"url":"https://example.com/kept","title":"Preserved bookmark"}],"active":0}'
+  Set-Content -LiteralPath $session -Value $sentinel -Encoding utf8NoBOM
+  $hashBefore = (Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash
+  $bundleC = Join-Path $base 'test-bundle-1.3.1c'
+  $bundleD = Join-Path $dest 'test-bundle-1.3.1d'
+  & $helper --install 1.3.1c $bundleC
+  Assert-Native 'Install verified predecessor into a new per-user slot'
+  Expect-Version '1.3.1c'
+  if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashBefore) { throw 'Install readiness changed the normal profile' }
+
+  $runningLauncher = Start-Process -FilePath $helper -ArgumentList '--launch' -PassThru
+  $watch = [System.Diagnostics.Stopwatch]::StartNew()
+  $slotRoot = Join-Path $cache 'HwigoatTheNextUpdater'
+  do {
+    Start-Sleep -Milliseconds 250
+    $runningLauncher.Refresh()
+    if ($runningLauncher.HasExited) { throw 'Normal launcher exited before opening a browser' }
+    $runningBrowser = Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -and $_.Path.StartsWith($slotRoot,[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0 } |
+      Select-Object -First 1
+  } while (!$runningBrowser -and $watch.Elapsed.TotalSeconds -lt 35)
+  if (!$runningBrowser) { throw 'Normal managed browser did not have a native window' }
+  Expect-LastClose '1.3.1d' $bundleD
+
+  # Simulate crash of the companion only. The browser itself must still
+  # hold its independent share-mode lease while its window is alive.
+  Stop-Process -Id $runningLauncher.Id -Force
+  if (!$runningLauncher.WaitForExit(5000)) { throw 'Disposable launcher did not exit' }
+  $runningBrowser.Refresh()
+  if ($runningBrowser.HasExited) { throw 'Normal browser unexpectedly quit with disposable companion' }
+  Expect-LastClose '1.3.1d' $bundleD
+  if (!$runningBrowser.CloseMainWindow() -or !$runningBrowser.WaitForExit(25000)) { throw 'Normal browser did not close cleanly' }
+  Write-Output 'Normal browser independent last-close lease verified after companion termination.'
+
+  $hashAfterClose = (Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash
+  $saved = Get-Content $session -Raw
+  if ($saved -notmatch 'Preserved bookmark') { throw 'Normal-profile bookmark missing' }
+  & $helper --apply 1.3.1d $bundleD
+  Assert-Native 'Activate verified 1.3.1d after last close'
+  Expect-Version '1.3.1d'
+  if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashAfterClose) { throw 'Activation readiness changed the normal profile' }
+  & $helper --recover 1.3.1c
+  Assert-Native 'Explicit authenticated recovery'
+  Expect-Version '1.3.1c'
+  if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashAfterClose) { throw 'Recovery readiness changed the normal profile' }
+  $replay = (& $helper --apply '1.3.1d' $bundleD 2>&1 | Out-String)
+  if ($LASTEXITCODE -eq 0 -or $replay -notmatch 'old or replayed') { throw "Recovery permitted bypass of update high-water: $replay" }
+  Write-Output 'PASS: launcher-compatible 1.3.1c -> native 1.3.1d -> explicit 1.3.1c recovery; replay blocked; normal profile preserved.'
+} finally {
+  if ($runningBrowser -and !$runningBrowser.HasExited) {
+    $null = $runningBrowser.CloseMainWindow()
+    if (!$runningBrowser.WaitForExit(5000)) { Stop-Process -Id $runningBrowser.Id -Force -ErrorAction SilentlyContinue }
+  }
+  if ($runningLauncher -and !$runningLauncher.HasExited) { Stop-Process -Id $runningLauncher.Id -Force -ErrorAction SilentlyContinue }
+  $env:LOCALAPPDATA = $oldLocalAppData
+}

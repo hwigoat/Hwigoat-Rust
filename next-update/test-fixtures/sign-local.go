@@ -1,0 +1,69 @@
+//go:build ignore
+
+// Used only by the no-deploy launcher workflow. The private key exists only
+// in this packaging process and is never compiled into the launcher.
+package main
+
+import (
+	"archive/zip"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+var testTag = regexp.MustCompile(`^1\.3\.1[cd]$`)
+
+type manifest struct {
+	Channel string `json:"channel"`
+	Version string `json:"version"`
+	Archive string `json:"archive"`
+	Size int64 `json:"size"`
+	SHA256 string `json:"sha256"`
+	Required bool `json:"required"`
+}
+func must(err error) { if err != nil { log.Fatal(err) } }
+func main() {
+	if len(os.Args)!=5 { log.Fatal("test signer expects two tag and executable pairs") }
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	must(err)
+	for j:=1;j<len(os.Args);j+=2 {
+		tag, exe := os.Args[j], os.Args[j+1]
+		if !testTag.MatchString(tag) { log.Fatal("fixture tag not permitted") }
+		b, err := os.ReadFile(exe)
+		must(err)
+		if len(b)<2 || len(b)>32<<20 || string(b[:2])!="MZ" { log.Fatal("not a bounded Windows browser fixture") }
+		dir := filepath.Join(filepath.Dir(exe),"test-bundle-"+tag)
+		must(os.Mkdir(dir,0700))
+		name := "Hwigoat-The-Next-"+tag+"-Windows-x64.zip"
+		f, err := os.Create(filepath.Join(dir,name))
+		must(err)
+		writer := zip.NewWriter(f)
+		h := &zip.FileHeader{Name:"hwigoat-rust.exe",Method:zip.Deflate}
+		h.SetMode(fs.FileMode(0644))
+		item, err := writer.CreateHeader(h)
+		must(err)
+		_, err = item.Write(b)
+		must(err)
+		must(writer.Close())
+		must(f.Close())
+		z, err := os.ReadFile(filepath.Join(dir,name))
+		must(err)
+		sum := sha256.Sum256(z)
+		m := manifest{"next-webview2-win64-v1",tag,name,int64(len(z)),hex.EncodeToString(sum[:]),true}
+		raw, err := json.Marshal(m)
+		must(err)
+		signature := ed25519.Sign(private,append([]byte("Hwigoat The Next WebView2 update v1\x00"),raw...))
+		must(os.WriteFile(filepath.Join(dir,"next-webview2-update.json"),raw,0600))
+		must(os.WriteFile(filepath.Join(dir,"next-webview2-update.sig"),[]byte(base64.StdEncoding.EncodeToString(signature)),0600))
+	}
+	fmt.Println(base64.StdEncoding.EncodeToString(public))
+}
