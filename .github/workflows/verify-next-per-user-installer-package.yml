@@ -1,0 +1,24 @@
+name: Isolated Windows per-user Setup ZIP tests (not a release)
+on:
+  push:
+    branches: [verify/next-per-user-installer-package]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify default-off, startup, revocation and last close using in-memory signed official replies
+        run: |
+          go test -count=1 -v ./next-update
+          if ($LASTEXITCODE -ne 0) { throw 'Updater fixtures failed' }
+      - name: Build and test authenticated setup and native first-run, settings, and recovery choices
+        run: ./next-update/test-fixtures/verify-native-launcher.ps1
