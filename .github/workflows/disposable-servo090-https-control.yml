@@ -68,16 +68,18 @@ jobs:
             @{ name='naver'; address='https://naver.com/'; hosts=@('naver.com','www.naver.com'); pattern='NAVER|네이버' }
           )
           $cliHelp = (& $exe --help 2>&1 | Out-String)
-          if ($cliHelp -notmatch '--webdriver' -or $cliHelp -notmatch '--headless') { throw 'Pinned Servo binary does not expose the required CLI flags' }
+          if ($cliHelp -notmatch '--webdriver') { throw 'Pinned Servo binary does not expose WebDriver' }
           $p = $null
           $session = $null
           $failed = @()
           try {
-            $p = Start-Process -FilePath $exe -ArgumentList @('--headless',"--webdriver=$port",'about:blank') -WorkingDirectory $profile -RedirectStandardOutput (Join-Path $root 'servo.out') -RedirectStandardError (Join-Path $root 'servo.err') -PassThru
+            $p = Start-Process -FilePath $exe -ArgumentList @("--webdriver=$port",'about:blank') -WorkingDirectory $profile -RedirectStandardOutput (Join-Path $root 'servo.out') -RedirectStandardError (Join-Path $root 'servo.err') -PassThru
             for ($i=0; $i -lt 40; $i++) {
               if ($p.HasExited) {
                 # Before any public navigation, only print recognized startup diagnostic lines.
-                Get-Content -LiteralPath (Join-Path $root 'servo.err') -ErrorAction SilentlyContinue | Where-Object { $_ -match 'unrecognized|unknown option|panic|RequiredExtensionUnavailable|NoSuitable|renderer|not supported|graphics' } | Select-Object -First 8
+                foreach ($logName in @('servo.out','servo.err')) {
+                  Get-Content -LiteralPath (Join-Path $root $logName) -ErrorAction SilentlyContinue -Tail 12 | ForEach-Object { Write-Host ('Servo startup: ' + ($_.ToString() -replace '[\x00-\x1F\x7F]', ' ')) }
+                }
                 throw "Servo exited before accepting local WebDriver: $($p.ExitCode)"
               }
               $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
