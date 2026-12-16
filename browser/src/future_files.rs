@@ -40,6 +40,15 @@ pub enum SearchPoll {
     Ready(SearchPage),
     Failed,
 }
+/// Identifies a publication without cloning its file names or native paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PollStamp {
+    revision: u64,
+    phase: PollPhase,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollPhase { Indexing, Pending, Ready, Failed }
+
 #[derive(Clone, Default)]
 struct Request {
     text: String,
@@ -109,16 +118,30 @@ impl FileSearch {
         self.shared.changed.notify_one();
     }
     pub fn poll(&self) -> SearchPoll {
+        self.poll_changed(None).expect("an initial poll always returns").1
+    }
+    pub(crate) fn poll_changed(&self, previous: Option<PollStamp>) -> Option<(PollStamp, SearchPoll)> {
         let state = self.shared.lock();
-        if state.failed {
-            SearchPoll::Failed
-        } else if let Some(shown) = &state.shown {
-            SearchPoll::Ready(shown.page.clone())
+        let phase = if state.failed {
+            PollPhase::Failed
+        } else if state.shown.is_some() {
+            PollPhase::Ready
         } else if state.indexed {
-            SearchPoll::Pending
+            PollPhase::Pending
         } else {
-            SearchPoll::Indexing
+            PollPhase::Indexing
+        };
+        let stamp = PollStamp { revision: state.revision, phase };
+        if previous == Some(stamp) {
+            return None;
         }
+        let poll = match phase {
+            PollPhase::Failed => SearchPoll::Failed,
+            PollPhase::Ready => SearchPoll::Ready(state.shown.as_ref().expect("ready publication").page.clone()),
+            PollPhase::Pending => SearchPoll::Pending,
+            PollPhase::Indexing => SearchPoll::Indexing,
+        };
+        Some((stamp, poll))
     }
     /// Pass the guard's path to the native directory-reveal action while the
     /// guard is alive. Never send it to the renderer or use it to open a file.
@@ -476,6 +499,30 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
             if let SearchPoll::Ready(page) = search.poll() { return page; }
         }
+    }
+    #[test]
+    fn unchanged_poll_skips_copy_but_delivers_new_phase_or_revision() {
+        let search = FileSearch { root: PathBuf::new(), shared: Arc::new(Shared::default()) };
+        let (indexing, value) = search.poll_changed(None).unwrap();
+        assert_eq!(value, SearchPoll::Indexing);
+        assert!(search.poll_changed(Some(indexing)).is_none());
+        search.shared.lock().indexed = true;
+        let (pending, value) = search.poll_changed(Some(indexing)).unwrap();
+        assert_eq!(value, SearchPoll::Pending);
+        let index = Index::default();
+        search.shared.lock().shown = Some(index.search(&Request::default(), &search.shared.stopped));
+        let (ready, value) = search.poll_changed(Some(pending)).unwrap();
+        assert!(matches!(value, SearchPoll::Ready(_)));
+        assert!(search.poll_changed(Some(ready)).is_none());
+        // A reopened view or failed delivery always retries with no stamp.
+        assert_eq!(search.poll_changed(None), Some((ready, value)));
+        // Even if the next request gives the same rows, its reply is distinct.
+        search.query("");
+        search.shared.lock().shown = Some(index.search(&Request::default(), &search.shared.stopped));
+        let (latest, value) = search.poll_changed(Some(ready)).unwrap();
+        assert!(matches!(value, SearchPoll::Ready(_)));
+        search.shared.lock().failed = true;
+        assert_eq!(search.poll_changed(Some(latest)).unwrap().1, SearchPoll::Failed);
     }
     #[test]
     fn no_disk_root() {
