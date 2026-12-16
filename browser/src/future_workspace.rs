@@ -1,6 +1,6 @@
 //! The optional workspace owns its UI controller and the local file index.
 use crate::{future_files::{FileSearch, PollStamp, SearchPoll}, Msg, ScopedProxy, Window, WebView, rect};
-use std::{ffi::c_void, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, ptr};
+use std::{cell::RefCell, ffi::c_void, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, ptr};
 use serde_json::{json, Value};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 use tao::platform::windows::WindowExtWindows;
@@ -37,6 +37,7 @@ pub struct Workspace {
     pub ready: bool,
     pub overlay: bool,
     pub files: bool,
+    last_shell_snapshot: RefCell<Option<String>>,
     query: String,
     request: u64,
     folder: Option<usize>,
@@ -75,15 +76,34 @@ impl Workspace {
             })
             .build_as_child(window)?;
         Ok(Self { view, epoch, ready: false, overlay: true, files: false, query: String::new(),
-            request: 0, folder: None, root: None, search: None, last_files_stamp: None, picker_error: false, scope_reset: false })
+            last_shell_snapshot: RefCell::new(None), request: 0, folder: None, root: None, search: None, last_files_stamp: None, picker_error: false, scope_reset: false })
     }
 
+    pub(crate) fn invalidate_shell_snapshot(&self) {
+        self.last_shell_snapshot.borrow_mut().take();
+    }
+    /// Returns false for an identical already-dispatched snapshot. Never
+    /// cache snapshots containing a private tab's URL or title.
+    pub(crate) fn render_shell_snapshot(&self, data: String, private: bool) -> wry::Result<bool> {
+        if private {
+            self.invalidate_shell_snapshot();
+        } else if self.last_shell_snapshot.borrow().as_deref() == Some(data.as_str()) {
+            return Ok(false);
+        }
+        self.view.evaluate_script(&format!("window.renderState?.({data})"))?;
+        if !private {
+            *self.last_shell_snapshot.borrow_mut() = Some(data);
+        }
+        Ok(true)
+    }
     pub fn open(&mut self, files: bool) {
+        self.invalidate_shell_snapshot();
         self.overlay = true;
         self.files = files;
         self.last_files_stamp = None;
     }
     pub fn close_overlay(&mut self) {
+        self.invalidate_shell_snapshot();
         self.overlay = false;
         self.files = false;
     }
