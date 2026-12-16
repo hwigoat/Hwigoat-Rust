@@ -1,7 +1,7 @@
 //go:build windows
 
-// Native WebView2 launcher. Ordinary launch never performs network update
-// work; explicit commands can check or apply a signed official offer.
+// Native WebView2 launcher. Ordinary launch is offline by default; an explicit per-user choice may
+// enable a signed startup check and the guarded after-close path.
 package main
 
 import (
@@ -249,7 +249,7 @@ func probe(ctx context.Context, tag, exe string) error {
 	if err := closeProbeWindow(pid, hwnd); err != nil {
 		return err
 	}
-	fmt.Printf("PROBE %s: posted WM_CLOSE to exact browser HWND 0x%x, PID %d\n", tag, hwnd, pid)
+	fmt.Printf("PROBE %s: posted WM_CLOSE to exact hidden browser HWND 0x%x, PID %d\n", tag, hwnd, pid)
 	phases := []string{}
 	for {
 		select {
@@ -289,8 +289,8 @@ func closeProbeWindow(pid uint32, hwnd uintptr) error {
 	var target uint32
 	thread, _, _ := owner.Call(hwnd, uintptr(unsafe.Pointer(&target)))
 	visible, _, _ := isVisible.Call(hwnd)
-	if thread == 0 || target != pid || visible == 0 {
-		return fmt.Errorf("native readiness HWND 0x%x was not a visible window of child PID %d",hwnd,pid)
+	if thread == 0 || target != pid || visible != 0 {
+		return fmt.Errorf("native readiness HWND 0x%x was not a hidden window of child PID %d",hwnd,pid)
 	}
 	ok, _, err := post.Call(hwnd, 0x0010, 0, 0) // WM_CLOSE.
 	if ok == 0 {
@@ -345,21 +345,37 @@ func run(args []string) error {
 		f,err:=i.OfficialFeed()
 		if err!=nil { return err }
 		return f.ApplyExplicit(ctx,i,args[1],probe)
-	case len(args)==1 && (args[0]=="--status" || args[0]=="--launch"):
-		l, err := i.OpenActive()
-		if err != nil {
-			return err
+	case (len(args)==1||len(args)==2) && args[0]=="--auto-updates":
+		if len(args)==2{
+			if err:=i.SetAutomaticPolicy(update.AutomaticPolicy(args[1]));err!=nil{return err}
 		}
+		policy,err:=i.AutomaticPolicy()
+		if err!=nil{return err}
+		fmt.Printf("Automatic updates: %s\n",policy)
+		return nil
+	case len(args)==1 && args[0]=="--status":
+		l,err:=i.OpenActive()
+		if err!=nil{return err}
 		defer l.Close()
-		if args[0]=="--status" {
-			fmt.Println(l.Version())
-			return nil
+		fmt.Println(l.Version())
+		return nil
+	case len(args)==1 && args[0]=="--launch":
+		out,err:=i.RunManaged(ctx,func(path string)(func() error,error){
+			cmd:=exec.Command(path,"--next-managed-launch")
+			cmd.Env=processEnv("")
+			if err:=cmd.Start();err!=nil{return nil,err}
+			return cmd.Wait,nil
+		},probe)
+		if out.UpdateError!=nil{
+			fmt.Fprintf(os.Stderr,"No automatic update applied: %v\n",out.UpdateError)
+		}else if out.Applied{
+			fmt.Printf("Verified update %s applied after last close; browser not relaunched.\n",out.OfferVersion)
+		}else if out.OfferVersion!= "" {
+			fmt.Printf("Verified official offer: %s. No automatic update applied.\n",out.OfferVersion)
 		}
-		cmd := exec.Command(l.Path(), "--next-managed-launch")
-		cmd.Env = processEnv("")
-		return cmd.Run()
+		return err
 	}
-	return errors.New("usage: --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --status | --launch")
+	return errors.New("usage: --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
 }
 
 func main(){

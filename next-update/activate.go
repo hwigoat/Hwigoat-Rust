@@ -247,14 +247,14 @@ type Probe func(context.Context, string, string) error
 // InstallFirst is for a bootstrap installer with no committed Next slot. It
 // cannot reset an installed high-water receipt or take over an existing install.
 func (i *Installer) InstallFirst(ctx context.Context, s Staged, archive io.Reader, lookup Lookup, probe Probe) error {
-	return i.apply(ctx, true, s, archive, lookup, probe)
+	return i.apply(ctx, true, s, archive, lookup, probe, nil)
 }
 
 func (i *Installer) ApplyAfterClose(ctx context.Context, s Staged, archive io.Reader, lookup Lookup, probe Probe) error {
-	return i.apply(ctx, false, s, archive, lookup, probe)
+	return i.apply(ctx, false, s, archive, lookup, probe, nil)
 }
 
-func (i *Installer) apply(ctx context.Context, first bool, s Staged, archive io.Reader, lookup Lookup, probe Probe) (problem error) {
+func (i *Installer) apply(ctx context.Context, first bool, s Staged, archive io.Reader, lookup Lookup, probe Probe, beforeCommit func() (func(), error)) (problem error) {
 	if ctx == nil || !s.verified.verified || archive == nil || lookup == nil || probe == nil {
 		return errors.New("missing staged update, fresh authorization or readiness probe")
 	}
@@ -361,6 +361,12 @@ func (i *Installer) apply(ctx context.Context, first bool, s Staged, archive io.
 	}
 	if err := i.requireUnchanged(current, first); err != nil {
 		return err
+	}
+	if beforeCommit != nil {
+		release, err := beforeCommit()
+		if err != nil { return err }
+		defer release()
+		if err := ctx.Err(); err != nil { return err }
 	}
 	if err := i.commit(updated); err != nil {
 		return err

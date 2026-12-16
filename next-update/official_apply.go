@@ -41,6 +41,17 @@ func (f *OfficialFeed) applyExplicit(ctx context.Context, i *Installer, requeste
 	if !ok || o.Version()!=requested {
 		return ErrOfficialOfferChanged
 	}
+	return f.applySelected(ctx,i,o,probe,testRoot,nil)
+}
+
+// All policy and explicit paths share the exact offered receipt. In
+// particular a signed Required notice cannot mutate into an optional package
+// during a formerly permitted automatic install.
+func (f *OfficialFeed) applySelected(ctx context.Context, i *Installer, o OfficialOffer, probe Probe, testRoot string, guard func() (func(),error)) (problem error) {
+	if i==nil || f==nil || !bytes.Equal(f.pinned,i.key) || o.feed!=f || !o.a.verified || probe==nil {
+		return errors.New("official offer did not match the installed WebView2 lane")
+	}
+	requested,floor:=o.Version(),o.floor
 	archive,err:=f.Download(ctx,o)
 	if err!=nil { return err }
 	if err:=ctx.Err();err!=nil { return err }
@@ -65,5 +76,5 @@ func (f *OfficialFeed) applyExplicit(ctx context.Context, i *Installer, requeste
 	}
 	// This takes the exclusive last-close lease, rechecks the durable floor,
 	// verifies the offer twice, requires native readiness and commits atomically.
-	return i.ApplyAfterClose(ctx,s,bytes.NewReader(archive),lookup,probe)
+	return i.apply(ctx,false,s,bytes.NewReader(archive),lookup,probe,guard)
 }

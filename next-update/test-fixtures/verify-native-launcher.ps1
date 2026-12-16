@@ -70,6 +70,16 @@ try {
   & $helper --install 1.3.1c $bundleC
   Assert-Native 'Install verified predecessor into a new per-user slot'
   Expect-Version '1.3.1c'
+  $policy = (& $helper --auto-updates | Out-String).Trim()
+  Assert-Native 'Read first-run update policy'
+  if ($policy -cne 'Automatic updates: off') { throw "Fresh verify install was not default-off: $policy" }
+  & $helper --auto-updates required-after-close
+  Assert-Native 'Persist explicit first-run update policy'
+  if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close') { throw 'Explicit policy did not persist' }
+  & $helper --auto-updates off
+  Assert-Native 'Revoke automatic updates before actual browser fixture'
+  if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Automatic updates were not disabled' }
+  Write-Output 'Verified default-off and explicit enable/disable; the native browser fixture remains offline.'
   if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashBefore) { throw 'Install readiness changed the normal profile' }
 
   $runningLauncher = Start-Process -FilePath $helper -ArgumentList '--launch' -PassThru
@@ -119,7 +129,6 @@ try {
   $env:LOCALAPPDATA = $oldLocalAppData
 }
 
-# Replay above is deliberately rejected by a native command. PowerShell's
-# generated Actions wrapper otherwise propagates that expected LASTEXITCODE.
-# This runs only when all assertions and the finally block completed.
+# A deliberately rejected replay leaves LASTEXITCODE=1; all assertions above
+# must complete normally before reporting this fixture successful.
 exit 0
