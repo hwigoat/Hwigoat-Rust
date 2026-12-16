@@ -1,0 +1,140 @@
+name: Disposable upstream Servo 0.9.0 Windows HTTPS control
+on:
+  push:
+    branches: [verify/disposable-servo090-https-control]
+    paths: [.github/workflows/disposable-servo090-https-control.yml]
+permissions: {}
+jobs:
+  upstream-control:
+    runs-on: windows-2022
+    timeout-minutes: 14
+    steps:
+      - name: Verify official ZIP and test two fixed public pages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          if (Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force | Select-Object -First 1) { throw 'Workspace must be empty; no checkout permitted' }
+          $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('servo-control-' + [guid]::NewGuid()))).FullName
+          $evidence = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'servo-public-evidence')).FullName
+          $zip = Join-Path $root 'servo.zip'
+          $archive = 'https://github.com/servo/servo/releases/download/v0.9.0/servo-x86_64-windows-msvc.zip'
+          $expected = '138a9150ede0c7a0fd14c0fb2ba51742c02939d1a14600763a4fe58046722c57'
+          Invoke-WebRequest -Uri $archive -OutFile $zip -TimeoutSec 150
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -cne $expected) { throw 'Official ZIP digest mismatch' }
+          Write-Host "Official Servo v0.9.0 ZIP SHA256 $expected"
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'binary')
+          $candidates = @(Get-ChildItem -LiteralPath (Join-Path $root 'binary') -Recurse -File -Filter 'servo.exe')
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one official servo.exe' }
+          $exe = $candidates[0].FullName
+          # Never expose Servo's unauthenticated 0.0.0.0 WebDriver listener.
+          # Windows Defender Firewall settings must be active before launching.
+          $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) {
+            throw 'All active firewall profiles and local rules are required'
+          }
+          $port = Get-Random -Minimum 49152 -Maximum 65535
+          if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { throw 'Port in use' }
+          $inbound = 'ServoOfflineControlInbound-' + [guid]::NewGuid()
+          $private = 'ServoControlPrivateOutbound-' + [guid]::NewGuid()
+          New-NetFirewallRule -Name $inbound -DisplayName $inbound -Direction Inbound -Enabled True -Profile Any -Action Block -Protocol TCP -LocalPort $port -RemoteAddress @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0') | Out-Null
+          New-NetFirewallRule -Name $private -DisplayName $private -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress @('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','168.63.129.16','fc00::/7','fe80::/10','ff00::/8') | Out-Null
+          $ir = Get-NetFirewallRule -PolicyStore ActiveStore -Name $inbound
+          $or = Get-NetFirewallRule -PolicyStore ActiveStore -Name $private
+          $addresses = @($ir | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
+          $localPort = $ir | Get-NetFirewallPortFilter | Select-Object -ExpandProperty LocalPort
+          if ($ir.Enabled -ne 'True' -or $ir.Action -ne 'Block' -or $ir.Direction -ne 'Inbound' -or "$localPort" -ne "$port" -or $addresses.Count -ne 3 -or
+              $or.Enabled -ne 'True' -or $or.Action -ne 'Block' -or $or.Direction -ne 'Outbound' -or
+              ($or | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe) { throw 'Effective isolation rule mismatch' }
+          Write-Host 'Verified active inbound WebDriver block and private-network deny for Servo'
+          $profile = (New-Item -ItemType Directory -Path (Join-Path $root 'profile')).FullName
+          $env:APPDATA = $profile
+          $env:LOCALAPPDATA = $profile
+          $env:USERPROFILE = $profile
+          Get-ChildItem Env: | Where-Object Name -Match '(?i)(TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|PROXY|API_KEY|AUTHORIZATION)' | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }
+          function Request-Local($method, $path, $body = $null) {
+            $p = @{ Method=$method; Uri="http://127.0.0.1:$port$path"; TimeoutSec=45; NoProxy=$true }
+            if ($null -ne $body) { $p.ContentType = 'application/json'; $p.Body = ConvertTo-Json -InputObject $body -Depth 8 -Compress }
+            return Invoke-RestMethod @p
+          }
+          function Allowed-Location([uri]$u, [string[]]$hosts) {
+            return $u.IsAbsoluteUri -and $u.Scheme -ceq 'https' -and $hosts -contains $u.DnsSafeHost -and $u.IsDefaultPort -and [string]::IsNullOrEmpty($u.UserInfo)
+          }
+          $tests = @(
+            @{ name='control'; address='https://example.com/'; hosts=@('example.com'); pattern='Example Domain' },
+            @{ name='naver'; address='https://naver.com/'; hosts=@('naver.com','www.naver.com'); pattern='NAVER|네이버' }
+          )
+          $p = $null
+          $session = $null
+          $failed = @()
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList @('--headless','--screen-size=1024x768',"--webdriver=$port",'about:blank') -WorkingDirectory $profile -RedirectStandardOutput (Join-Path $root 'servo.out') -RedirectStandardError (Join-Path $root 'servo.err') -PassThru
+            for ($i=0; $i -lt 40; $i++) {
+              if ($p.HasExited) { throw "Servo exited before accepting local WebDriver: $($p.ExitCode)" }
+              $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+              if ($listen -and @($listen | Where-Object OwningProcess -eq $p.Id).Count -eq 1) { break }
+              Start-Sleep -Milliseconds 250
+            }
+            if ($i -eq 40) { throw 'Timed out waiting for official Servo listener' }
+            $reply = Request-Local POST '/session' @{capabilities=@{}}
+            $sid = [string]$reply.value.sessionId
+            if ($sid -notmatch '^[a-fA-F0-9-]{12,64}$') { throw 'Unexpected WebDriver session identifier' }
+            $session = '/session/' + $sid
+            Request-Local POST "$session/timeouts" @{pageLoad=30000;script=10000} | Out-Null
+            foreach ($t in $tests) {
+              try {
+                # Check the server's redirect chain without following any unrelated host.
+                $endpoint = [uri]$t.address
+                for ($n=0; $n -lt 5; $n++) {
+                  if (!(Allowed-Location $endpoint $t.hosts)) { throw 'Unapproved preflight destination' }
+                  $r = Invoke-WebRequest -Uri $endpoint -NoProxy -MaximumRedirection 0 -SkipHttpErrorCheck -TimeoutSec 20
+                  if ([int]$r.StatusCode -in @(301,302,303,307,308)) {
+                    if (!$r.Headers.Location) { throw 'Redirect with no destination' }
+                    $endpoint = [uri]::new($endpoint, [string]@($r.Headers.Location)[0]); continue
+                  }
+                  if ([int]$r.StatusCode -ne 200) { throw "HTTPS preflight status $([int]$r.StatusCode)" }
+                  break
+                }
+                if ($n -eq 5) { throw 'Redirect limit' }
+                Request-Local POST "$session/url" @{url=$endpoint.AbsoluteUri} | Out-Null
+                $url = [uri](Request-Local GET "$session/url").value
+                if (!(Allowed-Location $url $t.hosts)) { throw 'Unexpected final Servo destination' }
+                $title = [string](Request-Local GET "$session/title").value
+                $script = 'return {body:document.body ? document.body.innerText.length : 0, elements:document.querySelectorAll("body *").length, ready:document.readyState};'
+                $dom = (Request-Local POST "$session/execute/sync" @{script=$script;args=@()}).value
+                if ($title -notmatch $t.pattern -or $dom.body -lt 10 -or $dom.elements -lt 3 -or $dom.ready -notin @('interactive','complete')) { throw 'Expected public document not established' }
+                $png = [Convert]::FromBase64String((Request-Local GET "$session/screenshot").value)
+                if ($png.Length -lt 1000 -or $png.Length -gt 2000000) { throw 'Invalid screenshot size' }
+                $memory = [IO.MemoryStream]::new($png)
+                $picture = [System.Drawing.Bitmap]::new($memory)
+                try {
+                  if ($picture.Width -lt 200 -or $picture.Height -lt 200) { throw 'Invalid rendered dimensions' }
+                  $colors = [Collections.Generic.HashSet[int]]::new()
+                  for ($y=1; $y -lt $picture.Height; $y+=9) {
+                    for ($x=1; $x -lt $picture.Width; $x+=9) { [void]$colors.Add($picture.GetPixel($x,$y).ToArgb()) }
+                  }
+                  if ($colors.Count -lt 3) { throw 'Screenshot appears blank' }
+                  [IO.File]::WriteAllBytes((Join-Path $evidence ($t.name + '.png')), $png)
+                  $matchedTitle = if ($t.name -eq 'control') { 'Example Domain' } else { 'NAVER/네이버 matched' }
+                  # Never echo remote-controlled title/body into the workflow log.
+                  Write-Host "SERVO_HTTPS_PASS case=$($t.name) origin=$($url.Scheme)://$($url.DnsSafeHost) title=$matchedTitle elements=$($dom.elements) pixels=$($picture.Width)x$($picture.Height) colors=$($colors.Count)"
+                } finally { $picture.Dispose(); $memory.Dispose() }
+              } catch {
+                $failed += $t.name
+                # Error text can contain remote-controlled strings, so report only a fixed category.
+                Write-Host "SERVO_HTTPS_FAIL case=$($t.name) exception=$($_.Exception.GetType().Name)"
+              }
+            }
+            if ($failed.Count) { throw "One or more required fixtures failed: $($failed -join ',')" }
+          } finally {
+            if ($session -and $p -and !$p.HasExited) { try { Request-Local DELETE $session | Out-Null } catch {} }
+            if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            Remove-NetFirewallRule -Name $inbound,$private -ErrorAction SilentlyContinue
+          }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: servo090-public-page-pixels
+          path: ${{ runner.temp }}/servo-public-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 2
