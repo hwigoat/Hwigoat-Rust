@@ -67,13 +67,19 @@ jobs:
             @{ name='control'; address='https://example.com/'; hosts=@('example.com'); pattern='Example Domain' },
             @{ name='naver'; address='https://naver.com/'; hosts=@('naver.com','www.naver.com'); pattern='NAVER|네이버' }
           )
+          $cliHelp = (& $exe --help 2>&1 | Out-String)
+          if ($cliHelp -notmatch '--webdriver' -or $cliHelp -notmatch '--headless') { throw 'Pinned Servo binary does not expose the required CLI flags' }
           $p = $null
           $session = $null
           $failed = @()
           try {
-            $p = Start-Process -FilePath $exe -ArgumentList @('--headless','--screen-size=1024x768',"--webdriver=$port",'about:blank') -WorkingDirectory $profile -RedirectStandardOutput (Join-Path $root 'servo.out') -RedirectStandardError (Join-Path $root 'servo.err') -PassThru
+            $p = Start-Process -FilePath $exe -ArgumentList @('--headless',"--webdriver=$port",'about:blank') -WorkingDirectory $profile -RedirectStandardOutput (Join-Path $root 'servo.out') -RedirectStandardError (Join-Path $root 'servo.err') -PassThru
             for ($i=0; $i -lt 40; $i++) {
-              if ($p.HasExited) { throw "Servo exited before accepting local WebDriver: $($p.ExitCode)" }
+              if ($p.HasExited) {
+                # Before any public navigation, only print recognized startup diagnostic lines.
+                Get-Content -LiteralPath (Join-Path $root 'servo.err') -ErrorAction SilentlyContinue | Where-Object { $_ -match 'unrecognized|unknown option|panic|RequiredExtensionUnavailable|NoSuitable|renderer|not supported|graphics' } | Select-Object -First 8
+                throw "Servo exited before accepting local WebDriver: $($p.ExitCode)"
+              }
               $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
               if ($listen) {
                 if (@($listen).Count -ne 1 -or $listen.OwningProcess -ne $p.Id -or $listen.LocalAddress -notin @('0.0.0.0','127.0.0.1')) { throw 'Unexpected WebDriver listener' }
