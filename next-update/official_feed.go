@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +26,6 @@ const (
 	signatureBytes = 88
 )
 
-var officialPublisherKey string // Build-time only; deliberately empty by default.
-
 var (
 	ErrOfficialOfferChanged = errors.New("official update disappeared or changed")
 	ErrOfficialFeedUnavailable = errors.New("official update feed unavailable")
@@ -41,13 +38,12 @@ type OfficialFeed struct {
 	pinned ed25519.PublicKey
 }
 
-// NewOfficialFeed never accepts a key, URL, proxy, or transport from a user,
-// renderer, settings, package, or command argument. The installer must build
-// with its audited publisher key. Missing keys do not enable discovery.
-func NewOfficialFeed() (*OfficialFeed, error) {
-	k, err := base64.StdEncoding.Strict().DecodeString(officialPublisherKey)
-	if err != nil || len(k) != ed25519.PublicKeySize || base64.StdEncoding.EncodeToString(k) != officialPublisherKey {
-		return nil, errors.New("official feed lacks the built-in WebView2 trust anchor")
+// OfficialFeed derives its immutable trust from the same trusted install
+// coordinator used for activation. There is no separate feed key to mix up.
+// The native launcher embeds that key at compile time.
+func (i *Installer) OfficialFeed() (*OfficialFeed,error) {
+	if i==nil || len(i.key)!=ed25519.PublicKeySize {
+		return nil,errors.New("official feed lacks the installed WebView2 trust anchor")
 	}
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 10*time.Second, KeepAlive: 30*time.Second}).DialContext,
@@ -61,7 +57,7 @@ func NewOfficialFeed() (*OfficialFeed, error) {
 		DisableCompression: true,
 		// No environment-proxy or cookie/credential substitution for this lane.
 	}
-	return newOfficialFeed(transport, k), nil
+	return newOfficialFeed(transport, i.key), nil
 }
 
 // The only transport-injection seam is package-private for offline fixtures.
@@ -170,36 +166,41 @@ type OfficialOffer struct {
 func (o OfficialOffer) Version() string { return o.a.Version() }
 func (o OfficialOffer) RequiredNotice() bool { return o.a.Required() }
 
-func (f *OfficialFeed) exact(ctx context.Context, tag, installed string) (Accepted,error) {
+func (f *OfficialFeed) exactSigned(ctx context.Context, tag, installed string) (Accepted,[]byte,[]byte,error) {
 	v,valid:=version(tag); floor,floorOK:=version(installed)
-	if !valid || !floorOK || !newer(v,floor) { return Accepted{},ErrOfficialOfferChanged }
+	if !valid || !floorOK || !newer(v,floor) { return Accepted{},nil,nil,ErrOfficialOfferChanged }
 	ctx,cancel:=context.WithTimeout(ctx,30*time.Second)
 	defer cancel()
 	exact,present,err:=f.get(ctx,apiRoot+"/tags/"+tag,releaseListLimit,false)
-	if err!=nil { return Accepted{},err }
-	if !present { return Accepted{},ErrOfficialOfferChanged }
+	if err!=nil { return Accepted{},nil,nil,err }
+	if !present { return Accepted{},nil,nil,ErrOfficialOfferChanged }
 	wrapped:=make([]byte,0,len(exact)+2)
 	wrapped=append(wrapped,'[')
 	wrapped=append(wrapped,exact...)
 	wrapped=append(wrapped,']')
 	selected,ok,err:=SelectRelease(wrapped,installed)
 	if err!=nil || !ok || selected.Tag!=tag {
-		return Accepted{},ErrOfficialOfferChanged
+		return Accepted{},nil,nil,ErrOfficialOfferChanged
 	}
 	raw,present,err:=f.asset(ctx,tag,manifestFile,manifestMax,false)
-	if err!=nil { return Accepted{},err }
-	if !present { return Accepted{},ErrOfficialOfferChanged }
+	if err!=nil { return Accepted{},nil,nil,err }
+	if !present { return Accepted{},nil,nil,ErrOfficialOfferChanged }
 	sig,present,err:=f.asset(ctx,tag,signatureFile,signatureBytes,true)
-	if err!=nil { return Accepted{},err }
-	if !present { return Accepted{},ErrOfficialOfferChanged }
+	if err!=nil { return Accepted{},nil,nil,err }
+	if !present { return Accepted{},nil,nil,ErrOfficialOfferChanged }
 	verified,err:=Verify(tag,installed,raw,sig,f.pinned)
-	if err!=nil { return Accepted{},err }
+	if err!=nil { return Accepted{},nil,nil,err }
 	var fields struct{ Assets []struct{ Name string `json:"name"`; Size int64 `json:"size"` } `json:"assets"` }
-	if err:=json.Unmarshal(exact,&fields);err!=nil { return Accepted{},ErrOfficialOfferChanged }
+	if err:=json.Unmarshal(exact,&fields);err!=nil { return Accepted{},nil,nil,ErrOfficialOfferChanged }
 	for _,asset:=range fields.Assets {
-		if asset.Name==archiveName(tag) && asset.Size==verified.info.Size { return verified,nil }
+		if asset.Name==archiveName(tag) && asset.Size==verified.info.Size { return verified,raw,sig,nil }
 	}
-	return Accepted{},ErrOfficialOfferChanged
+	return Accepted{},nil,nil,ErrOfficialOfferChanged
+}
+
+func (f *OfficialFeed) exact(ctx context.Context, tag, installed string) (Accepted,error) {
+	a,_,_,err:=f.exactSigned(ctx,tag,installed)
+	return a,err
 }
 
 // Discover returns a signed offer for display; it never tries to install it.

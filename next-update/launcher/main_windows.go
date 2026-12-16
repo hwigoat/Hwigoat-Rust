@@ -1,7 +1,7 @@
 //go:build windows
 
-// Native WebView2 launcher. This entry point deliberately supports only a
-// locally supplied, signed bundle. No live release transport is compiled in.
+// Native WebView2 launcher. Ordinary launch never performs network update
+// work; explicit commands can check or apply a signed official offer.
 package main
 
 import (
@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -320,12 +321,30 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt)
+	defer cancel()
 	switch {
 	case len(args)==3 && (args[0]=="--install" || args[0]=="--apply"):
 		return installBundle(ctx, i, args[0]=="--install", args[1], args[2], k)
 	case len(args)==2 && args[0]=="--recover":
 		return i.RecoverPrevious(ctx, args[1], probe)
+	case len(args)==1 && args[0]=="--check-official":
+		f,err:=i.OfficialFeed()
+		if err!=nil { return err }
+		floor,err:=i.UpdateFloor()
+		if err!=nil { return err }
+		o,ok,err:=f.Discover(ctx,floor)
+		if err!=nil { return err }
+		if !ok {
+			fmt.Println("No newer verified stable WebView2 release.")
+			return nil
+		}
+		fmt.Printf("Verified offer %s; required notice=%t. No installation was attempted.\n",o.Version(),o.RequiredNotice())
+		return nil
+	case len(args)==2 && args[0]=="--apply-official":
+		f,err:=i.OfficialFeed()
+		if err!=nil { return err }
+		return f.ApplyExplicit(ctx,i,args[1],probe)
 	case len(args)==1 && (args[0]=="--status" || args[0]=="--launch"):
 		l, err := i.OpenActive()
 		if err != nil {
@@ -340,7 +359,7 @@ func run(args []string) error {
 		cmd.Env = processEnv("")
 		return cmd.Run()
 	}
-	return errors.New("usage: --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --status | --launch")
+	return errors.New("usage: --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --status | --launch")
 }
 
 func main(){

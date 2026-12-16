@@ -2,7 +2,8 @@
 
 This exact branch is 1.3.1c WebView2 source with 1.3.1d version metadata
 and a native launcher/host readiness contract. It does not include CEF, a
-CFI investigation, legacy 1.2.x installers, or a network update feed.
+CFI investigation, legacy 1.2.x installers, or a deployed update feed. The combined branch adds
+independently triggered commands without changing ordinary launcher startup.
 
 The launcher takes its Ed25519 public key only at compile time and rejects a
 missing key. Offline installation accepts independent signed WebView2 bundles;

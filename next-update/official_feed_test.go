@@ -147,7 +147,7 @@ func TestOfficialRejectsMisroutedTransportAndInvalidKeys(t *testing.T) {
 	if _,ok,err:=wrong.Discover(ctx,"1.3.1c");ok || err==nil {
 		t.Fatal("discovery offered an unsigned package")
 	}
-	if officialPublisherKey=="" {
-		if pkg,err:=NewOfficialFeed();err==nil || pkg!=nil { t.Fatal("missing publisher key enabled official delivery") }
+	if pkg,err:=(&Installer{}).OfficialFeed();err==nil || pkg!=nil {
+		t.Fatal("missing installed publisher key enabled official delivery")
 	}
 }
