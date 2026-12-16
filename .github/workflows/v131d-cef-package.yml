@@ -1,0 +1,62 @@
+name: 1.3.1d CEF unsigned development bundle (no release)
+on:
+  push:
+    branches: [verify/1.3.1d-cef-package]
+permissions:
+  contents: read
+jobs:
+  windows-cef:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and exercise the pinned CEF sandbox bootstrap
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Verification checkout mismatch' }
+          if ((git rev-parse HEAD~1) -ne 'a4a9c486dd94af4954083e99196dcfe1c0394429') { throw 'Unexpected verification base' }
+          if (git diff --name-only HEAD~1 HEAD -- . ':!.github/workflows/v131d-cef-package.yml' ':!cef-browser/tools/pack-131d-dev.py') { throw 'Product source differs from exact verified CEF source' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msvc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$msvc) { throw 'MSVC not found' }
+          & (Join-Path $msvc 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Missing Rust Windows target' }
+          $env:CEF_PATH = (& ./cef-browser/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'cef-sdk-131d'))
+          $env:PATH = "$env:CEF_PATH;$env:PATH"
+          cargo test --locked --manifest-path cef-browser/Cargo.toml --features cef-preview --lib --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'CEF Rust tests failed' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'cef-verify-131d'
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir $bundle
+          & ./cef-browser/tools/stage-cef-158108-candidate.ps1 -Bundle $bundle -LinkSdk $env:CEF_PATH
+      - name: Freeze development ZIP, extract and test those exact bytes
+        run: |
+          $base = 'a4a9c486dd94af4954083e99196dcfe1c0394429'
+          $bundle = Join-Path $env:RUNNER_TEMP 'cef-verify-131d'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'cef-artifact'
+          $verify = Join-Path $env:RUNNER_TEMP 'cef-exact-zip-131d'
+          $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $bundle 'HwigoatRustCef.dll')
+          if ($sig.Status -ne 'NotSigned') { throw 'Check unexpected first-party Authenticode state' }
+          python -u cef-browser/tools/pack-131d-dev.py freeze $bundle $out $base
+          if ($LASTEXITCODE) { throw 'Packaging and manifest creation failed' }
+          python -u cef-browser/tools/pack-131d-dev.py verify $verify $out $base
+          if ($LASTEXITCODE) { throw 'ZIP verification failed before smoke' }
+          python -u cef-browser/tools/smoke-relaunch.py (Join-Path $verify 'HwigoatRustCef.exe')
+          if ($LASTEXITCODE) { throw 'Frozen ZIP smoke failed' }
+          python -u cef-browser/tools/pack-131d-dev.py recheck $verify $out $base
+          if ($LASTEXITCODE) { throw 'Frozen ZIP/extracted bytes changed during smoke' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-CEF-1.3.1d-UNSIGNED-DEV-Windows-x64
+          path: cef-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
