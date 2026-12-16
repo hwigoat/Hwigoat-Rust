@@ -343,30 +343,52 @@ impl Index {
         let words: Vec<&str> = text.split_whitespace().collect();
         let mut matches = 0usize;
         let mut ranks: [Vec<&Entry>; 4] = Default::default();
-        for (offset, entry) in self.entries[start..end].iter().enumerate() {
-            if offset & 255 == 0 && stop.load(Ordering::Relaxed) {
-                break;
+        if text.is_empty() {
+            let mut cursor = start;
+            while cursor < end {
+                if matches & 255 == 0 && stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let entry = &self.entries[cursor];
+                debug_assert_eq!(entry.parent, folder);
+                matches += 1;
+                if entry.row.folder {
+                    if ranks[0].len() < MAX_RESULTS {
+                        ranks[0].push(entry);
+                    }
+                    // List only direct children: a DFS entry already stores
+                    // its exclusive subtree end. Files keep a linear scan.
+                    cursor = entry.end;
+                } else {
+                    if ranks[1].len() < MAX_RESULTS {
+                        ranks[1].push(entry);
+                    }
+                    cursor += 1;
+                }
             }
-            let rank = if text.is_empty() {
-                if entry.parent != folder { continue; }
-                usize::from(!entry.row.folder)
-            } else if entry.folded_name == text
-                || (!entry.row.folder && entry.folded_name.rsplit_once('.')
-                    .is_some_and(|(stem, _)| stem == text))
-            {
-                0
-            } else if entry.folded_name.starts_with(&text) {
-                1
-            } else if words.iter().all(|word| entry.folded_name.contains(word)) {
-                2
-            } else if words.iter().all(|word| entry.folded_relative.contains(word)) {
-                3
-            } else {
-                continue;
-            };
-            matches += 1;
-            if ranks[rank].len() < MAX_RESULTS {
-                ranks[rank].push(entry);
+        } else {
+            for (offset, entry) in self.entries[start..end].iter().enumerate() {
+                if offset & 255 == 0 && stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let rank = if entry.folded_name == text
+                    || (!entry.row.folder && entry.folded_name.rsplit_once('.')
+                        .is_some_and(|(stem, _)| stem == text))
+                {
+                    0
+                } else if entry.folded_name.starts_with(&text) {
+                    1
+                } else if words.iter().all(|word| entry.folded_name.contains(word)) {
+                    2
+                } else if words.iter().all(|word| entry.folded_relative.contains(word)) {
+                    3
+                } else {
+                    continue;
+                };
+                matches += 1;
+                if ranks[rank].len() < MAX_RESULTS {
+                    ranks[rank].push(entry);
+                }
             }
         }
         for rank in &mut ranks {
@@ -506,6 +528,34 @@ mod tests {
             let guard = search.reveal_folder(row.id).unwrap();
             assert_eq!(guard.as_ref(), f.0.join(branch).join("부품"));
         }
+    }
+    #[test]
+    fn blank_listing_skips_subtrees_but_text_search_still_recurses() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.0.join("A/Child")).unwrap();
+        fs::create_dir(f.0.join("B")).unwrap();
+        for name in ["A/Child/deep.txt", "A/z-local.txt", "top.txt"] {
+            fs::write(f.0.join(name), b"").unwrap();
+        }
+        let (search, rx) = start(&f);
+        let root = next(&search, &rx);
+        assert_eq!(root.matches, 3);
+        assert_eq!(root.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+                   ["A", "B", "top.txt"]);
+        let id = root.rows[0].id;
+        search.query_at(" \t", Some(id));
+        let child = next(&search, &rx);
+        assert_eq!(child.matches, 2);
+        assert_eq!(child.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+                   ["Child", "z-local.txt"]);
+        search.query_at("deep", Some(id));
+        let recursive = next(&search, &rx);
+        assert_eq!(recursive.matches, 1);
+        assert_eq!(recursive.rows[0].name, "deep.txt");
+        search.query_at("", Some(root.rows[1].id));
+        assert_eq!(next(&search, &rx).matches, 0);
+        search.query_at("", Some(usize::MAX));
+        assert_eq!(next(&search, &rx), root);
     }
     #[test]
     fn latest_query_wins_and_results_are_bounded() {
