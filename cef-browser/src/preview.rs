@@ -98,12 +98,15 @@ enum Action {
 pub(super) type WindowId = u64;
 const MAIN_WINDOW: WindowId = 1;
 
-// Reuse the same asset as the WebView2 shell. Brand the live CEF windows,
-// not the pinned vendor bootstrap or its sandbox resources.
+const RELAUNCH_URL_SWITCH: &str = "hwigoat-cef-relaunch-url";
+
+// These are the 32px and 64px PNG frames from the existing Next Neon Moon
+// Windows icon. The vendor bootstrap and sandbox resources stay untouched.
 fn apply_next_window_icon(window: &Window) {
-    const ICON: &[u8; 64 * 64 * 4] = include_bytes!("../../browser/src/app.rgba");
-    if let Some(mut image) = image_create()
-        && image.add_bitmap(2.0, 64, 64, ColorType::RGBA_8888, AlphaType::POSTMULTIPLIED, Some(ICON)) != 0
+    let Some(mut image) = image_create() else { return; };
+    let standard = image.add_png(1.0, Some(include_bytes!("next-icon-32.png")));
+    let high_dpi = image.add_png(2.0, Some(include_bytes!("next-icon-64.png")));
+    if standard != 0 || high_dpi != 0
     {
         window.set_window_icon(Some(&mut image));
         window.set_window_app_icon(Some(&mut image));
@@ -2255,7 +2258,7 @@ wrap_browser_process_handler! {
             if self.state.fixture_origin.is_some() { return 0; }
             // CEF serializes relaunches by root_cache_path. Never start a
             // second runtime against the same profile, nor replay switches.
-            let key = CefString::from("url");
+            let key = CefString::from(RELAUNCH_URL_SWITCH);
             let url = command_line.and_then(|cmd| {
                 let arg = CefString::from(&cmd.switch_value(Some(&key))).to_string();
                 web_address(&arg)
@@ -2300,6 +2303,13 @@ wrap_app! {
                 return;
             }
             let Some(cmd) = command_line else { return };
+            // Keep general Chromium command-line arguments disabled. Carry
+            // only Launch::parse's validated normal URL through the singleton
+            // channel, whose command line may no longer contain the raw argv.
+            if self.state.fixture_origin.is_none() && self.state.home != BLANK_TAB {
+                let key = CefString::from(RELAUNCH_URL_SWITCH);
+                cmd.append_switch_with_value(Some(&key), Some(&CefString::from(self.state.home.as_str())));
+            }
             let key = CefString::from("disable-features");
             let prior = CefString::from(&cmd.switch_value(Some(&key))).to_string();
             let features = without_spare(&prior);
