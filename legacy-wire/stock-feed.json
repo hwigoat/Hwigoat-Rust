@@ -1,0 +1,10 @@
+[
+  {"tag_name":"1.3.1c","draft":false,"prerelease":false,"assets":[]},
+  {"tag_name":"1.3.1b","draft":false,"prerelease":false,"assets":[]},
+  {"tag_name":"1.3.1","draft":false,"prerelease":false,"assets":[]},
+  {"tag_name":"v1.2.7","draft":false,"prerelease":false,"assets":[{"name":"Hwigoat_Rust_Setup_v1.2.7_x64.exe"},{"name":"update.json"},{"name":"update.sig"}]},
+  {"tag_name":"261214_1.2.6","draft":false,"prerelease":false,"assets":[{"name":"Hwigoat_Rust_Setup_v261214_1.2.6_x64.exe"},{"name":"update.json"},{"name":"update.sig"}]},
+  {"tag_name":"1.3.0","draft":false,"prerelease":false,"assets":[]},
+  {"tag_name":"v261211_1.2.6","draft":false,"prerelease":false,"assets":[{"name":"Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe"},{"name":"update.json"},{"name":"update.sig"}]},
+  {"tag_name":"1.2.5d_pb","draft":false,"prerelease":true,"assets":[{"name":"Hwigoat_Rust_Setup_v1.2.5d_pb_x64.exe"},{"name":"update.json"},{"name":"update.sig"}]}
+]
