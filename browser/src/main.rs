@@ -89,7 +89,10 @@ fn open_future(&mut self){
     }
 }
 fn future_loaded(&mut self){
-    if let Some(f)=self.future.as_mut(){if f.ready{return;} f.ready=true;}
+    if let Some(f)=self.future.as_mut(){
+        if f.ready{f.invalidate_shell_snapshot();self.sync();return;}
+        f.ready=true;
+    }
     self.exit_page_fullscreen();self.fullscreen.browser=false;self.apply_fullscreen();
     self.panel=false;self.close_transients();self.last_layout.set(None);
     self.layout();self.sync();
@@ -298,14 +301,20 @@ fn engine_groups(&self)->usize{
     for t in &self.tabs{if let Some(v)=&t.view{if let Some(pid)=browser_pid(v){pids.insert(pid);}}}
     pids.len()
 }
+fn sync_future_shell(&self)->Option<bool>{
+    let f=self.future.as_ref()?;
+    if !self.future_active(){return None;}
+    let tabs: Vec<_>=self.tabs.iter().map(|t|serde_json::json!({"id":t.id,"title":t.entry.title,"url":t.entry.url,"private":t.private,"muted":t.audio.muted,"playing":t.audio.playing})).collect();
+    let data=serde_json::json!({"tabs":tabs,"active":self.active_id(),"url":self.tabs.get(self.active).map(|t|t.entry.url.as_str()).unwrap_or(""),"future_overlay":f.overlay,"future_files":f.files,"native_frame":self.window.is_decorated(),"private_active":self.download_scope().0,"notice":self.notice,"maximized":self.window.is_maximized(),"browser_version":RELEASE_DISPLAY});
+    let includes_private=self.tabs.iter().any(|t|t.private);
+    f.render_shell_snapshot(data.to_string(),includes_private).ok()
+}
 fn sync(&self){
     if self.future_active(){
-        let f=self.future.as_ref().unwrap();
-        let tabs: Vec<_>=self.tabs.iter().map(|t|serde_json::json!({"id":t.id,"title":t.entry.title,"url":t.entry.url,"private":t.private,"muted":t.audio.muted,"playing":t.audio.playing})).collect();
-        let data=serde_json::json!({"tabs":tabs,"active":self.active_id(),"url":self.tabs.get(self.active).map(|t|t.entry.url.as_str()).unwrap_or(""),"future_overlay":f.overlay,"future_files":f.files,"native_frame":self.window.is_decorated(),"private_active":self.download_scope().0,"notice":self.notice,"maximized":self.window.is_maximized(),"browser_version":RELEASE_DISPLAY});
-        let _=f.view.evaluate_script(&format!("window.renderState?.({data})"));
+        self.sync_future_shell();
         return;
     }
+    if let Some(f)=&self.future{f.invalidate_shell_snapshot();}
     if let Some(native)=&self.native {
         if !self.panel {
             if !self.fullscreen.active() {
@@ -334,7 +343,7 @@ fn sync(&self){
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
-fn invalidate_ui(&self){self.last_ui.borrow_mut().clear();}
+fn invalidate_ui(&self){self.last_ui.borrow_mut().clear();if let Some(f)=&self.future{f.invalidate_shell_snapshot();}}
 fn save(&mut self){if self.save_tx.is_some() && self.save_due.is_none(){self.save_due=Some(Instant::now()+Duration::from_millis(350));}}
 fn flush_save(&mut self){
     self.save_due=None;
@@ -764,10 +773,25 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             if future_smoke&&ready&&ui_ok&&content_ok&&!future_probe_done{
                 if app.future.is_none(){app.open_future();}
                 if !future_probing&&app.future_active(){
+                    // No new renderState IPC for duplicate snapshots, even
+                    // though the real WebView still needs the next title.
+                    let _=app.sync_future_shell();
+                    let dup_a=app.sync_future_shell();
+                    let dup_b=app.sync_future_shell();
+                    if dup_a!=Some(false)||dup_b!=Some(false){
+                        trace("Future Glass duplicate shell snapshots were not suppressed");
+                        std::process::exit(5);
+                    }
+                    if let Some(t)=app.tabs.get_mut(app.active){t.entry.title="Hwigoat fresh shell state".into();}
+                    if app.sync_future_shell()!=Some(true){
+                        trace("Future Glass changed shell snapshot was not dispatched");
+                        std::process::exit(5);
+                    }
+                    trace("Future Glass skipped two duplicate shell IPC calls and dispatched the updated title");
                     if let Some(f)=app.future.as_ref(){
                         let p=app.proxy.clone();
                         future_probing=f.view.evaluate_script_with_callback(
-                            "Boolean(document.querySelector('.rail')&&document.querySelector('#workspace')&&!document.querySelector('#workspace').hidden&&typeof window.renderFutureFiles==='function')",
+                            "Boolean(document.querySelector('.rail')&&document.querySelector('#workspace')&&!document.querySelector('#workspace').hidden&&typeof window.renderFutureFiles==='function'&&document.querySelector('.tab-row.active .tab-select')?.textContent.includes('Hwigoat fresh shell state'))",
                             move |r|{let _=p.send_event(Msg::FutureSmoke(r));}).is_ok();
                     }
                 }
