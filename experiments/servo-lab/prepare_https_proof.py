@@ -198,7 +198,9 @@ TCP_GUARD = r'''    fn call(&mut self, dest: Destination) -> Self::Future {
                 }
                 Err(socket_error)
             };
-            tokio::time::timeout(Duration::from_secs(pref!(network_connection_timeout)), connect)
+            // Copy the scalar and drop the Preferences guard before awaiting.
+            let timeout_seconds = pref!(network_connection_timeout);
+            tokio::time::timeout(Duration::from_secs(timeout_seconds), connect)
                 .await
                 .map_err(|e| ConnectionError::HttpError(BoxError::from(e)))?
                 .map_err(|e| ConnectionError::HttpError(BoxError::from(e)))
