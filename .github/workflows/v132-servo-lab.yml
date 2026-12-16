@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  offline-viewport:
+  offline-angle-viewport:
     runs-on: windows-2022
     timeout-minutes: 75
     steps:
@@ -51,15 +51,31 @@ jobs:
         working-directory: servo-upstream
         shell: pwsh
         run: .\mach fetch
-      - name: Build the real Servo embedding example
+      - name: Build the real Servo embedding example with the Windows ANGLE backend
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
         working-directory: servo-upstream
         shell: pwsh
         run: |
-          cargo build --locked -p servo --example winit_minimal
+          cargo build --locked -p servo --example winit_minimal --features no-wgl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The upstream Windows shell stages its build output DLLs beside the EXE.
+      # Match the example's own Cargo target; never use DLLs from PATH.
+      - name: Stage build-produced ANGLE DLLs beside the example
+        working-directory: servo-upstream
+        shell: pwsh
+        run: |
+          $output = 'target/debug/examples'
+          $builds = @(Get-ChildItem -LiteralPath 'target/debug/build' -Directory -Filter 'mozangle-*')
+          foreach ($dll in @('libEGL.dll', 'libGLESv2.dll')) {
+            $matches = @($builds | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Filter $dll })
+            if ($matches.Count -eq 0) { throw "Missing ANGLE build output: $dll" }
+            $digests = @($matches | Get-FileHash -Algorithm SHA256 | Select-Object -ExpandProperty Hash -Unique)
+            if ($digests.Count -ne 1) { throw "Conflicting ANGLE build outputs: $dll" }
+            Copy-Item -LiteralPath $matches[0].FullName -Destination (Join-Path $output $dll)
+          }
+          Get-ChildItem -LiteralPath $output -File | Where-Object Name -In @('winit_minimal.exe','libEGL.dll','libGLESv2.dll') | Get-FileHash -Algorithm SHA256
       - name: Verify real Servo pixels, offline navigation, and history
         shell: pwsh
         run: |
