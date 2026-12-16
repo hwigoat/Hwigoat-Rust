@@ -96,6 +96,15 @@ func Verify(tag, installed string, raw, rawSignature []byte, pinned ed25519.Publ
 	if !nextOK || !currentOK || newer(releaseOrder{1,3,1,0}, current) || !newer(next, current) {
 		return Accepted{}, errors.New("invalid, old or replayed WebView2 update version")
 	}
+	return verifyExact(tag, raw, rawSignature, pinned)
+}
+
+// verifyExact authenticates a previously authorized local slot; callers must
+// enforce delivery ordering or use the explicit recovery path before launch.
+func verifyExact(tag string, raw, rawSignature []byte, pinned ed25519.PublicKey) (Accepted, error) {
+	if v, ok := version(tag); !ok || newer(releaseOrder{1,3,1,0}, v) {
+		return Accepted{}, errors.New("invalid exact WebView2 tag")
+	}
 	if len(raw) == 0 || len(raw) > manifestMax || len(rawSignature) != base64.StdEncoding.EncodedLen(ed25519.SignatureSize) || len(pinned) != ed25519.PublicKeySize {
 		return Accepted{}, errors.New("invalid signed manifest size or trusted key")
 	}

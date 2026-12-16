@@ -92,7 +92,7 @@ func (a Accepted) stageIn(root string, r io.Reader) (staged Staged, problem erro
 
 func verifyStagedFile(path string, size int64, expected [sha256.Size]byte) error {
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+	if err != nil || !info.Mode().IsRegular() || indirect(info) || info.Size() != size {
 		return errors.New("staged payload must be a regular file of the expected size")
 	}
 	file, err := os.Open(path)
@@ -101,7 +101,7 @@ func verifyStagedFile(path string, size int64, expected [sha256.Size]byte) error
 	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+	if err != nil || !opened.Mode().IsRegular() || indirect(opened) || !os.SameFile(info, opened) {
 		return errors.New("staged payload changed before verification")
 	}
 	hash := sha256.New()

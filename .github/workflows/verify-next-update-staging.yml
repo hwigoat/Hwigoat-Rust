@@ -1,4 +1,4 @@
-name: Isolated Next updater staging tests (not a release)
+name: Isolated Next updater transaction tests (not a release)
 on:
   push:
     branches: [verify/1.3.1d-next-update-contract]
@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     env:
       GO111MODULE: 'off'
       GOTOOLCHAIN: local
@@ -25,3 +25,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Go toolchain unavailable' }
           go test -v ./next-update
           if ($LASTEXITCODE -ne 0) { throw 'Windows staging fixtures failed' }
+      - name: Exercise explicit activation and rollback with pinned historic WebView2 packages
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'hwigoat-activation-fixtures'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          foreach ($tag in @('1.3.1b','1.3.1c')) {
+            $file = "Hwigoat-The-Next-$tag-Windows-x64.zip"
+            $url = "https://github.com/hwigoat/Hwigoat-Rust/releases/download/$tag/$file"
+            $out = Join-Path $root $file
+            curl.exe --fail --silent --show-error --location --proto "=https" --proto-redir "=https" --max-time 100 $url --output $out
+            if ($LASTEXITCODE -ne 0) { throw "Historical fixture download failed: $tag" }
+            $want = if ($tag -eq '1.3.1b') {'a2e0e2d098988733e5e42c40a4a1d03b79fe6d5d11f7f79123b9f9f0b425395a'} else {'91f1d3b6abdccf547ae8ea722d735501d7af92c77b4698b75c3826a4666cf493'}
+            if ((Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant() -ne $want) { throw "Unexpected historical bytes: $tag" }
+          }
+          $env:HWIGOAT_NEXT_ACTIVATION_FIXTURES = $root
+          go test -count=1 -v -run '^TestHistoricalWindowsBrowserReadiness$' ./next-update
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated historical browser activation fixture failed' }
