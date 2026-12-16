@@ -239,6 +239,26 @@ try {
     if ((& $target --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
     $again = Start-Process -FilePath $setupExe -Wait -PassThru
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
+    # Exercise the actual shell shortcut, not just an equivalent CLI invocation.
+    Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk')
+    $packedBrowser = $null
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+      do {
+        Start-Sleep -Milliseconds 250
+        $packedBrowser = Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue |
+          Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $packageCache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0 } |
+          Select-Object -First 1
+      } while (!$packedBrowser -and $watch.Elapsed.TotalSeconds -lt 35)
+      if (!$packedBrowser) { throw 'Start Menu shortcut did not launch native browser' }
+      if (!$packedBrowser.CloseMainWindow() -or !$packedBrowser.WaitForExit(25000)) {
+        throw 'Start Menu launched browser did not close normally'
+      }
+      $updateChoice = Start-Process -FilePath (Join-Path $apps 'Update settings.lnk') -PassThru
+      Complete-SetupDialog $updateChoice 7
+    } finally {
+      if ($packedBrowser -and !$packedBrowser.HasExited) { Stop-Process -Id $packedBrowser.Id -Force }
+    }
     Write-Output 'PASS: extracted signed-fixture offline Setup, durable verified updater, actual Programs links, clean repeat repair; tampered setup writes no shortcut.'
   } finally {
     if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
