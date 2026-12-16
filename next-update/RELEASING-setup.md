@@ -60,7 +60,7 @@ expected subject and explicit owned paths against the two extracted executable
 files (use their common parent as BundleRoot). Independently match the pinned
 certificate thumbprint and the expected exact executable SHA-256 values
 generated at signing. Verify the Next manifest against the embedded public key
-and hash, then run the extracted double-click Setup and all three Start-menu
+and hash, then run the extracted double-click Setup and all four Start-menu
 paths in a clean Windows x64 profile. Verify tampered bundle rejection, a
 normal launch by the installed helper, normal last close, and preservation of
 a previous version and its data. Record commit, test run IDs, two executable
@@ -69,5 +69,7 @@ before publication.
 
 No administrator or default browser changes are required. Initial automatic
 updates default off until an explicit user choice. The package does not update
-old installations by itself or silently read their profile. The signed Next
+old installations by itself or silently read their profile. If migration is wanted,
+open **Import previous data** from Start before first launching the new browser.
+It imports supported saved metadata into a new profile only after explicit approval. The signed Next
 feed and each legacy cohort are distinct operational rollout decisions.

@@ -52,21 +52,45 @@ public static class SetupDialogs {
 }
 '@
 
-function Complete-SetupDialog($Process, [int] $Choice) {
+function Start-SetupDialog([string] $Label,[string] $Arguments) {
+  $log = Join-Path $work ([Guid]::NewGuid().ToString('n'))
+  Write-Host "Waiting for native dialog: $Label"
+  $p = Start-Process -FilePath $helper -ArgumentList $Arguments -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+  return [pscustomobject]@{Process=$p;Label=$Label;Log=$log}
+}
+
+function Start-PackagedDialog([string] $Label,[string] $Path) {
+  $log = Join-Path $work ([Guid]::NewGuid().ToString('n'))
+  Write-Host "Waiting for native dialog: $Label"
+  if ([IO.Path]::GetExtension($Path) -ieq '.lnk') {
+    $proc = Start-Process -FilePath $Path -PassThru
+  } else {
+    $proc = Start-Process -FilePath $Path -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+  }
+  return [pscustomobject]@{Process=$proc;Label=$Label;Log=$log}
+}
+
+function Complete-SetupDialog($Action, [int] $Choice, [int] $ShowTimeoutSeconds = 18) {
+  $Process = $Action.Process
   $watch=[System.Diagnostics.Stopwatch]::StartNew()
   try {
     do {
       Start-Sleep -Milliseconds 100
       $Process.Refresh()
-      if ($Process.HasExited) { throw 'Setup UI exited before opening its native dialog' }
+      if ($Process.HasExited) { throw "$($Action.Label): exited $($Process.ExitCode) before opening its native dialog" }
       $dialog = [SetupDialogs]::Find([uint32]$Process.Id)
-    } while ($dialog -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 40)
-    if ($dialog -eq [IntPtr]::Zero) { throw 'Expected a visible native setup choice' }
-    if ([SetupDialogs]::DefaultButton($dialog) -ne 7) { throw 'No was not the default on the native choice' }
-    if (![SetupDialogs]::Reply($dialog,$Choice)) { throw 'Could not answer isolated native picker' }
-    if (!$Process.WaitForExit(35000) -or $Process.ExitCode -ne 0) { throw 'Native setup or recovery action failed' }
+    } while ($dialog -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt $ShowTimeoutSeconds)
+    if ($dialog -eq [IntPtr]::Zero) { throw "$($Action.Label): no native choice within ${ShowTimeoutSeconds}s" }
+    if ([SetupDialogs]::DefaultButton($dialog) -ne 7) { throw "$($Action.Label): No was not default" }
+    if (![SetupDialogs]::Reply($dialog,$Choice)) { throw "$($Action.Label): could not answer isolated native picker" }
+    # Explicit recovery can perform another browser readiness probe (65s).
+    if (!$Process.WaitForExit(90000) -or $Process.ExitCode -ne 0) { throw "$($Action.Label): action failed after choice" }
   } finally {
+    # Any native probe has already had time to report its own timeout.
     if (!$Process.HasExited) { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue }
+    foreach ($f in @("$($Action.Log).out", "$($Action.Log).err")) {
+      if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f | Write-Output }
+    }
   }
 }
 
@@ -132,18 +156,18 @@ try {
   } finally {
     if (!$bad.HasExited) { Stop-Process -Id $bad.Id -Force -ErrorAction SilentlyContinue }
   }
-  $setup = Start-Process -FilePath $helper -ArgumentList "--setup-ui 1.3.1c `"$bundleC`"" -PassThru
-  Complete-SetupDialog $setup 7
+  $setup = Start-SetupDialog '1.3.1c first-run updates policy' "--setup-ui 1.3.1c `"$bundleC`""
+  Complete-SetupDialog $setup 7 100
   if (Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $cache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) }) { throw 'Setup left a real browser running' }
   Write-Output 'Authenticated setup opened a native Korean choice, default No, and did not launch the normal browser.'
   Expect-Version '1.3.1c'
   $policy = (& $helper --auto-updates | Out-String).Trim()
   Assert-Native 'Read first-run update policy'
   if ($policy -cne 'Automatic updates: off') { throw "Fresh verify install was not default-off: $policy" }
-  $prefs = Start-Process -FilePath $helper -ArgumentList '--update-settings-ui' -PassThru
+  $prefs = Start-SetupDialog 'installed update setting' '--update-settings-ui'
   Complete-SetupDialog $prefs 6
   if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close') { throw 'Explicit policy did not persist' }
-  $prefs = Start-Process -FilePath $helper -ArgumentList '--update-settings-ui' -PassThru
+  $prefs = Start-SetupDialog 'installed update setting' '--update-settings-ui'
   Complete-SetupDialog $prefs 7
   if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Automatic updates were not disabled' }
   Write-Output 'Verified default-off and explicit enable/disable; the native browser fixture remains offline.'
@@ -180,10 +204,10 @@ try {
   Assert-Native 'Activate verified 1.3.1d after last close'
   Expect-Version '1.3.1d'
   if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashAfterClose) { throw 'Activation readiness changed the normal profile' }
-  $recover = Start-Process -FilePath $helper -ArgumentList '--recovery-ui' -PassThru
+  $recover = Start-SetupDialog 'installed recovery choice' '--recovery-ui'
   Complete-SetupDialog $recover 7
   Expect-Version '1.3.1d'
-  $recover = Start-Process -FilePath $helper -ArgumentList '--recovery-ui' -PassThru
+  $recover = Start-SetupDialog 'installed recovery choice' '--recovery-ui'
   Complete-SetupDialog $recover 6
   Write-Output 'Native recovery dialog defaulted to No; explicit Yes recovered the prior signed slot.'
   Expect-Version '1.3.1c'
@@ -191,6 +215,41 @@ try {
   $replay = (& $helper --apply '1.3.1d' $bundleD 2>&1 | Out-String)
   if ($LASTEXITCODE -eq 0 -or $replay -notmatch 'old or replayed') { throw "Recovery permitted bypass of update high-water: $replay" }
   Write-Output 'PASS: launcher-compatible 1.3.1c -> native 1.3.1d -> explicit 1.3.1c recovery; replay blocked; normal profile preserved.'
+  # First-install legacy import is genuinely separate from old update state.
+  $legacyCache = Join-Path $work 'localappdata-legacy'
+  $source = Join-Path $legacyCache 'HwigoatRust'
+  $oldSetup = Join-Path $legacyCache 'HwigoatRustSetup'
+  New-Item -ItemType Directory -Path @($legacyCache,$source,$oldSetup) | Out-Null
+  $oldSession = Join-Path $source 'session.json'
+  $oldReceipt = Join-Path $oldSetup 'installed-version.txt'
+  $oldData = '{"tabs":[{"url":"http://127.0.0.1:1/migrate","title":"Keep legacy tab"}],"bookmarks":[{"url":"https://example.com/legacy","title":"Keep legacy bookmark"}],"history":[{"url":"https://example.com/private-history","title":"Do not import"}],"auto_update":true}'
+  Set-Content -LiteralPath $oldSession -Value $oldData -Encoding utf8NoBOM
+  Set-Content -LiteralPath $oldReceipt -Value '1.2.7' -NoNewline -Encoding utf8NoBOM
+  $legacyHash = (Get-FileHash -LiteralPath $oldSession).Hash
+  $receiptHash = (Get-FileHash -LiteralPath $oldReceipt).Hash
+  $env:LOCALAPPDATA = $legacyCache
+  $legacyBundle = Join-Path $dest 'test-bundle-1.3.1d'
+  $setup = Start-SetupDialog '1.3.1d first-run updates policy' "--setup-ui 1.3.1d `"$legacyBundle`""
+  Complete-SetupDialog $setup 7 100
+  Expect-Version '1.3.1d'
+  $migrated = Join-Path $legacyCache 'HwigoatTheNext131WebView2\session.json'
+  $import = Start-SetupDialog 'legacy profile import choice' '--import-legacy-ui'
+  Complete-SetupDialog $import 7
+  if (Test-Path $migrated) { throw 'Declining import changed the Next profile' }
+  $import = Start-SetupDialog 'legacy profile import choice' '--import-legacy-ui'
+  Complete-SetupDialog $import 6
+  $imported = Get-Content -LiteralPath $migrated -Raw | ConvertFrom-Json
+  if ($imported.tabs[0].title -cne 'Keep legacy tab' -or $imported.bookmarks[0].title -cne 'Keep legacy bookmark' -or $imported.history.Count -ne 0 -or $imported.auto_update) { throw 'Imported unexpected legacy metadata or failed to retain selected settings' }
+  $nextHash = (Get-FileHash -LiteralPath $migrated).Hash
+  $repeat = Start-Process -FilePath $helper -ArgumentList '--import-legacy-ui' -PassThru
+  try {
+    if (!$repeat.WaitForExit(10000) -or $repeat.ExitCode -eq 0) { throw 'Repeated import was not rejected' }
+  } finally {
+    if (!$repeat.HasExited) { Stop-Process -Id $repeat.Id -Force -ErrorAction SilentlyContinue }
+  }
+  if ((Get-FileHash -LiteralPath $migrated).Hash -cne $nextHash -or (Get-FileHash -LiteralPath $oldSession).Hash -cne $legacyHash -or (Get-FileHash -LiteralPath $oldReceipt).Hash -cne $receiptHash) { throw 'Unexpected legacy receipt/profile or existing Next profile mutation' }
+  Write-Output 'PASS: authentic launcher entry point signed test 1.3.1d, explicit legacy import default No, allowlisted import, repeat rejection and old receipt/profile unchanged.'
+
   # Unpack and run the exact Setup ZIP entrypoint under a disposable second profile.
   # Programs uses the disposable GitHub-hosted VM's new, specifically owned folder.
   $apps = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hwigoat Browser (The Next)'
@@ -214,13 +273,14 @@ try {
     $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
     if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
     [IO.File]::WriteAllBytes($testManifest,$originalManifest)
-    $packed = Start-Process -FilePath $setupExe -PassThru
-    Complete-SetupDialog $packed 7
+    $packed = Start-PackagedDialog 'extracted Setup first-run choice' $setupExe
+    Complete-SetupDialog $packed 7 100
     $ws = New-Object -ComObject WScript.Shell
     $target = $null
     $mapping = [ordered]@{
       'Hwigoat Browser.lnk'='--launch'
       'Update settings.lnk'='--update-settings-ui'
+      'Import previous data.lnk'='--import-legacy-menu'
       'Version recovery.lnk'='--recovery-ui'
     }
     foreach ($link in $mapping.Keys) {
@@ -237,6 +297,21 @@ try {
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $zipSetupHash) { throw 'Durable helper changed from Setup executable' }
     if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
     if ((& $target --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
+    $oldDataDir = Join-Path $packageCache 'HwigoatRust'
+    New-Item -ItemType Directory -Path $oldDataDir | Out-Null
+    $oldPackProfile = Join-Path $oldDataDir 'session.json'
+    Set-Content -LiteralPath $oldPackProfile -Value '{"tabs":[{"url":"http://127.0.0.1:1/packaged","title":"Packaged import fixture"}],"history":[{"url":"https://example.com/not-to-import","title":"Should not import"}]}' -Encoding utf8NoBOM
+    $oldPackHash = (Get-FileHash -LiteralPath $oldPackProfile).Hash
+    $menuImport = Start-PackagedDialog 'packaged legacy import choice' (Join-Path $apps 'Import previous data.lnk')
+    Complete-SetupDialog $menuImport 7
+    $packedProfile=Join-Path $packageCache 'HwigoatTheNext131WebView2/session.json'
+    if (Test-Path -LiteralPath $packedProfile) { throw 'Canceling packaged import changed the Next profile' }
+    $menuImport = Start-PackagedDialog 'packaged legacy import choice' (Join-Path $apps 'Import previous data.lnk')
+    Complete-SetupDialog $menuImport 6
+    $got = Get-Content -LiteralPath $packedProfile -Raw | ConvertFrom-Json
+    if ($got.tabs[0].title -cne 'Packaged import fixture' -or $got.history.Count -ne 0 -or (Get-FileHash -LiteralPath $oldPackProfile).Hash -cne $oldPackHash) {
+      throw 'Packaged launch entry did not preserve legacy data safely'
+    }
     $again = Start-Process -FilePath $setupExe -Wait -PassThru
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
     # Exercise the actual shell shortcut, not just an equivalent CLI invocation.
@@ -254,7 +329,7 @@ try {
       if (!$packedBrowser.CloseMainWindow() -or !$packedBrowser.WaitForExit(25000)) {
         throw 'Start Menu launched browser did not close normally'
       }
-      $updateChoice = Start-Process -FilePath (Join-Path $apps 'Update settings.lnk') -PassThru
+      $updateChoice = Start-PackagedDialog 'packaged updates settings choice' (Join-Path $apps 'Update settings.lnk')
       Complete-SetupDialog $updateChoice 7
     } finally {
       if ($packedBrowser -and !$packedBrowser.HasExited) { Stop-Process -Id $packedBrowser.Id -Force }
