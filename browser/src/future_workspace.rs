@@ -1,5 +1,5 @@
 //! The optional workspace owns its UI controller and the local file index.
-use crate::{future_files::{FileSearch, SearchPoll}, Msg, ScopedProxy, Window, WebView, rect};
+use crate::{future_files::{FileSearch, PollStamp, SearchPoll}, Msg, ScopedProxy, Window, WebView, rect};
 use std::{ffi::c_void, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, ptr};
 use serde_json::{json, Value};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
@@ -25,6 +25,12 @@ fn origin(s: &str) -> bool {
     matches!(s, URL | "hwigoat-future://localhost" | "https://hwigoat-future.localhost/" | "https://hwigoat-future.localhost")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilesStamp {
+    NoSearch { failed: bool },
+    Search(PollStamp),
+}
+
 pub struct Workspace {
     pub view: WebView,
     pub epoch: u64,
@@ -36,7 +42,8 @@ pub struct Workspace {
     folder: Option<usize>,
     root: Option<PathBuf>,
     search: Option<FileSearch>,
-    last_files: String,
+    // Reset on any display/scope change not represented by the search stamp.
+    last_files_stamp: Option<FilesStamp>,
     picker_error: bool,
     scope_reset: bool,
 }
@@ -68,13 +75,13 @@ impl Workspace {
             })
             .build_as_child(window)?;
         Ok(Self { view, epoch, ready: false, overlay: true, files: false, query: String::new(),
-            request: 0, folder: None, root: None, search: None, last_files: String::new(), picker_error: false, scope_reset: false })
+            request: 0, folder: None, root: None, search: None, last_files_stamp: None, picker_error: false, scope_reset: false })
     }
 
     pub fn open(&mut self, files: bool) {
         self.overlay = true;
         self.files = files;
-        self.last_files.clear();
+        self.last_files_stamp = None;
     }
     pub fn close_overlay(&mut self) {
         self.overlay = false;
@@ -82,7 +89,7 @@ impl Workspace {
     }
     pub fn select_folder(&mut self, window: &Window, proxy: ScopedProxy) {
         self.scope_reset = true;
-        self.last_files.clear();
+        self.last_files_stamp = None;
         let Some(path) = pick_folder(window) else { return; };
         self.folder = None;
         self.root = Some(path);
@@ -93,7 +100,7 @@ impl Workspace {
         self.scope_reset = true;
         self.folder = None;
         self.query.clear();
-        self.last_files.clear();
+        self.last_files_stamp = None;
         self.picker_error = false;
         if let Some(path) = self.root.clone() {
             let epoch = self.epoch;
@@ -110,7 +117,7 @@ impl Workspace {
         self.request = request;
         self.scope_reset = false;
         self.query = text;
-        self.last_files.clear();
+        self.last_files_stamp = None;
         if let Some(search) = &self.search { search.query_at(&self.query, self.folder); }
     }
     pub fn navigate_result(&mut self, id: Option<usize>, window: &Window) {
@@ -133,14 +140,26 @@ impl Workspace {
         self.folder = folder;
         self.scope_reset = true;
         self.query.clear();
-        self.last_files.clear();
+        self.last_files_stamp = None;
         search.query_at("", folder);
     }
     pub fn render_files(&mut self) {
         if !self.ready || !self.overlay || !self.files { return; }
+        let (stamp, poll) = if let Some(search) = &self.search {
+            let previous = match self.last_files_stamp {
+                Some(FilesStamp::Search(stamp)) => Some(stamp),
+                _ => None,
+            };
+            let Some((stamp, poll)) = search.poll_changed(previous) else { return; };
+            (FilesStamp::Search(stamp), Some(poll))
+        } else {
+            let stamp = FilesStamp::NoSearch { failed: self.picker_error };
+            if self.last_files_stamp == Some(stamp) { return; }
+            (stamp, None)
+        };
         let root = self.root.as_ref().and_then(|r| r.file_name()).map(|s| s.to_string_lossy());
         let mut data = json!({"request":if self.scope_reset {0} else {self.request},"root":root,"rows":[],"status":"empty","indexed":0,"matches":0,"partial":false,"folder":null,"parent":null,"folder_name":null});
-        match self.search.as_ref().map(FileSearch::poll) {
+        match poll {
             None if self.picker_error => data["status"] = json!("failed"),
             None => {},
             Some(SearchPoll::Failed) => data["status"] = json!("failed"),
@@ -160,8 +179,8 @@ impl Workspace {
             }
         }
         let data = data.to_string();
-        if self.last_files != data && self.view.evaluate_script(&format!("window.renderFutureFiles?.({data})")).is_ok() {
-            self.last_files = data;
+        if self.view.evaluate_script(&format!("window.renderFutureFiles?.({data})")).is_ok() {
+            self.last_files_stamp = Some(stamp);
         }
     }
 }
