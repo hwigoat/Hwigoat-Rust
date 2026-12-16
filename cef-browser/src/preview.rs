@@ -98,6 +98,19 @@ enum Action {
 pub(super) type WindowId = u64;
 const MAIN_WINDOW: WindowId = 1;
 
+// Reuse the same asset as the WebView2 shell. Brand the live CEF windows,
+// not the pinned vendor bootstrap or its sandbox resources.
+fn apply_next_window_icon(window: &Window) {
+    const ICON: &[u8; 64 * 64 * 4] = include_bytes!("../../browser/src/app.rgba");
+    if let Some(mut image) = image_create()
+        && image.add_bitmap(2.0, 64, 64, ColorType::RGBA_8888, AlphaType::POSTMULTIPLIED, Some(ICON)) != 0
+    {
+        window.set_window_icon(Some(&mut image));
+        window.set_window_app_icon(Some(&mut image));
+    }
+}
+
+
 // Register the same browser shortcuts for HTML and native chrome. The
 // window handles the shortcut before dispatch to the focused renderer.
 fn install_main_accelerators(window: &Window) {
@@ -1991,6 +2004,7 @@ wrap_window_delegate! {
         fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(window)=window {
+                apply_next_window_icon(window);
                 let Some(layout)=window.set_to_box_layout(Some(&BoxLayoutSettings{cross_axis_alignment:AxisAlignment::STRETCH,..Default::default()})) else{return;};
                 let (Some(bar),Some(body))=(panel_create(None),panel_create(None)) else{return;};
                 let Some(row)=bar.set_to_box_layout(Some(&BoxLayoutSettings{horizontal:1,between_child_spacing:4,..Default::default()})) else{return;};
@@ -2085,6 +2099,7 @@ wrap_window_delegate! {
         }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
+            apply_next_window_icon(window);
             self.state.live_windows.borrow_mut().insert(MAIN_WINDOW);
             // Developer-only, process-local comparison path. Default HTML chrome
             // and its isolated context remain unchanged. Never enable for fixtures.
@@ -2203,6 +2218,25 @@ wrap_window_delegate! {
     }
 }
 
+wrap_task! {
+    struct ForwardRelaunch { state: std::rc::Weak<State>, url: Option<url::Url> }
+    impl Task {
+        fn execute(&self) {
+            let Some(state) = self.state.upgrade() else { return; };
+            let window = state.window.borrow().clone();
+            let Some(window) = window else { return; };
+            if window.is_minimized() != 0 {
+                window.restore();
+            }
+            window.activate();
+            if let Some(url) = self.url.as_ref() {
+                state.add_url(url.clone());
+            }
+            chrome_bridge::trace("cef: normal relaunch handled by existing window");
+        }
+    }
+}
+
 wrap_browser_process_handler! {
     struct Start { state: Shared<State> }
     impl BrowserProcessHandler {
@@ -2212,6 +2246,24 @@ wrap_browser_process_handler! {
                 self.state.failed.set(true);
                 quit_message_loop();
             }
+        }
+        fn on_already_running_app_relaunch(
+            &self,
+            command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> i32 {
+            if self.state.fixture_origin.is_some() { return 0; }
+            // CEF serializes relaunches by root_cache_path. Never start a
+            // second runtime against the same profile, nor replay switches.
+            let key = CefString::from("url");
+            let url = command_line.and_then(|cmd| {
+                let arg = CefString::from(&cmd.switch_value(Some(&key))).to_string();
+                web_address(&arg)
+            });
+            // Defer until context initialization and its initial window
+            // finish, including the simultaneous cold-launch case.
+            let mut task = ForwardRelaunch::new(Shared::downgrade(&self.state), url);
+            i32::from(post_task(ThreadId::UI, Some(&mut task)) != 0)
         }
     }
 }
@@ -2440,10 +2492,12 @@ pub fn run(main: &MainArgs, sandbox_info: *mut u8) -> i32 {
         ..Default::default()
     };
     if initialize(Some(main), Some(&settings), Some(&mut app), sandbox_info) != 1 {
-        eprintln!(
-            "CEF initialization failed; sandbox and required runtime files must be available."
-        );
-        return 1;
+        let exit = get_exit_code();
+        if exit == Resultcode::NORMAL_EXIT_PROCESS_NOTIFIED.get_raw() as i32 {
+            return 0;
+        }
+        eprintln!("CEF initialization failed (exit {exit}); check the sandbox and runtime files.");
+        return if exit == 0 { 1 } else { exit };
     }
     run_message_loop();
     shutdown();
