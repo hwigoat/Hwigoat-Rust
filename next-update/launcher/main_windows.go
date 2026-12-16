@@ -312,7 +312,7 @@ func run(args []string) error {
 		return err
 	}
 	root := filepath.Join(cache, installRoot)
-	if (args[0] == "--install" || args[0] == "--setup-ui") && len(args)==3 {
+	if ((args[0] == "--install" || args[0] == "--setup-ui") && len(args)==3) || (args[0]=="--setup-package" && len(args)==1) {
 		if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
@@ -324,6 +324,8 @@ func run(args []string) error {
 	ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt)
 	defer cancel()
 	switch {
+	case len(args)==1 && args[0]=="--setup-package":
+		return installPackage(ctx,i,root,k)
 	case len(args)==3 && args[0]=="--setup-ui":
 		return setupInterface(ctx,i,func() error{return installBundle(ctx,i,true,args[1],args[2],k)})
 	case len(args)==1 && args[0]=="--update-settings-ui":
@@ -384,11 +386,17 @@ func run(args []string) error {
 		}
 		return err
 	}
-	return errors.New("usage: --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
+	return errors.New("usage: --setup-package | --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
 }
 
 func main(){
-	if err := run(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	// A packaged Setup is a distinct file. The durable copy keeps the launcher
+	// filename, so double-clicks on installed shortcuts do not re-enter setup.
+	setup := len(args)==0 && strings.EqualFold(filepath.Base(os.Args[0]),setupExe)
+	if setup { args=[]string{"--setup-package"} }
+	if err := run(args); err != nil {
+		if setup { _,_=showDialog(titleSetup,"설치하지 못했습니다.\n\n"+err.Error(),msgOK|0x10) }
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
