@@ -102,17 +102,71 @@ jobs:
             $session = '/session/' + $sid
             Request-Local POST "$session/timeouts" @{pageLoad=30000;script=10000} | Out-Null
             foreach ($t in $tests) {
+              $stage = 'preflight'
               try {
                 # Check the server's redirect chain without following any unrelated host.
                 $endpoint = [uri]$t.address
                 for ($n=0; $n -lt 5; $n++) {
                   if (!(Allowed-Location $endpoint $t.hosts)) { throw 'Unapproved preflight destination' }
-                  $r = Invoke-WebRequest -Uri $endpoint -NoProxy -MaximumRedirection 0 -SkipHttpErrorCheck -TimeoutSec 20
-                  if ([int]$r.StatusCode -in @(301,302,303,307,308)) {
-                    if (!$r.Headers.Location) { throw 'Redirect with no destination' }
-                    $endpoint = [uri]::new($endpoint, [string]@($r.Headers.Location)[0]); continue
+                  # curl does not auto-follow in this mode, even for a 3xx result.
+                  $result = & curl.exe -q --silent --show-error --proto '=https' --noproxy '*' --max-time 20 --output NUL --write-out '%{http_code} %{redirect_url}' -- $endpoint.AbsoluteUri
+                  if ($LASTEXITCODE -ne 0 -or $result -notmatch '^([0-9]{3})\s*(.*)
+                  break
+                }
+                if ($n -eq 5) { throw 'Redirect limit' }
+                $stage = 'navigate'
+                Request-Local POST "$session/url" @{url=$endpoint.AbsoluteUri} | Out-Null
+                $url = [uri](Request-Local GET "$session/url").value
+                if (!(Allowed-Location $url $t.hosts)) { throw 'Unexpected final Servo destination' }
+                $stage = 'page-check'
+                $title = [string](Request-Local GET "$session/title").value
+                $script = 'return {body:document.body ? document.body.innerText.length : 0, elements:document.querySelectorAll("body *").length, ready:document.readyState};'
+                $dom = (Request-Local POST "$session/execute/sync" @{script=$script;args=@()}).value
+                if ($title -notmatch $t.pattern -or $dom.body -lt 10 -or $dom.elements -lt 3 -or $dom.ready -notin @('interactive','complete')) { throw 'Expected public document not established' }
+                $stage = 'pixels'
+                $png = [Convert]::FromBase64String((Request-Local GET "$session/screenshot").value)
+                if ($png.Length -lt 1000 -or $png.Length -gt 2000000) { throw 'Invalid screenshot size' }
+                $memory = [IO.MemoryStream]::new($png)
+                $picture = [System.Drawing.Bitmap]::new($memory)
+                try {
+                  if ($picture.Width -lt 200 -or $picture.Height -lt 200) { throw 'Invalid rendered dimensions' }
+                  $colors = [Collections.Generic.HashSet[int]]::new()
+                  for ($y=1; $y -lt $picture.Height; $y+=9) {
+                    for ($x=1; $x -lt $picture.Width; $x+=9) { [void]$colors.Add($picture.GetPixel($x,$y).ToArgb()) }
                   }
-                  if ([int]$r.StatusCode -ne 200) { throw "HTTPS preflight status $([int]$r.StatusCode)" }
+                  if ($colors.Count -lt 3) { throw 'Screenshot appears blank' }
+                  [IO.File]::WriteAllBytes((Join-Path $evidence ($t.name + '.png')), $png)
+                  $matchedTitle = if ($t.name -eq 'control') { 'Example Domain' } else { 'NAVER/네이버 matched' }
+                  # Never echo remote-controlled title/body into the workflow log.
+                  Write-Host "SERVO_HTTPS_PASS case=$($t.name) origin=$($url.Scheme)://$($url.DnsSafeHost) title=$matchedTitle elements=$($dom.elements) pixels=$($picture.Width)x$($picture.Height) colors=$($colors.Count)"
+                } finally { $picture.Dispose(); $memory.Dispose() }
+              } catch {
+                $failed += $t.name
+                # Error text can contain remote-controlled strings, so report only a fixed category.
+                Write-Host "SERVO_HTTPS_FAIL case=$($t.name) stage=$stage exception=$($_.Exception.GetType().Name)"
+              }
+            }
+            if ($failed.Count) { throw "One or more required fixtures failed: $($failed -join ',')" }
+          } finally {
+            if ($session -and $p -and !$p.HasExited) { try { Request-Local DELETE $session | Out-Null } catch {} }
+            if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            Remove-NetFirewallRule -Name $inbound,$private -ErrorAction SilentlyContinue
+          }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: servo090-public-page-pixels
+          path: ${{ runner.temp }}/servo-public-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 2
+) { throw 'HTTPS preflight failed' }
+                  $status = [int]$Matches[1]
+                  $redirect = $Matches[2]
+                  if ($status -in @(301,302,303,307,308)) {
+                    if (!$redirect) { throw 'Redirect with no destination' }
+                    $endpoint = [uri]::new($endpoint, $redirect); continue
+                  }
+                  if ($status -ne 200) { throw "HTTPS preflight status $status" }
                   break
                 }
                 if ($n -eq 5) { throw 'Redirect limit' }
