@@ -51,9 +51,15 @@ jobs:
               ($or | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe) { throw 'Effective isolation rule mismatch' }
           Write-Host 'Verified active inbound WebDriver block and private-network deny for Servo'
           $profile = (New-Item -ItemType Directory -Path (Join-Path $root 'profile')).FullName
-          $env:APPDATA = $profile
-          $env:LOCALAPPDATA = $profile
-          $env:USERPROFILE = $profile
+          # Keep native Known Folder registration intact on this single-use VM.
+          # No existing Servo profile may be used, even on the ephemeral runner.
+          $runnerProfile = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd([IO.Path]::DirectorySeparatorChar)
+          $roaming = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+          if ([string]::IsNullOrWhiteSpace($roaming) -or
+              !$roaming.StartsWith($runnerProfile + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+              $roaming.StartsWith('\\') -or (Test-Path (Join-Path $roaming 'Servo'))) {
+            throw 'Native runner roaming folder is not a blank local Servo profile'
+          }
           Get-ChildItem Env: | Where-Object Name -Match '(?i)(TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|PROXY|API_KEY|AUTHORIZATION)' | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }
           function Request-Local($method, $path, $body = $null) {
             $p = @{ Method=$method; Uri="http://127.0.0.1:$port$path"; TimeoutSec=45; NoProxy=$true }
