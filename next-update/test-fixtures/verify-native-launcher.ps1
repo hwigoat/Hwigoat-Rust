@@ -116,6 +116,40 @@ try {
     Assert-Native 'Build actual launcher command'
   } finally { Pop-Location }
 
+  # First-install legacy import is genuinely separate from old update state.
+  $legacyCache = Join-Path $work 'localappdata-legacy'
+  $source = Join-Path $legacyCache 'HwigoatRust'
+  $oldSetup = Join-Path $legacyCache 'HwigoatRustSetup'
+  New-Item -ItemType Directory -Path @($legacyCache,$source,$oldSetup) | Out-Null
+  $oldSession = Join-Path $source 'session.json'
+  $oldReceipt = Join-Path $oldSetup 'installed-version.txt'
+  $oldData = '{"tabs":[{"url":"http://127.0.0.1:1/migrate","title":"Keep legacy tab"}],"bookmarks":[{"url":"https://example.com/legacy","title":"Keep legacy bookmark"}],"history":[{"url":"https://example.com/private-history","title":"Do not import"}],"auto_update":true}'
+  Set-Content -LiteralPath $oldSession -Value $oldData -Encoding utf8NoBOM
+  Set-Content -LiteralPath $oldReceipt -Value '1.2.7' -NoNewline -Encoding utf8NoBOM
+  $legacyHash = (Get-FileHash -LiteralPath $oldSession).Hash
+  $receiptHash = (Get-FileHash -LiteralPath $oldReceipt).Hash
+  $env:LOCALAPPDATA = $legacyCache
+  $legacyBundle = Join-Path $dest 'test-bundle-1.3.1d'
+  $setup = Start-Process -FilePath $helper -ArgumentList "--setup-ui 1.3.1d `"$legacyBundle`"" -PassThru
+  Complete-SetupDialog $setup 7
+  Expect-Version '1.3.1d'
+  $migrated = Join-Path $legacyCache 'HwigoatTheNext131WebView2\session.json'
+  $import = Start-Process -FilePath $helper -ArgumentList '--import-legacy-ui' -PassThru
+  Complete-SetupDialog $import 7
+  if (Test-Path $migrated) { throw 'Declining import changed the Next profile' }
+  $import = Start-Process -FilePath $helper -ArgumentList '--import-legacy-ui' -PassThru
+  Complete-SetupDialog $import 6
+  $imported = Get-Content -LiteralPath $migrated -Raw | ConvertFrom-Json
+  if ($imported.tabs[0].title -cne 'Keep legacy tab' -or $imported.bookmarks[0].title -cne 'Keep legacy bookmark' -or $imported.history.Count -ne 0 -or $imported.auto_update) { throw 'Imported unexpected legacy metadata or failed to retain selected settings' }
+  $nextHash = (Get-FileHash -LiteralPath $migrated).Hash
+  $repeat = Start-Process -FilePath $helper -ArgumentList '--import-legacy-ui' -PassThru
+  try {
+    if (!$repeat.WaitForExit(10000) -or $repeat.ExitCode -eq 0) { throw 'Repeated import was not rejected' }
+  } finally {
+    if (!$repeat.HasExited) { Stop-Process -Id $repeat.Id -Force -ErrorAction SilentlyContinue }
+  }
+  if ((Get-FileHash -LiteralPath $migrated).Hash -cne $nextHash -or (Get-FileHash -LiteralPath $oldSession).Hash -cne $legacyHash -or (Get-FileHash -LiteralPath $oldReceipt).Hash -cne $receiptHash) { throw 'Unexpected legacy receipt/profile or existing Next profile mutation' }
+  Write-Output 'PASS: authentic launcher entry point signed test 1.3.1d, explicit legacy import default No, allowlisted import, repeat rejection and old receipt/profile unchanged.'
   $env:LOCALAPPDATA = $cache
   $browserProfile = Join-Path $cache 'HwigoatTheNext131WebView2'
   New-Item -ItemType Directory -Path $browserProfile | Out-Null

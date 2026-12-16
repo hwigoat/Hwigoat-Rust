@@ -331,6 +331,8 @@ func run(args []string) error {
 		if err!=nil{return err}
 		if err:=l.Close();err!=nil{return err}
 		return chooseUpdates(i,false)
+	case len(args)==1 && args[0]=="--import-legacy-ui":
+        return chooseLegacyImport(i,cache)
 	case len(args)==1 && args[0]=="--recovery-ui":
 		return chooseRecovery(ctx,i)
 	case len(args)==3 && (args[0]=="--install" || args[0]=="--apply"):
@@ -384,7 +386,7 @@ func run(args []string) error {
 		}
 		return err
 	}
-	return errors.New("usage: --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
+	return errors.New("usage: --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --import-legacy-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
 }
 
 func main(){
