@@ -1,6 +1,6 @@
 [package]
 name = "hwigoat-rust"
-version = "1.3.1-b"
+version = "1.3.1-c"
 edition = "2021"
 [features]
 next-webview2 = []

@@ -16,7 +16,7 @@ mod future_workspace;
 mod video_engine;
 use webview2_backend::*;
 use features_122::*;
-const RELEASE_DISPLAY: &str = "1.3.1b";
+const RELEASE_DISPLAY: &str = "1.3.1c";
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = "HwigoatTheNext131WebView2";
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};

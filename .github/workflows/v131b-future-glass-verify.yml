@@ -23,11 +23,11 @@ jobs:
           cargo build --locked --release --features next-webview2
           if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
       - name: Verify the normal WebView2 UI without media fixtures
-        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-c
       - name: Enter Future Glass and return to the same WebView2 tab
         env:
           HWIGOAT_SMOKE_FUTURE: '1'
-        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-c
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -52,10 +52,10 @@ jobs:
           "HWIGOAT_SMOKE_MEDIA_DIR=$root" >> $env:GITHUB_ENV
       - name: Verify the UI and both decoded video tracks in a normal WebView2 tab
         run: |
-          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-b
+          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.1-c
       - uses: actions/upload-artifact@v4
         with:
-          name: Hwigoat-The-Next-131c-Optimization-FutureGlass-INTERNAL
+          name: Hwigoat-The-Next-1.3.1c-Windows-x64
           path: browser/target/release/hwigoat-rust.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
