@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -188,14 +189,29 @@ func probe(ctx context.Context, tag, exe string) error {
 		return err
 	}
 	_ = writer.Close() // Only that child retains the write end.
-	answered := make(chan error, 1)
+	type ready struct { hwnd uintptr; err error }
+	answered := make(chan ready, 1)
+	notes := make(chan string, 8)
 	go func(){
-		scanner := bufio.NewScanner(io.LimitReader(out, 512))
-		if !scanner.Scan() || scanner.Text() != want {
-			answered <- errors.New("signed browser did not return the exact native readiness message")
+		defer close(notes)
+		scanner := bufio.NewScanner(io.LimitReader(out, 1024))
+		if !scanner.Scan() {
+			answered <- ready{err: errors.New("signed browser did not return native readiness")}
 			return
 		}
-		answered <- nil
+		suffix, ok := strings.CutPrefix(scanner.Text(), want+" ")
+		n, err := strconv.ParseUint(suffix, 10, strconv.IntSize)
+		if !ok || err != nil || n == 0 {
+			answered <- ready{err: errors.New("signed browser did not return the exact native readiness message and HWND")}
+			return
+		}
+		answered <- ready{hwnd: uintptr(n)}
+		prefix := "HWIGOAT-NEXT-CLOSE/1 " + ticket + " "
+		for scanner.Scan() {
+			phase, ok := strings.CutPrefix(scanner.Text(), prefix)
+			if !ok { return }
+			select { case notes <- phase: default: return }
+		}
 	}()
 	exited := make(chan error, 1)
 	go func(){ exited <- cmd.Wait() }()
@@ -208,9 +224,11 @@ func probe(ctx context.Context, tag, exe string) error {
 			<-exited
 		}
 	}()
+	var hwnd uintptr
 	select{
-	case err := <-answered:
-		if err != nil { return err }
+	case ready := <-answered:
+		if ready.err != nil { return ready.err }
+		hwnd = ready.hwnd
 	case err := <-exited:
 		observedExit = true
 		return fmt.Errorf("readiness child quit before acknowledgement: %v", err)
@@ -226,46 +244,56 @@ func probe(ctx context.Context, tag, exe string) error {
 	case <-ctx.Done():
 		return fmt.Errorf("normal WebView2 loopback content request timed out: %w", ctx.Err())
 	}
-	if err := closeProbeWindows(uint32(cmd.Process.Pid)); err != nil {
+	pid := uint32(cmd.Process.Pid)
+	if err := closeProbeWindow(pid, hwnd); err != nil {
 		return err
 	}
-	select{
-	case err := <-exited:
-		observedExit = true
-		if err != nil { return fmt.Errorf("isolated browser did not close normally: %w", err) }
-		fmt.Printf("READY %s %s; isolated native browser closed normally\n", tag, appID)
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("isolated browser exit after WM_CLOSE timed out: %w", ctx.Err())
+	fmt.Printf("PROBE %s: posted WM_CLOSE to exact browser HWND 0x%x, PID %d\n", tag, hwnd, pid)
+	phases := []string{}
+	for {
+		select {
+		case phase, ok := <-notes:
+			if !ok {
+				notes = nil
+			} else {
+				phases = append(phases,phase)
+			}
+		case err := <-exited:
+			observedExit = true
+			if err != nil { return fmt.Errorf("isolated browser did not close normally (%v): %w", phases, err) }
+			for notes != nil {
+				select {
+				case phase, ok := <-notes:
+					if !ok { notes = nil } else { phases = append(phases,phase) }
+				case <-ctx.Done():
+					return fmt.Errorf("close acknowledgement channel did not drain (%v): %w", phases, ctx.Err())
+				}
+			}
+			if strings.Join(phases, ",") != "close-request,writer-drained,profile-saved,window-dropped" {
+				return fmt.Errorf("incomplete normal-close acknowledgement: %v", phases)
+			}
+			fmt.Printf("READY %s %s; isolated native browser saved profile, dropped window and exited normally\n",tag,appID)
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("isolated browser exit after exact HWND WM_CLOSE timed out (phases %v): %w", phases,ctx.Err())
+		}
 	}
 }
 
-func closeProbeWindows(pid uint32) error {
+func closeProbeWindow(pid uint32, hwnd uintptr) error {
 	user32 := syscall.NewLazyDLL("user32.dll")
-	enum := user32.NewProc("EnumWindows")
 	owner := user32.NewProc("GetWindowThreadProcessId")
 	isVisible := user32.NewProc("IsWindowVisible")
 	post := user32.NewProc("PostMessageW")
-	count := 0
-	callback := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
-		var target uint32
-		// lParam belongs to this process. The PID is written by the OS.
-		owner.Call(hwnd, uintptr(unsafe.Pointer(&target)))
-		if target == pid {
-			visible, _, _ := isVisible.Call(hwnd)
-			if visible != 0 {
-				sent, _, _ := post.Call(hwnd, 0x0010, 0, 0) // WM_CLOSE.
-				if sent != 0 { count++ }
-			}
-		}
-		return 1
-	})
-	ok, _, err := enum.Call(callback, 0)
+	var target uint32
+	thread, _, _ := owner.Call(hwnd, uintptr(unsafe.Pointer(&target)))
+	visible, _, _ := isVisible.Call(hwnd)
+	if thread == 0 || target != pid || visible == 0 {
+		return fmt.Errorf("native readiness HWND 0x%x was not a visible window of child PID %d",hwnd,pid)
+	}
+	ok, _, err := post.Call(hwnd, 0x0010, 0, 0) // WM_CLOSE.
 	if ok == 0 {
 		return err
-	}
-	if count == 0 {
-		return errors.New("isolated browser had no native window to close")
 	}
 	return nil
 }

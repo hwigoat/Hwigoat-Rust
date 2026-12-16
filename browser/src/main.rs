@@ -1393,16 +1393,26 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         }
         if let Some((id,last_tab))=close{
             if windows.len()==1{
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("close-request");}
                 let apply=use_release_profile&&global.auto_update&&windows.values().all(|w|w.app.tabs.iter().all(|t|t.downloads==0));
                 let mut snapshot=snapshot_windows(&global,&windows);
                 if last_tab{snapshot.tabs.clear();snapshot.windows.clear();snapshot.active=0;}
                 // Do not destroy tabs before a durable write succeeds.
                 for w in windows.values_mut(){w.app.save_tx.take();}
                 if let Some((tx,worker))=writer.take(){drop(tx);let _=worker.join();}
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("writer-drained");}
                 if write_session(&path,&snapshot).is_ok(){
+                    #[cfg(feature = "next-webview2")]
+                    if let Some(t)=next_ticket.as_mut(){t.closing_phase("profile-saved");}
                     windows.clear();if apply{let _=spawn_upgrade("--upgrade-exit",&request,None);}
+                    #[cfg(feature = "next-webview2")]
+                    if let Some(t)=next_ticket.as_mut(){t.closing_phase("window-dropped");}
                     *flow=ControlFlow::Exit;return;
                 }
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("profile-save-failed");}
                 let (tx,worker)=start_writer(path.clone());
                 for w in windows.values_mut(){w.app.save_tx=Some(tx.clone());}
                 writer=Some((tx,worker));
@@ -1499,8 +1509,11 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
             if !w.started&&w.created.elapsed()>=Duration::from_secs(3){w.started=true;w.app.show();}
         }
         #[cfg(feature = "next-webview2")]
-        if identity_ready&&next_ticket.is_some()&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
-            if let Some(ticket)=next_ticket.take(){let _=next_launcher::report_ready(ticket,RELEASE_DISPLAY,NEXT_APP_ID);}
+        if identity_ready {
+            if let (Some(ticket), Some(w)) = (next_ticket.as_mut().filter(|t|!t.ready_sent),
+                windows.values().find(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some())) {
+                let _=ticket.report_ready(RELEASE_DISPLAY,NEXT_APP_ID,w.app.window.hwnd() as usize);
+            }
         }
         if !launch_reported&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
             if let Some(ref mark)=launch_mark{launch_reported=fs::write(mark,concat!("version=",env!("CARGO_PKG_VERSION"),"\nnormal profile UI IPC and content controller ready\n")).is_ok();}

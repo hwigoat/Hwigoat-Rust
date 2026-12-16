@@ -37,11 +37,13 @@ pub(crate) fn hold_managed_launch() -> io::Result<Option<std::fs::File>> {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetFileType(handle: isize) -> u32;
+    fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
 }
 
 pub(crate) struct ReadyTicket {
     nonce: String,
     pipe: std::fs::File,
+    pub(crate) ready_sent: bool,
 }
 
 pub(crate) fn take_ticket() -> io::Result<Option<ReadyTicket>> {
@@ -73,15 +75,27 @@ pub(crate) fn take_ticket() -> io::Result<Option<ReadyTicket>> {
             }
             use std::os::windows::io::FromRawHandle;
             let pipe = unsafe { std::fs::File::from_raw_handle(handle as _) };
-            Ok(Some(ReadyTicket { nonce, pipe }))
+            // Do not leak the write handle to WebView2/other subprocesses.
+            if unsafe { SetHandleInformation(handle as isize, 1, 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Some(ReadyTicket { nonce, pipe, ready_sent: false }))
         }
         _ => Err(invalid()),
     }
 }
 
-pub(crate) fn report_ready(mut ticket: ReadyTicket, release: &str, app_id: &str) -> io::Result<()> {
-    // The launcher creates the private pipe, validates the nonce/version, and
-    // only this host transition has access to the inherited write handle.
-    writeln!(ticket.pipe, "HWIGOAT-NEXT-READY/1 {} {release} {app_id}", ticket.nonce)?;
-    ticket.pipe.flush()
+impl ReadyTicket {
+    pub(crate) fn report_ready(&mut self, release: &str, app_id: &str, hwnd: usize) -> io::Result<()> {
+        writeln!(self.pipe, "HWIGOAT-NEXT-READY/1 {} {release} {app_id} {hwnd}", self.nonce)?;
+        self.pipe.flush()?;
+        self.ready_sent = true;
+        Ok(())
+    }
+
+    pub(crate) fn closing_phase(&mut self, phase: &str) {
+        if self.ready_sent {
+            let _ = writeln!(self.pipe, "HWIGOAT-NEXT-CLOSE/1 {} {phase}", self.nonce);
+        }
+    }
 }

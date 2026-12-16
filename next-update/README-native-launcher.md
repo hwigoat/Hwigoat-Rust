@@ -17,7 +17,8 @@ loopback page only. The response originates in Rust after trusted UI IPC,
 native content-controller creation and successful identity registration, not
 from a web page or a writable readiness marker. A separate loopback request
 proves the content path reached a real page. The launcher sends WM_CLOSE only
-to this isolated child's visible windows and waits for successful exit before
+to the exact trusted visible HWND after checking it belongs to the child PID,
+then requires final profile save, window drop and successful exit before
 authorizing the switch. It performs no automatic old-version recovery.
 
 The Windows verification builds an actual 1.3.1d executable and a separate
