@@ -73,7 +73,13 @@ def main():
                 continue
             # Satisfy Go's original //go:embed solely in the test output.
             # Not PE bytes and never launched; exercises exact updater functions.
-            (work / "prebuilt.exe").write_bytes(b"NO EXECUTION: transport test fixture")
+            inert = b"NO EXECUTION: transport test fixture"
+            (work / "prebuilt.exe").write_bytes(inert)
+            if (work / "return.go").is_file():
+                # The rollback helper is linked into the exact package but
+                # this protocol-only test must not embed shipping binaries.
+                for name in ("christmas.bin", "christmas-agent.bin"):
+                    (work / name).write_bytes(inert)
             (work / "legacy_wire_test.go").write_bytes(TEST.read_bytes())
             shutil.copyfile(SNAPSHOT, work / "legacy-stock-feed.json")
             subprocess.run(["go", "test", "-v", "-count=1", "-run", "^TestLegacyWire", "."],
