@@ -312,7 +312,7 @@ func run(args []string) error {
 		return err
 	}
 	root := filepath.Join(cache, installRoot)
-	if args[0] == "--install" && len(args)==3 {
+	if (args[0] == "--install" || args[0] == "--setup-ui") && len(args)==3 {
 		if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
@@ -324,6 +324,15 @@ func run(args []string) error {
 	ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt)
 	defer cancel()
 	switch {
+	case len(args)==3 && args[0]=="--setup-ui":
+		return setupInterface(ctx,i,func() error{return installBundle(ctx,i,true,args[1],args[2],k)})
+	case len(args)==1 && args[0]=="--update-settings-ui":
+		l,err:=i.OpenActive()
+		if err!=nil{return err}
+		if err:=l.Close();err!=nil{return err}
+		return chooseUpdates(i,false)
+	case len(args)==1 && args[0]=="--recovery-ui":
+		return chooseRecovery(ctx,i)
 	case len(args)==3 && (args[0]=="--install" || args[0]=="--apply"):
 		return installBundle(ctx, i, args[0]=="--install", args[1], args[2], k)
 	case len(args)==2 && args[0]=="--recover":
@@ -375,7 +384,7 @@ func run(args []string) error {
 		}
 		return err
 	}
-	return errors.New("usage: --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
+	return errors.New("usage: --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
 }
 
 func main(){

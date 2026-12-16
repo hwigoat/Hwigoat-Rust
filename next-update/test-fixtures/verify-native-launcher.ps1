@@ -12,6 +12,64 @@ $oldLocalAppData = $env:LOCALAPPDATA
 function Assert-Native([string]$Label) {
   if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
 }
+# Use only isolated fixture processes and address their own native dialog
+# HWNDs. No installed app, other desktop window, or Windows setting is touched.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class SetupDialogs {
+  private delegate bool Callback(IntPtr hwnd, IntPtr param);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(Callback cb, IntPtr param);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder s, int max);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+  [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  public static IntPtr Find(uint pid) {
+    IntPtr result=IntPtr.Zero;
+    EnumWindows((h, p) => {
+      uint owner;
+      GetWindowThreadProcessId(h, out owner);
+      if (owner==pid && IsWindowVisible(h)) {
+        var cls = new StringBuilder(32);
+        if (GetClassName(h, cls, cls.Capacity)>0 && cls.ToString()=="#32770") {
+          result=h; return false;
+        }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return result;
+  }
+  public static int DefaultButton(IntPtr hwnd) {
+    long got=SendMessage(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    return ((got >> 16) & 0xffff)==0x534b ? (int)(got & 0xffff) : -1;
+  }
+  public static bool Reply(IntPtr hwnd, int id) {
+    return PostMessage(hwnd, 0x0111, (IntPtr)id, GetDlgItem(hwnd,id));
+  }
+}
+'@
+
+function Complete-SetupDialog($Process, [int] $Choice) {
+  $watch=[System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    do {
+      Start-Sleep -Milliseconds 100
+      $Process.Refresh()
+      if ($Process.HasExited) { throw 'Setup UI exited before opening its native dialog' }
+      $dialog = [SetupDialogs]::Find([uint32]$Process.Id)
+    } while ($dialog -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 40)
+    if ($dialog -eq [IntPtr]::Zero) { throw 'Expected a visible native setup choice' }
+    if ([SetupDialogs]::DefaultButton($dialog) -ne 7) { throw 'No was not the default on the native choice' }
+    if (![SetupDialogs]::Reply($dialog,$Choice)) { throw 'Could not answer isolated native picker' }
+    if (!$Process.WaitForExit(35000) -or $Process.ExitCode -ne 0) { throw 'Native setup or recovery action failed' }
+  } finally {
+    if (!$Process.HasExited) { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 function Expect-Version([string]$Version) {
   $actual = @(& $helper --status)
   Assert-Native 'Read verified active version'
@@ -67,17 +125,26 @@ try {
   $hashBefore = (Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash
   $bundleC = Join-Path $base 'test-bundle-1.3.1c'
   $bundleD = Join-Path $dest 'test-bundle-1.3.1d'
-  & $helper --install 1.3.1c $bundleC
-  Assert-Native 'Install verified predecessor into a new per-user slot'
+  # Invalid tag/bundle must fail before any visible confirmation or policy.
+  $bad = Start-Process -FilePath $helper -ArgumentList "--setup-ui 1.3.1d `"$bundleC`"" -PassThru
+  try {
+    if (!$bad.WaitForExit(10000) -or $bad.ExitCode -eq 0) { throw 'Mismatched setup was not immediately rejected' }
+  } finally {
+    if (!$bad.HasExited) { Stop-Process -Id $bad.Id -Force -ErrorAction SilentlyContinue }
+  }
+  $setup = Start-Process -FilePath $helper -ArgumentList "--setup-ui 1.3.1c `"$bundleC`"" -PassThru
+  Complete-SetupDialog $setup 7
+  if (Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $cache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) }) { throw 'Setup left a real browser running' }
+  Write-Output 'Authenticated setup opened a native Korean choice, default No, and did not launch the normal browser.'
   Expect-Version '1.3.1c'
   $policy = (& $helper --auto-updates | Out-String).Trim()
   Assert-Native 'Read first-run update policy'
   if ($policy -cne 'Automatic updates: off') { throw "Fresh verify install was not default-off: $policy" }
-  & $helper --auto-updates required-after-close
-  Assert-Native 'Persist explicit first-run update policy'
+  $prefs = Start-Process -FilePath $helper -ArgumentList '--update-settings-ui' -PassThru
+  Complete-SetupDialog $prefs 6
   if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close') { throw 'Explicit policy did not persist' }
-  & $helper --auto-updates off
-  Assert-Native 'Revoke automatic updates before actual browser fixture'
+  $prefs = Start-Process -FilePath $helper -ArgumentList '--update-settings-ui' -PassThru
+  Complete-SetupDialog $prefs 7
   if ((& $helper --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Automatic updates were not disabled' }
   Write-Output 'Verified default-off and explicit enable/disable; the native browser fixture remains offline.'
   if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashBefore) { throw 'Install readiness changed the normal profile' }
@@ -113,8 +180,12 @@ try {
   Assert-Native 'Activate verified 1.3.1d after last close'
   Expect-Version '1.3.1d'
   if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashAfterClose) { throw 'Activation readiness changed the normal profile' }
-  & $helper --recover 1.3.1c
-  Assert-Native 'Explicit authenticated recovery'
+  $recover = Start-Process -FilePath $helper -ArgumentList '--recovery-ui' -PassThru
+  Complete-SetupDialog $recover 7
+  Expect-Version '1.3.1d'
+  $recover = Start-Process -FilePath $helper -ArgumentList '--recovery-ui' -PassThru
+  Complete-SetupDialog $recover 6
+  Write-Output 'Native recovery dialog defaulted to No; explicit Yes recovered the prior signed slot.'
   Expect-Version '1.3.1c'
   if ((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $hashAfterClose) { throw 'Recovery readiness changed the normal profile' }
   $replay = (& $helper --apply '1.3.1d' $bundleD 2>&1 | Out-String)
