@@ -118,3 +118,8 @@ try {
   if ($runningLauncher -and !$runningLauncher.HasExited) { Stop-Process -Id $runningLauncher.Id -Force -ErrorAction SilentlyContinue }
   $env:LOCALAPPDATA = $oldLocalAppData
 }
+
+# Replay above is deliberately rejected by a native command. PowerShell's
+# generated Actions wrapper otherwise propagates that expected LASTEXITCODE.
+# This runs only when all assertions and the finally block completed.
+exit 0
