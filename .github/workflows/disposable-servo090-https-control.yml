@@ -37,13 +37,16 @@ jobs:
           if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { throw 'Port in use' }
           $inbound = 'ServoOfflineControlInbound-' + [guid]::NewGuid()
           $private = 'ServoControlPrivateOutbound-' + [guid]::NewGuid()
-          New-NetFirewallRule -Name $inbound -DisplayName $inbound -Direction Inbound -Enabled True -Profile Any -Action Block -Protocol TCP -LocalPort $port -RemoteAddress @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0') | Out-Null
-          New-NetFirewallRule -Name $private -DisplayName $private -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress @('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','168.63.129.16','fc00::/7','fe80::/10','ff00::/8') | Out-Null
+          # Usable IPv4 non-loopback ranges (non-unicast 0/8 and 224/4 are not TCP peers).
+          # Servo's pinned implementation only binds AF_INET, independently checked after launch.
+          $blockedPeers = @('1.0.0.0/8','2.0.0.0/7','4.0.0.0/6','8.0.0.0/5','16.0.0.0/4','32.0.0.0/3','64.0.0.0/3','96.0.0.0/4','112.0.0.0/5','120.0.0.0/6','124.0.0.0/7','126.0.0.0/8','128.0.0.0/2','192.0.0.0/3','240.0.0.0/4')
+          New-NetFirewallRule -Name $inbound -DisplayName $inbound -Direction Inbound -Enabled True -Profile Any -Action Block -Protocol TCP -LocalPort $port -RemoteAddress $blockedPeers | Out-Null
+          New-NetFirewallRule -Name $private -DisplayName $private -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress @('10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','168.63.129.16','fc00::/7','fe80::/10','ff00::/8') | Out-Null
           $ir = Get-NetFirewallRule -PolicyStore ActiveStore -Name $inbound
           $or = Get-NetFirewallRule -PolicyStore ActiveStore -Name $private
           $addresses = @($ir | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
           $localPort = $ir | Get-NetFirewallPortFilter | Select-Object -ExpandProperty LocalPort
-          if ($ir.Enabled -ne 'True' -or $ir.Action -ne 'Block' -or $ir.Direction -ne 'Inbound' -or "$localPort" -ne "$port" -or $addresses.Count -ne 3 -or
+          if ($ir.Enabled -ne 'True' -or $ir.Action -ne 'Block' -or $ir.Direction -ne 'Inbound' -or "$localPort" -ne "$port" -or $addresses.Count -ne $blockedPeers.Count -or
               $or.Enabled -ne 'True' -or $or.Action -ne 'Block' -or $or.Direction -ne 'Outbound' -or
               ($or | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe) { throw 'Effective isolation rule mismatch' }
           Write-Host 'Verified active inbound WebDriver block and private-network deny for Servo'
@@ -72,7 +75,10 @@ jobs:
             for ($i=0; $i -lt 40; $i++) {
               if ($p.HasExited) { throw "Servo exited before accepting local WebDriver: $($p.ExitCode)" }
               $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-              if ($listen -and @($listen | Where-Object OwningProcess -eq $p.Id).Count -eq 1) { break }
+              if ($listen) {
+                if (@($listen).Count -ne 1 -or $listen.OwningProcess -ne $p.Id -or $listen.LocalAddress -notin @('0.0.0.0','127.0.0.1')) { throw 'Unexpected WebDriver listener' }
+                break
+              }
               Start-Sleep -Milliseconds 250
             }
             if ($i -eq 40) { throw 'Timed out waiting for official Servo listener' }
