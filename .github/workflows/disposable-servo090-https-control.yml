@@ -24,8 +24,8 @@ jobs:
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -cne $expected) { throw 'Official ZIP digest mismatch' }
           Write-Host "Official Servo v0.9.0 ZIP SHA256 $expected"
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'binary')
-          $candidates = @(Get-ChildItem -LiteralPath (Join-Path $root 'binary') -Recurse -File -Filter 'servo.exe')
-          if ($candidates.Count -ne 1) { throw 'Expected exactly one official servo.exe' }
+          $candidates = @(Get-ChildItem -LiteralPath (Join-Path $root 'binary') -Recurse -File -Filter 'servoshell.exe')
+          if ($candidates.Count -ne 1) { throw 'Expected exactly one official servoshell.exe' }
           $exe = $candidates[0].FullName
           # Never expose Servo's unauthenticated 0.0.0.0 WebDriver listener.
           # Windows Defender Firewall settings must be active before launching.
