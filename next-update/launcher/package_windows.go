@@ -112,7 +112,7 @@ foreach ($entry in @(
   $shortcut.Arguments=$entry.Flags
   $shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName($helper)
   $shortcut.Save()
-  if ([IO.File]::Exists($p)) {[IO.File]::Replace($temp,$p,$null)}
+  if ([IO.File]::Exists($p)) {[IO.File]::Replace($temp,$p,[NullString]::Value)}
   else {[IO.File]::Move($temp,$p)}
  } finally {
   if ([IO.File]::Exists($temp)) {[IO.File]::Delete($temp)}
