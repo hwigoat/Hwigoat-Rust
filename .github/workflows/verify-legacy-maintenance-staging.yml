@@ -1,0 +1,63 @@
+name: Isolated legacy maintenance source staging (not a release)
+on:
+  push:
+    branches: [verify/legacy-maintenance-staging]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install fixture build tooling
+        run: python -m pip install Pillow
+      - name: Stage pinned maintenance source only, then compile for Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $stock=Join-Path $env:RUNNER_TEMP 'legacy-pinned-source'
+          $candidate=Join-Path $env:RUNNER_TEMP 'legacy-successor-source'
+          $fixture=Join-Path $env:RUNNER_TEMP 'inert-unshippable-next-input'
+          $bundle=Join-Path $fixture 'bundle'
+          git worktree add --detach $stock ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3
+          if ($LASTEXITCODE) { throw 'Historical worktree unavailable' }
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          $setup=Join-Path $fixture 'Hwigoat-Next-Setup.exe'
+          Set-Content -LiteralPath $setup -NoNewline -Value 'INERT SOURCE TEST INPUT - NEVER EXECUTED'
+          Set-Content -LiteralPath (Join-Path $bundle 'next-webview2-update.json') -NoNewline -Value '{}'
+          Set-Content -LiteralPath (Join-Path $bundle 'next-webview2-update.sig') -NoNewline -Value ('z'*88)
+          Set-Content -LiteralPath (Join-Path $bundle 'Hwigoat-The-Next-1.3.1d-Windows-x64.zip') -NoNewline -Value 'NOT A ZIP'
+          $sum=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          python legacy-maintenance/stage.py $stock $candidate $fixture $sum
+          if ($LASTEXITCODE) { throw 'Exact source overlay failed' }
+          foreach($name in @('prebuilt.exe','christmas.bin','christmas-agent.bin')){
+            Set-Content -LiteralPath (Join-Path $candidate $name) -NoNewline -Value 'INERT GO COMPILE INPUT'
+          }
+          Push-Location $candidate
+          try {
+            go build -o (Join-Path $env:RUNNER_TEMP 'do-not-ship-maintenance.exe') .
+            if ($LASTEXITCODE) { throw 'Windows successor updater failed to compile' }
+          } finally { Pop-Location }
+          $lock=Join-Path $candidate 'project/Cargo.lock'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 60 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Cargo.lock' -o $lock
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $lock -Algorithm SHA256).Hash.ToLowerInvariant() -cne '569a3853cab6aa0f7f8c96478012dd5a7e090b00d8dc18a0fe51ef65e5b48cdd') { throw 'Wrong historical dependency lock' }
+          Push-Location (Join-Path $candidate 'project')
+          try {
+            cargo check --locked --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE) { throw 'Windows successor browser failed source verification' }
+          } finally { Pop-Location }
