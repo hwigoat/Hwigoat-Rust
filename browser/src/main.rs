@@ -9,6 +9,8 @@ use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 #[cfg(feature = "next-webview2")]
 mod beta_metadata;
+#[cfg(feature = "next-webview2")]
+mod next_launcher;
 mod native_chrome;
 mod future_files;
 mod future_workspace;
@@ -16,7 +18,7 @@ mod future_workspace;
 mod video_engine;
 use webview2_backend::*;
 use features_122::*;
-const RELEASE_DISPLAY: &str = "1.3.1c";
+const RELEASE_DISPLAY: &str = "1.3.1d";
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = "HwigoatTheNext131WebView2";
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
@@ -604,7 +606,8 @@ fn update_status()->String{
     update_root().and_then(|p|fs::read_to_string(p.join("update-status.txt")).ok()).map(|s|s.chars().take(300).collect()).unwrap_or_else(||"No update status yet.".into())
 }
 fn release_build()->bool {!NEXT_WEBVIEW2&&!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
-fn set_app_identity(){let name=if NEXT_WEBVIEW2{"Hwigoat.TheNext.131WebView2"}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
+const NEXT_APP_ID: &str = "Hwigoat.TheNext.131WebView2";
+fn set_app_identity()->bool{let name=if NEXT_WEBVIEW2{NEXT_APP_ID}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}hr>=0}
 fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
 #[link(name="user32")] extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
 fn show_error(msg:&str){let text:Vec<u16>=msg.encode_utf16().chain(Some(0)).collect();let title:Vec<u16>="Hwigoat Rust".encode_utf16().chain(Some(0)).collect();unsafe{MessageBoxW(0,text.as_ptr(),title.as_ptr(),0x10);}}
@@ -1074,12 +1077,12 @@ fn position_at_drop(window:&Window){
         window.set_outer_position(tao::dpi::PhysicalPosition::new(x,y));
     }
 }
-fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,saved:Saved,session:WindowSession,tx:mpsc::Sender<Saved>,template:Option<&WebView>)->Result<LiveWindow,Box<dyn std::error::Error>>{
+fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,saved:Saved,session:WindowSession,tx:mpsc::Sender<Saved>,template:Option<&WebView>,visible:bool)->Result<LiveWindow,Box<dyn std::error::Error>>{
     let app_icon=Icon::from_rgba(include_bytes!("app.rgba").to_vec(),64,64)?;
     let task_icon=Icon::from_rgba(include_bytes!("app.rgba").to_vec(),64,64)?;
     let shell_requested=native_chrome::requested();
     let native_frame=shell_requested||saved.native_frame||std::env::var_os("HWIGOAT_NATIVE_FRAME").is_some();
-    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title(PRODUCT_NAME).with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)).with_min_inner_size(LogicalSize::new(620,400)).build(target)?;
+    let window=WindowBuilder::new().with_decorations(native_frame).with_undecorated_shadow(true).with_title(PRODUCT_NAME).with_window_icon(Some(app_icon)).with_taskbar_icon(Some(task_icon)).with_inner_size(LogicalSize::new(1280,820)) .with_min_inner_size(LogicalSize::new(620,400)).with_visible(visible).build(target)?;
     trace("Native window created; creating UI WebView");
     // Retain the existing browsing user-data folder; isolate the trusted UI in a named profile.
     let mut shared_ctx=WebContext::new(Some(base.join("web-profile")));
@@ -1111,6 +1114,14 @@ fn snapshot_windows(global:&Saved,windows:&std::collections::BTreeMap<u64,LiveWi
 }
 fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     use std::collections::BTreeMap;
+    #[cfg(feature = "next-webview2")]
+    let _managed_lease=next_launcher::hold_managed_launch()?;
+    #[cfg(feature = "next-webview2")]
+    let mut next_ticket=next_launcher::take_ticket()?;
+    #[cfg(feature = "next-webview2")]
+    let show_launch_window=next_ticket.is_none();
+    #[cfg(not(feature = "next-webview2"))]
+    let show_launch_window=true;
     let use_release_profile=release_build() && std::env::var_os("HWIGOAT_130_TEST_PROFILE").is_none();
     if use_release_profile {wait_upgrade_install()?;}
     // Never share the stable browser's profile or update root with the CEF OTA preview.
@@ -1145,6 +1156,9 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     let mut sessions=std::mem::take(&mut global.windows);
     if sessions.is_empty(){sessions.push(WindowSession{tabs:std::mem::take(&mut global.tabs),active:global.active});}
     global.tabs.clear();global.active=0;
+    #[cfg(feature = "next-webview2")]
+    let identity_ready=set_app_identity();
+    #[cfg(not(feature = "next-webview2"))]
     set_app_identity();
     let ev=EventLoopBuilder::<Msg>::with_user_event().build();
     let raw_proxy=ev.create_proxy();
@@ -1154,7 +1168,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     let mut next_id=1u64;
     for session in sessions.into_iter().take(WINDOW_LIMIT){
         let template=windows.values().next().map(|w|&w.app.chrome);
-        let w=build_window(&ev,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template)?;
+        let w=build_window(&ev,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template,show_launch_window)?;
         windows.insert(next_id,w);next_id+=1;
     }
     // A second desktop/start-menu launch asks the existing process for another
@@ -1184,6 +1198,8 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     let mut next_drag_tick=Instant::now();
     ev.run(move|event,target,flow|{
         let _keep=&instance;
+        #[cfg(feature = "next-webview2")]
+        let _keep_managed=&_managed_lease;
         let mut close:Option<(u64,bool)>=None;
         let mut new_window=false;
         let mut restart_upgrade:Option<u64>=None;
@@ -1383,16 +1399,26 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         }
         if let Some((id,last_tab))=close{
             if windows.len()==1{
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("close-request");}
                 let apply=use_release_profile&&global.auto_update&&windows.values().all(|w|w.app.tabs.iter().all(|t|t.downloads==0));
                 let mut snapshot=snapshot_windows(&global,&windows);
                 if last_tab{snapshot.tabs.clear();snapshot.windows.clear();snapshot.active=0;}
                 // Do not destroy tabs before a durable write succeeds.
                 for w in windows.values_mut(){w.app.save_tx.take();}
                 if let Some((tx,worker))=writer.take(){drop(tx);let _=worker.join();}
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("writer-drained");}
                 if write_session(&path,&snapshot).is_ok(){
+                    #[cfg(feature = "next-webview2")]
+                    if let Some(t)=next_ticket.as_mut(){t.closing_phase("profile-saved");}
                     windows.clear();if apply{let _=spawn_upgrade("--upgrade-exit",&request,None);}
+                    #[cfg(feature = "next-webview2")]
+                    if let Some(t)=next_ticket.as_mut(){t.closing_phase("window-dropped");}
                     *flow=ControlFlow::Exit;return;
                 }
+                #[cfg(feature = "next-webview2")]
+                if let Some(t)=next_ticket.as_mut(){t.closing_phase("profile-save-failed");}
                 let (tx,worker)=start_writer(path.clone());
                 for w in windows.values_mut(){w.app.save_tx=Some(tx.clone());}
                 writer=Some((tx,worker));
@@ -1424,7 +1450,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
                     // source until the live controller is successfully moved.
                     let template=windows.get(&source_id).map(|w|&w.app.chrome);
                     let session=WindowSession{tabs:vec![],active:0};
-                    match build_window(target,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template){
+                    match build_window(target,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template,show_launch_window){
                         Ok(mut dest)=>{
                             position_at_drop(&dest.app.window);
                             let dest_hwnd=dest.app.window.hwnd();
@@ -1474,7 +1500,7 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
             if windows.len()<WINDOW_LIMIT{
                 let template=windows.values().next().map(|w|&w.app.chrome);
                 let session=WindowSession{tabs:vec![],active:0};
-                match build_window(target,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template){
+                match build_window(target,ScopedProxy{inner:raw_proxy.clone(),id:next_id},&base,global.clone(),session,writer.as_ref().unwrap().0.clone(),template,show_launch_window){
                     Ok(w)=>{windows.insert(next_id,w);next_id+=1;changed=true;}
                     Err(e)=>{show_error(&format!("Could not open another window: {e}"));}
                 }
@@ -1487,6 +1513,13 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
         let now=Instant::now();
         for w in windows.values_mut(){
             if !w.started&&w.created.elapsed()>=Duration::from_secs(3){w.started=true;w.app.show();}
+        }
+        #[cfg(feature = "next-webview2")]
+        if identity_ready {
+            if let (Some(ticket), Some(w)) = (next_ticket.as_mut().filter(|t|!t.ready_sent),
+                windows.values().find(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some())) {
+                let _=ticket.report_ready(RELEASE_DISPLAY,NEXT_APP_ID,w.app.window.hwnd() as usize);
+            }
         }
         if !launch_reported&&windows.values().any(|w|w.ready&&w.started&&w.app.tabs.get(w.app.active).and_then(|t|t.view.as_ref()).is_some()){
             if let Some(ref mark)=launch_mark{launch_reported=fs::write(mark,concat!("version=",env!("CARGO_PKG_VERSION"),"\nnormal profile UI IPC and content controller ready\n")).is_ok();}

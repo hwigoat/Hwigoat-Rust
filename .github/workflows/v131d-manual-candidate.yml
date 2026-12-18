@@ -1,0 +1,75 @@
+name: 1.3.1d combined manual-download candidate (no publish)
+on:
+  push:
+    branches: [verify/1.3.1d-manual-download]
+permissions:
+  contents: read
+jobs:
+  windows-manual:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact browser and CEF sources, then test
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '4c21183d2097bcc90beff3e952f098b8d272307f') { throw 'Unexpected source checkout' }
+          $expected = @{
+            'browser/Cargo.toml'='a204ca9e22af74fa83ad715ca567cca1d2002e47'
+            'browser/Cargo.lock'='6855574bf713dfb96ec98c8474fcc87e687b5e8c'
+            'browser/src/main.rs'='51c3b54c4b7c57cab4ea7d1b5b2742fd670abad5'
+            'browser/src/next_launcher.rs'='7ab9c2ca2624a3945a5b6ccae3309ff10a18a53d'
+          }
+          foreach ($p in $expected.Keys) {
+            if ((git rev-parse "HEAD:$p") -ne $expected[$p]) { throw "Product code mismatch: $p" }
+          }
+          if (git diff --name-only HEAD~1 HEAD -- . ':!browser/Cargo.toml' ':!browser/Cargo.lock' ':!browser/src/main.rs' ':!browser/src/next_launcher.rs' ':!.github/workflows/v131d-manual-candidate.yml' ':!cef-browser/tools/pack-131d-manual.py' ':!.github/workflows/v131d-manual-publish.yml') { throw 'Unexpected product code changes' }
+          cargo test --locked --manifest-path browser/Cargo.toml --features next-webview2
+          if ($LASTEXITCODE) { throw 'WebView2 Rust tests failed' }
+          cargo build --locked --release --manifest-path browser/Cargo.toml --features next-webview2
+          if ($LASTEXITCODE) { throw 'WebView2 release build failed' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msvc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$msvc) { throw 'MSVC not found' }
+          & (Join-Path $msvc 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Missing Rust Windows target' }
+          $env:CEF_PATH = (& ./cef-browser/tools/get-pinned-sdk.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'cef-sdk-131d'))
+          $env:PATH = "$env:CEF_PATH;$env:PATH"
+          cargo test --locked --manifest-path cef-browser/Cargo.toml --features cef-preview --lib --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'CEF Rust tests failed' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'cef-verify-131d'
+          & ./cef-browser/tools/build-windows.ps1 -OutputDir $bundle
+          & ./cef-browser/tools/stage-cef-158108-candidate.ps1 -Bundle $bundle -LinkSdk $env:CEF_PATH
+      - name: Freeze and exercise exact extracted combined manual ZIP
+        run: |
+          $base = 'a4a9c486dd94af4954083e99196dcfe1c0394429'
+          $bundle = Join-Path $env:RUNNER_TEMP 'cef-verify-131d'
+          $cefOut = Join-Path $env:RUNNER_TEMP 'cef-component-artifact'
+          $cefVerified = Join-Path $env:RUNNER_TEMP 'cef-verified-exact'
+          $browser = (Resolve-Path 'browser/target/release/hwigoat-rust.exe').Path
+          $out = Join-Path $env:GITHUB_WORKSPACE 'manual-artifact'
+          foreach ($p in @($browser,(Join-Path $bundle 'HwigoatRustCef.exe'),(Join-Path $bundle 'HwigoatRustCef.dll'))) {
+            if ((Get-AuthenticodeSignature -LiteralPath $p).Status -ne 'NotSigned') { throw 'Unexpected publisher signature state' }
+          }
+          python -u cef-browser/tools/pack-131d-dev.py freeze $bundle $cefOut $base
+          if ($LASTEXITCODE) { throw 'CEF provenance failed' }
+          python -u cef-browser/tools/pack-131d-dev.py verify $cefVerified $cefOut $base
+          if ($LASTEXITCODE) { throw 'CEF inventory verification failed' }
+          python -u cef-browser/tools/pack-131d-manual.py $browser $cefVerified (Join-Path $env:RUNNER_TEMP 'combined-131d') $out $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Extracted manual-delivery smoke failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hwigoat-The-Next-1.3.1d-manual-candidate-win-x64
+          path: manual-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
