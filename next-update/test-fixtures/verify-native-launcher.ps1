@@ -350,7 +350,7 @@ try {
     }
   }
 
-  function Close-PortableBrowser($Proc, [string] $Label) {
+  function Close-PortableBrowser($Proc, [string] $Label, [bool] $DirectlyStarted = $true) {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     do {
       Start-Sleep -Milliseconds 150
@@ -360,9 +360,12 @@ try {
     if (!$Proc.MainWindowHandle -or $Proc.MainWindowTitle -notmatch 'Hwigoat The Next') {
       throw "$Label did not create the expected native window"
     }
-    if (!$Proc.CloseMainWindow() -or !$Proc.WaitForExit(35000) -or $Proc.ExitCode -ne 0) {
-      throw "$Label did not exit normally"
-    }
+    if (!$Proc.CloseMainWindow()) { throw "$Label rejected normal window-close request" }
+    if (!$Proc.WaitForExit(35000)) { throw "$Label remained alive after normal close" }
+    # Get-Process enumerates the managed (grandchild) browser instead of
+    # creating it. Its .ExitCode can be null after disposal; the owning native
+    # launcher directly waits for and returns the browser outcome below.
+    if ($DirectlyStarted -and $Proc.ExitCode -ne 0) { throw "$Label terminated with exit code $($Proc.ExitCode)" }
   }
 
   foreach ($oldTag in @('1.3.1b','1.3.1c')) {
@@ -396,6 +399,7 @@ try {
     Expand-Archive -LiteralPath $publicZip -DestinationPath $stockDir
     $stock = Join-Path $stockDir 'hwigoat-rust.exe'
     $stockHash = (Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash
+    Write-Output "Verified official $oldTag ZIP $actual and stock EXE $stockHash"
     $oldSession = Join-Path $profile 'session.json'
     [ordered]@{
       tabs=@(@{url="http://127.0.0.2:1/portable-$oldTag";title="Portable original $oldTag"})
@@ -438,7 +442,7 @@ try {
           Select-Object -First 1
       } while (!$newProc -and $watch.Elapsed.TotalSeconds -lt 45)
       if (!$newProc) { throw 'Installed 1.3.1d shortcut did not launch browser' }
-      Close-PortableBrowser $newProc "Managed 1.3.1d from $oldTag"
+      Close-PortableBrowser $newProc "Managed 1.3.1d from $oldTag" $false
       if (!$newLauncher.WaitForExit(25000) -or $newLauncher.ExitCode -ne 0) { throw 'Managed launcher did not complete' }
       Assert-PortableState $oldSession $oldTag
 
