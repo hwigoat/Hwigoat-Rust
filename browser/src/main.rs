@@ -1117,6 +1117,12 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     #[cfg(feature = "next-webview2")]
     let _managed_lease=next_launcher::hold_managed_launch()?;
     #[cfg(feature = "next-webview2")]
+    if std::env::args_os().any(|arg| arg == "--next-import-cef-standalone") {
+        if _managed_lease.is_none() { return Err("Use the installed launcher to import CEF metadata".into()); }
+        let data=PathBuf::from(std::env::var("LOCALAPPDATA")?);
+        return beta_metadata::import_standalone_for_setup(&data, &data.join(NEXT_PROFILE));
+    }
+    #[cfg(feature = "next-webview2")]
     let mut next_ticket=next_launcher::take_ticket()?;
     #[cfg(feature = "next-webview2")]
     let show_launch_window=next_ticket.is_none();

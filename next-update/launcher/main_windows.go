@@ -328,6 +328,14 @@ func run(args []string) error {
 		return installPackage(ctx,i,root,k)
 	case len(args)==3 && args[0]=="--setup-ui":
 		return setupInterface(ctx,i,func() error{return installBundle(ctx,i,true,args[1],args[2],k)})
+	case len(args)==1 && args[0]=="--import-cef-standalone-ui":
+		return chooseCEFImport(ctx,i,cache)
+	case len(args)==1 && args[0]=="--import-cef-standalone-menu":
+		if err:=chooseCEFImport(ctx,i,cache);err!=nil {
+			_,popupErr:=showDialog(titleCEFImport,"데이터를 가져오지 않았습니다. 기존 파일은 변경하지 않았습니다.\n\n"+err.Error(),msgOK|iconInformation)
+			return popupErr
+		}
+		return nil
 	case len(args)==1 && args[0]=="--import-legacy-ui":
 		return chooseLegacyImport(i,cache)
 	case len(args)==1 && args[0]=="--import-legacy-menu":
@@ -394,7 +402,7 @@ func run(args []string) error {
 		}
 		return err
 	}
-	return errors.New("usage: --setup-package | --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --import-legacy-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
+	return errors.New("usage: --setup-package | --setup-ui TAG BUNDLE | --update-settings-ui | --recovery-ui | --import-legacy-ui | --import-cef-standalone-ui | --install TAG BUNDLE | --apply TAG BUNDLE | --recover TAG | --check-official | --apply-official TAG | --auto-updates [off|required-after-close] | --status | --launch")
 }
 
 func main(){

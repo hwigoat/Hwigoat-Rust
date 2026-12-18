@@ -469,6 +469,75 @@ try {
     }
   }
 
+  # Exact standalone CEF public-beta ZIPs: consent-gated metadata into a
+  # fresh Next profile only. CEF binaries and profiles remain independent.
+  $cefStockCases = @(
+    @{tag='1.3.0_pb'; zip='Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip'; sha='8c5c274518194979cf8d772f8396811a798b29ea9c1bb052ce57eb27ec767a39'},
+    @{tag='1.3.0b_pb'; zip='Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip'; sha='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'}
+  )
+  foreach ($cohort in $cefStockCases) {
+    $tag=$cohort.tag
+    $root=Join-Path $work $tag
+    $area=Join-Path $root 'localappdata'
+    $origProfile=Join-Path $area 'HwigoatRust-Cef-1.3.0-PublicBeta'
+    New-Item -ItemType Directory -Path $origProfile -Force | Out-Null
+    $public=Join-Path $root $cohort.zip
+    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/$tag/$($cohort.zip)" --output $public
+    Assert-Native "Official standalone CEF archive $tag"
+    if ((Get-FileHash -LiteralPath $public -Algorithm SHA256).Hash.ToLowerInvariant() -cne $cohort.sha) { throw "Changed official ZIP $tag" }
+    $cefFolder=Join-Path $root 'exact-archive'
+    Expand-Archive -LiteralPath $public -DestinationPath $cefFolder
+    $exe=Join-Path (Join-Path $cefFolder ([IO.Path]::GetFileNameWithoutExtension($cohort.zip))) 'HwigoatRustCef.exe'
+    if (!(Test-Path -LiteralPath $exe)) { throw "Published CEF path not found: $tag" }
+    $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $original=Join-Path $origProfile 'browser.json'
+    $url = "http://127.0.0.2:1/CEF-$tag"
+    $entry = @{url=$url;title="CEF tab $tag"}
+    @{
+      cef_restore_tabs=$true; light=$true; memory_saver=$false; release_minutes=30
+      windows=@(@{tabs=@($entry);active=0}); tabs=@($entry);active=0
+      bookmarks=@(@{url='https://example.com/keep';title="CEF bookmark $tag"})
+      history=@(@{url='https://example.com/private-history';title='Not for import'})
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $original -Encoding utf8NoBOM
+    $env:LOCALAPPDATA=$area
+    $p=$null
+    try {
+      if (Test-Path -LiteralPath $apps) { throw 'Refusing to reuse existing Programs links' }
+      $p=Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -PassThru
+      Close-PortableBrowser $p "Exact CEF public ZIP $tag"
+      $before=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
+      $newRoot=Join-Path $area 'HwigoatTheNext131WebView2'
+      $newSession=Join-Path $newRoot 'session.json'
+      $setup=Start-PackagedDialog "Setup next to stock CEF $tag" $setupExe
+      Complete-SetupDialog $setup 7 100
+      $link=Join-Path $apps 'Import CEF beta data.lnk'
+      $ceflink=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+      if ($ceflink.Arguments -cne '--import-cef-standalone-menu') { throw 'Wrong CEF import entry' }
+      $imp=Start-PackagedDialog "CEF $tag import opt-out" $link
+      Complete-SetupDialog $imp 7
+      if (Test-Path -LiteralPath $newRoot) { throw 'Declining CEF import created a Next profile' }
+
+      $imp=Start-PackagedDialog "CEF $tag explicit import" $link
+      Complete-SetupDialog $imp 6
+      $new=Get-Content -LiteralPath $newSession -Raw | ConvertFrom-Json
+      if ($new.tabs[0].url -cne $url -or $new.bookmarks[0].title -cne "CEF bookmark $tag" -or
+          $new.history.Count -ne 0 -or $new.auto_update -or $new.light -ne $true -or $new.memory_saver -ne $false) {
+        throw "CEF profile migration lost supported data or imported excluded data for $tag"
+      }
+      $snapshot=(Get-FileHash -LiteralPath $newSession).Hash
+      $again=Start-Process -FilePath $ceflink.TargetPath -ArgumentList '--import-cef-standalone-ui' -PassThru -Wait
+      if ($again.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $newSession).Hash -cne $snapshot -or
+          (Get-FileHash -LiteralPath $original).Hash -cne $before -or (Get-FileHash -LiteralPath $exe).Hash -cne $exeHash) {
+        throw "Existing Next or standalone CEF profile changed on repeat for $tag"
+      }
+      Write-Output "PASS exact standalone CEF $tag ZIP $($cohort.sha): native original launch/close; explicit Setup menu No/Yes; safe tabs/bookmark/settings only and untouched originals, no repeat overwrite."
+    } finally {
+      if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+      $env:LOCALAPPDATA=$cache
+    }
+  }
+
 } finally {
   if ($runningBrowser -and !$runningBrowser.HasExited) {
     $null = $runningBrowser.CloseMainWindow()

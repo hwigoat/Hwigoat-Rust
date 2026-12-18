@@ -103,6 +103,7 @@ foreach ($entry in @(
  @{ Name='Hwigoat Browser.lnk'; Flags='--launch' },
  @{ Name='Update settings.lnk'; Flags='--update-settings-ui' },
  @{ Name='Import previous data.lnk'; Flags='--import-legacy-menu' },
+ @{ Name='Import CEF beta data.lnk'; Flags='--import-cef-standalone-menu' },
  @{ Name='Version recovery.lnk'; Flags='--recovery-ui' }
 )) {
  $p=Join-Path $dir $entry.Name
