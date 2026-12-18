@@ -61,11 +61,16 @@ struct Route {
 
 impl Route {
     fn submit(&self) {
-        if self.composing.get() { return; }
+        if self.composing.get() {
+            println!("HWIGOAT_TYPED_DIAG NATIVE_SUBMIT_DEFERRED");
+            return;
+        }
         let mut buf = [0u16; 1025];
         let n = unsafe { GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32) };
         if n > 0 && n < 1024 {
             self.send(Command::Go(String::from_utf16_lossy(&buf[..n as usize])));
+        } else {
+            println!("HWIGOAT_TYPED_DIAG NATIVE_INPUT_EMPTY_OR_TOO_LONG");
         }
     }
     fn send(&self, cmd: Command) { let _ = self.proxy.send_event(WakerEvent::Command(cmd)); }

@@ -78,7 +78,9 @@ COMMAND = r'''    fn user_event(&mut self, _event_loop: &winit::event_loop::Acti
                         println!("HWIGOAT_TYPED_SERVO INPUT_REJECTED");
                         return;
                     };
-                    let next = match (stage, allowed_document(url.as_str())) {
+                    let target = allowed_document(url.as_str());
+                    println!("HWIGOAT_TYPED_DIAG SUBMITTED target={target} from={stage}");
+                    let next = match (stage, target) {
                         (0, 1) => 1,
                         (11, 2) => 2,
                         (13, 4) => 4,
@@ -158,9 +160,28 @@ fn allowed_resource""")
     src = replace_once(src, "            let app_state = Rc::new(AppState {\n                window,", "            let app_state = Rc::new(AppState {\n                chrome,\n                host,\n                window,")
     src = replace_once(src, "smoke_stage: std::cell::Cell::new(1)", "smoke_stage: std::cell::Cell::new(0)")
     src = replace_once(src, "Url::parse(PUBLIC_CONTROL)\n", 'Url::parse("about:blank")\n')
-    src = replace_once(src, "        if allowed_document(request.url.as_str()) > 0 {", '        if request.url.as_str() == "about:blank" || allowed_document(request.url.as_str()) > 0 {')
+    src = replace_once(src, "        if allowed_document(request.url.as_str()) > 0 {", """        let kind = allowed_document(request.url.as_str());
+        if self.smoke_stage.get() == 4 {
+            println!("HWIGOAT_TYPED_DIAG NAVIGATION_POLICY target={kind} search_host={}",
+                Url::parse(request.url.as_str()).is_ok_and(|url| url.domain() == Some("search.naver.com")));
+        }
+        if request.url.as_str() == "about:blank" || kind > 0 {""")
+    src = replace_once(src, "    if !allowed_resource(&url) || !method_ok || !no_credentials", """    if request.is_for_main_frame && url.domain() == Some("search.naver.com") {
+        println!("HWIGOAT_TYPED_DIAG SEARCH_REQUEST target={document} allowed_host={} method_ok={method_ok} no_credentials={no_credentials}",
+            allowed_resource(&url));
+    }
+    if !allowed_resource(&url) || !method_ok || !no_credentials""")
+    src = replace_once(src, "    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {",
+        """    fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
+        if self.smoke_stage.get() == 4 {
+            let s = title.as_deref().unwrap_or_default();
+            println!("HWIGOAT_TYPED_DIAG SEARCH_TITLE expected={} nonempty={}",
+                s.contains("네이버") || s.to_lowercase().contains("naver"), !s.is_empty());
+        }""")
     src = replace_once(src, "    fn notify_page_title_changed(", """    fn notify_url_changed(&self, _: WebView, url: Url) {
-        if allowed_document(url.as_str()) > 0 { self.chrome.show_url(&url); }
+        let target = allowed_document(url.as_str());
+        if self.smoke_stage.get() == 4 { println!("HWIGOAT_TYPED_DIAG URL_CHANGED target={target}"); }
+        if target > 0 { self.chrome.show_url(&url); }
         self.window.request_redraw();
     }
 

@@ -99,15 +99,18 @@ def proof(exe, profile, evidence):
             send(back, 0x00F5)  # BM_CLICK: actual Back control, not direct go_back()
             presented("back", "https://example.com/")
             wait(process, lambda: user.IsWindowEnabled(forward), "Forward enabled after Back")
-            type_address(edit, "청주 날씨")
-            # Verify the composition guard, not a full real Korean IME session.
+            # Check the guard independently, then start from a fresh edit buffer.
+            # Synthetic WM_IME messages do not constitute an actual Korean IME session.
             send(edit, 0x010D)  # WM_IME_STARTCOMPOSITION
             enter(edit)
             wait(process, lambda: "HWIGOAT_TYPED_IME ENTER_LEFT_TO_COMPOSITION" in out.read_text(encoding="utf-8", errors="replace"),
                  "Enter left to active IME composition", timeout=5)
             assert not any("case=search" in x for x in markers())
             send(edit, 0x010E)  # WM_IME_ENDCOMPOSITION
+            type_address(edit, "청주 날씨")
             enter(edit)
+            wait(process, lambda: "HWIGOAT_TYPED_DIAG SUBMITTED target=4 from=13" in out.read_text(encoding="utf-8", errors="replace"),
+                 "Korean address text submitted as a search", timeout=6)
             presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8")
             for case in ("control", "naver", "back", "search"):
                 assert (evidence / f"{case}-servo-content.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), case
@@ -122,6 +125,9 @@ def proof(exe, profile, evidence):
             (evidence / "typed-results.txt").write_text("\n".join(output) + "\n", encoding="utf-8")
             for line in output:
                 print(line, flush=True)
+            for line in out.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith(("HWIGOAT_TYPED_DIAG ", "HWIGOAT_TYPED_IME ")):
+                    print(line, flush=True)
 
     expected = [(kind, f"case={case}") for case in ("control","naver","back","search") for kind in ("PIXELS","PRESENTED")]
     assert [tuple(line.split()[1:3]) for line in output] == expected, "Four ordered DOM and raster cases required"
