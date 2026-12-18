@@ -1,0 +1,39 @@
+name: Read-only Windows release preflight fixtures (not signing or deployment)
+on:
+  push:
+    branches: [verify/legacy-production-preflight]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography
+      - name: Unit check local recovery present, absent and mismatched inputs and offline unsigned rejection
+        shell: pwsh
+        run: |
+          python -m unittest discover -s legacy-maintenance/preflight -v
+          if ($LASTEXITCODE) { throw 'Preflight fixtures failed' }
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'legacy-maintenance/preflight/verify-release.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Audit immutable historical recovery PE bytes without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Join-Path $env:RUNNER_TEMP 'known-historical-setup.exe'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $p
+          if ($LASTEXITCODE) { throw 'Historical package download failed' }
+          $result=python legacy-maintenance/preflight/validate_stage.py stock-snapshot $p
+          if ($LASTEXITCODE -or !$result) { throw 'Exact historical bytes were not recognized' }
+          $result
+          $s=$result | ConvertFrom-Json
+          if (($s.setup_certificate_table -join ',') -cne '0,0' -or ($s.browser_certificate_table -join ',') -cne '0,0') { throw 'Unexpected certificate table for pinned historical assets' }
