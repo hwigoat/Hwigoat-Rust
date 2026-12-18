@@ -1,0 +1,51 @@
+//go:build windows
+// Offline Windows CI fixture, not a distributable legacy successor.
+package main
+
+import (
+	"embed"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+//go:embed fixture_payload
+var payload embed.FS
+
+func run() error {
+	if len(os.Args)!=2 || os.Args[1]!="--automatic" || os.Getenv("HWIGOAT_AUTOMATIC")!="1" {
+		return fmt.Errorf("fixture must be invoked by legacy upgrade entry point")
+	}
+	root:=os.Getenv("LOCALAPPDATA")
+	wd,err:=os.Getwd()
+	if err!=nil || wd!=filepath.Join(root,"HwigoatRustSetup") || os.Getenv("RUNNER_TEMP")=="" {
+		return fmt.Errorf("unexpected legacy fixture location")
+	}
+	stage,err:=os.MkdirTemp(root,"next-fixture-payload-")
+	if err!=nil {return err}
+	defer os.RemoveAll(stage)
+	bundle:=filepath.Join(stage,"bundle")
+	if err:=os.Mkdir(bundle,0700);err!=nil {return err}
+	for _,name:=range []string{"Hwigoat-Next-Setup.exe","next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-1.3.1d-Windows-x64.zip"} {
+		b,err:=payload.ReadFile("fixture_payload/"+name)
+		if err!=nil { return err }
+		dest:=bundle
+		if name=="Hwigoat-Next-Setup.exe" {dest=stage}
+		if err:=os.WriteFile(filepath.Join(dest,name),b,0600);err!=nil{return err}
+	}
+	helper:=filepath.Join(stage,"Hwigoat-Next-Setup.exe")
+	// This is the real native helper's authenticated initial install path.
+	// No updater key or release endpoint is passed via a flag.
+	c:=exec.Command(helper,"--install","1.3.1d",bundle)
+	if b,err:=c.CombinedOutput();err!=nil{return fmt.Errorf("managed bootstrap: %w %s",err,b)}
+	c=exec.Command(helper,"--status")
+	if b,err:=c.CombinedOutput();err!=nil || string(b)!="1.3.1d\n" {
+		return fmt.Errorf("managed verified slot unavailable: %s %v",b,err)
+	}
+	// Intentionally do not write a legacy receipt or replace a legacy EXE.
+	// The unchanged old updater must report no legacy installation confirmed.
+	return nil
+}
+
+func main(){if err:=run();err!=nil {fmt.Fprintln(os.Stderr,err);os.Exit(1)}}

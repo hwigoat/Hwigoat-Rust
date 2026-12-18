@@ -1,0 +1,137 @@
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$false
+function Native([string]$Label) {
+  if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
+}
+$repo=(Resolve-Path "$PSScriptRoot/../..").Path
+$root=Join-Path $env:RUNNER_TEMP ('bridge-handoff-'+[Guid]::NewGuid().ToString('n'))
+$fixture=Join-Path $root 'launcher'
+$archiveSrc=Join-Path $root 'exact-old-source'
+$old=Join-Path $root 'reconstructed-old'
+New-Item -ItemType Directory -Path @($root,$fixture,$archiveSrc) | Out-Null
+$oldHash='ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3'
+if ((git rev-parse 'refs/tags/v1.2.7^{}').Trim() -cne $oldHash) {throw 'Wrong pinned old source'}
+git archive --format tar --output (Join-Path $root 'old-source.tar') $oldHash
+Native 'Freeze exact v1.2.7 source'
+tar -xf (Join-Path $root 'old-source.tar') -C $archiveSrc
+Native 'Materialize exact v1.2.7 source'
+Push-Location $archiveSrc
+$aga=$env:GITHUB_ACTIONS
+try {
+  # Reconstruct build-time source only. The original CEF opt-in asset is not
+  # linked or invoked by the exact source-equivalent OTA test.
+  Remove-Item Env:GITHUB_ACTIONS
+  python opt-in/build.py $old
+  Native 'Reconstruct original legacy stages'
+} finally { $env:GITHUB_ACTIONS=$aga; Pop-Location }
+foreach($name in @('prebuilt.exe','christmas.bin','christmas-agent.bin')){
+  Set-Content -LiteralPath (Join-Path $old $name) -NoNewline 'INERT TEST EMBED; NEVER EXECUTED'
+}
+if (!(Select-String -Quiet -Path (Join-Path $old 'setup.go') -Pattern 'const deploymentID = "1.2.7"')) {throw 'Wrong reconstructed legacy release'}
+Push-Location (Join-Path $repo 'browser')
+try {
+  cargo build --locked --release --features next-webview2
+  Native 'Exact managed browser build'
+  Copy-Item 'target/release/hwigoat-rust.exe' (Join-Path $fixture 'hwigoat-rust.exe')
+} finally { Pop-Location }
+$browser=Join-Path $fixture 'hwigoat-rust.exe'
+$setup=Join-Path $fixture 'Hwigoat-Next-Setup.exe'
+$pub=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $browser '1.3.1d' $browser
+Native 'Create ephemeral managed bundle'
+if ($pub -notmatch '^[A-Za-z0-9+/]{43}=$') {throw 'Bad fixture public key'}
+go build -ldflags "-X main.publisherKey=$pub" -o $setup ./next-update/launcher
+Native 'Build native Setup fixture'
+$wrapper=Join-Path $root 'wrapper'
+$inputs=Join-Path $wrapper 'fixture_payload'
+New-Item -ItemType Directory -Path @($wrapper,$inputs) | Out-Null
+Copy-Item "$PSScriptRoot/legacy-setup-wrapper.go.txt" (Join-Path $wrapper 'main.go')
+Copy-Item $setup $inputs
+Copy-Item "$fixture/test-bundle-1.3.1d/*" $inputs
+$env:NEXT_FIXTURE_HELPER=$setup
+$env:NEXT_FIXTURE_BRIDGE=Join-Path $root 'legacy-signed-test.exe'
+$env:NEXT_FIXTURE_INNER_REJECT=Join-Path $root 'legacy-signed-invalid-inner-test.exe'
+$env:NEXT_FIXTURE_OUT=Join-Path $root 'old-fixture-pending'
+go build -o $env:NEXT_FIXTURE_BRIDGE (Join-Path $wrapper 'main.go')
+Native 'Build exact valid fixture wrapper'
+Set-Content -LiteralPath (Join-Path $inputs 'next-webview2-update.sig') -NoNewline -Value ('z'*88)
+go build -o $env:NEXT_FIXTURE_INNER_REJECT (Join-Path $wrapper 'main.go')
+Native 'Build separately signed invalid managed fixture'
+Copy-Item "$PSScriptRoot/legacy-setup-handoff_test.go.txt" (Join-Path $old 'legacy_setup_handoff_test.go')
+Push-Location $old
+try {
+  go test -count=1 -v -run '^TestSignedBridgeBoundaries$' .
+  Native 'Old transaction and independently authenticated Setup'
+} finally { Pop-Location }
+
+# This lane uses immutable original installers and their original embedded key.
+# No network interception and no bridge-signing override. Download only known
+# production bytes to runner fixtures; never publish or edit any release.
+function PinnedAsset([string]$Tag,[string]$Name,[string]$SHA,[string]$Dest) {
+  curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/$Tag/$Name" -o $Dest
+  Native 'Read immutable original asset'
+  if ((Get-FileHash -LiteralPath $Dest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $SHA) {throw "Unexpected stock asset $Name"}
+}
+$local=Join-Path $root 'stock'
+$stockProfile=Join-Path $local 'HwigoatRust'
+$legacy=Join-Path $local 'HwigoatRustSetup'
+$legacyExe=Join-Path $local 'Programs/Hwigoat Rust/Hwigoat Rust.exe'
+$receipt=Join-Path $legacy 'installed-version.txt'
+$session=Join-Path $stockProfile 'session.json'
+$pending=Join-Path $legacy 'pending-update'
+$stockSetup=Join-Path $root 'OriginalChristmas-Setup.exe'
+$stockTag='v261211_1.2.6'
+PinnedAsset $stockTag 'Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' 'e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21' $stockSetup
+function BrowserAt([string]$Path) {
+  $end=[DateTime]::UtcNow.AddSeconds(75)
+  do {
+    $p=Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $Path -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($p) {return $p}
+    Start-Sleep -Milliseconds 300
+  } while ([DateTime]::UtcNow -lt $end)
+  throw 'Expected original browser window did not appear'
+}
+function CloseNormally($p) {
+  if (!$p.CloseMainWindow() -or !$p.WaitForExit(45000)) {throw 'The exact disposable browser did not close normally'}
+}
+$previous=$env:LOCALAPPDATA
+try {
+  New-Item -ItemType Directory -Path $stockProfile | Out-Null
+  Set-Content -LiteralPath $session -Encoding utf8NoBOM -NoNewline -Value '{"auto_update":false,"tabs":[{"url":"http://127.0.0.1:1/stock","title":"Disposable stock"}],"bookmarks":[{"url":"https://example.org/stock","title":"Keep stock bookmark"}]}'
+  $env:LOCALAPPDATA=$local
+  $job=Start-Process -FilePath $stockSetup -PassThru
+  if (!$job.WaitForExit(110000) -or $job.ExitCode -ne 0) {throw 'Original Christmas setup failed'}
+  $window=BrowserAt $legacyExe
+  $pid126=$window.Id
+  CloseNormally $window
+  if ((Get-Content $receipt -Raw).Trim() -cne '261211_1.2.6') {throw 'Expected authentic Christmas receipt'}
+  $agent126=Join-Path $legacy 'update-agent-261211_1.2.6.exe'
+  if ((Get-FileHash $agent126).Hash.ToLowerInvariant() -cne 'e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21') {throw 'Original Christmas agent changed'}
+  if (Test-Path $pending) {throw 'Unexpected preexisting stock pending update'}
+  New-Item -ItemType Directory -Path $pending | Out-Null
+  PinnedAsset 'v1.2.7' 'Hwigoat_Rust_Setup_v1.2.7_x64.exe' '492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35' (Join-Path $pending 'Hwigoat_Rust_Setup_v1.2.7_x64.exe')
+  PinnedAsset 'v1.2.7' 'update.json' '4c724e4a77cc3ffba58e4e42267acea2fdf2efbe4e63a5bd5869062a8e4169c3' (Join-Path $pending 'update.json')
+  PinnedAsset 'v1.2.7' 'update.sig' 'b48a4d0ab11636cf0a862247be318ff94830b9ab2b77db3566cece0290277140' (Join-Path $pending 'update.sig')
+  $old=Start-Process -FilePath $agent126 -ArgumentList @('--upgrade-restart',$pid126,'1.2.7','126-1') -PassThru
+  if (!$old.WaitForExit(140000)) {throw 'Original signed update did not complete'}
+  if ((Get-Content $receipt -Raw).Trim() -cne '1.2.7') {throw "Published v1.2.7 was not installed: $(Get-Content "$legacy/upgrade-last-error.txt" -Raw -ErrorAction SilentlyContinue)"}
+  $window=BrowserAt $legacyExe
+  $pid127=$window.Id
+  CloseNormally $window
+  $baseline=(Get-FileHash $legacyExe).Hash
+  $agent127=Join-Path $legacy 'update-agent-1.2.7.exe'
+  if ((Get-FileHash $agent127).Hash.ToLowerInvariant() -cne '492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35') {throw 'Wrong v1.2.7 updater bytes'}
+  if (Test-Path $pending) {throw 'Expected cleared authentic pending slot'}
+  New-Item -ItemType Directory -Path $pending | Out-Null
+  Copy-Item "$env:NEXT_FIXTURE_OUT/*" $pending
+  $bad=Start-Process -FilePath $agent127 -ArgumentList @('--upgrade-restart',$pid127,'1.2.8','127-1') -PassThru
+  if (!$bad.WaitForExit(70000)) {throw 'Original launcher did not reject fixture signature'}
+  $err=Get-Content "$legacy/upgrade-last-error.txt" -Raw
+  if ($err -notmatch 'update signature invalid') {throw "Wrong stock refusal: $err"}
+  $window=BrowserAt $legacyExe
+  CloseNormally $window
+  if ((Get-Content $receipt -Raw).Trim() -cne '1.2.7' -or (Get-FileHash $legacyExe).Hash -cne $baseline) {throw 'Fixture altered original browser or receipt'}
+  if (Test-Path (Join-Path $local 'HwigoatTheNextUpdater')) {throw 'Original publisher key accepted test-signed setup'}
+  if ((Get-Content $session -Raw) -notmatch 'Keep stock bookmark') {throw 'Existing stock bookmark lost'}
+  Write-Output 'PASS: exact Christmas updater accepted existing production-signed v1.2.7; exact v1.2.7 refused the test-signed new bridge and relaunched unmodified legacy browser.'
+} finally { $env:LOCALAPPDATA=$previous }
+exit 0

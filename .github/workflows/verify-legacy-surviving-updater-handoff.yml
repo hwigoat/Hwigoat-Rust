@@ -1,0 +1,30 @@
+name: Isolated Windows surviving legacy updater handoff (not a release)
+on:
+  push:
+    branches: [verify/legacy-surviving-updater-handoff]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: windows-latest
+    timeout-minutes: 32
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install fixture build tooling
+        run: python -m pip install Pillow
+      - name: Exercise legacy and separately authenticated managed boundaries
+        run: ./next-update/test-fixtures/verify-legacy-handoff.ps1
