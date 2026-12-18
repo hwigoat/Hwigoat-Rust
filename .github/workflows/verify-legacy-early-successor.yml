@@ -1,0 +1,25 @@
+name: Isolated early-installed numeric successor (not a release)
+on:
+  push:
+    branches: [verify/legacy-early-successor]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        history: ['v1.0.3','v1.2.4','v261208_1.2.6b']
+    env:
+      GO111MODULE: 'off'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python -m pip install Pillow
+      - run: ./next-update/test-fixtures/verify-legacy-early-native.ps1 -Tag '${{ matrix.history }}'

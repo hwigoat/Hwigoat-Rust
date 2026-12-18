@@ -1,0 +1,50 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Exact installer-generated IDs, installed updater and installed browser
+// hashes observed on unmodified, published packages in 50207684931.
+// A signed package never grants blanket admission to a similarly named build.
+var admittedEarlyStock = map[string][2]string{
+	"1.0.3": {"8111b5f68efa894758492577f72560bf2a801a1c6d20a8cb0afaa0a149e25255", "f14e4384628c5e957617807757df2a0c80042eb7934fe1a1ec662314a1e34995"},
+	"1.1.2": {"7298d41ad8b4d188ad3f656b6a2dcfde879bbfb4261d3f97b2d5630bd317392f", "0ab476a432ce4cd8e8eb3b135f1ae93d4a69e861c67678961849dc25ae30fd83"},
+	"1.2.4": {"d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63", "7a5e780b455bb684b644d8c1848ee198013a06fbe4d849359efe67810c97928d"},
+	"1.2.6": {"3027dba86464e7602ebf7a3c7539bd294585908321647689bb14897b8429bb75", "fd8a773e280a1fa39e5e35391cae76f11f8fbf9a5e7326ffe038b1d539ba9f59"},
+	"261208_1.2.6b": {"ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea", "4d46dffd62f6d6b4d06067a190b3e0a508ed843a052a7114e83d88aa952d3d93"},
+}
+
+func verifiedEarlyStockIdentity(root, id string) bool {
+	pins, ok := admittedEarlyStock[id]
+	if !ok || !strings.EqualFold(filepath.Clean(root), filepath.Join(os.Getenv("LOCALAPPDATA"), "HwigoatRustSetup")) {
+		return false
+	}
+	browser, err := standardPaths(root)
+	if err != nil {
+		return false
+	}
+	record, err := boundedUpdateRead(filepath.Join(root, "installed-version.txt"), 64)
+	if err != nil || strings.TrimSpace(string(record)) != id {
+		return false
+	}
+	mode, err := boundedUpdateRead(filepath.Join(root, modeFile), 64)
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || string(mode) != "stable") {
+		return false
+	}
+	agent := filepath.Join(root, "update-agent-"+id+".exe")
+	for p, n := range map[string]int64{agent: maxUpdate, browser: maxUpdate} {
+		if plain(p, false) != nil {
+			return false
+		}
+		if info, e := os.Stat(p); e != nil || info.Size() <= 0 || info.Size() > n {
+			return false
+		}
+	}
+	return verifyHash(agent, pins[0]) == nil && verifyHash(browser, pins[1]) == nil
+}
