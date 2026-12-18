@@ -1,0 +1,24 @@
+name: Windows bootstrap from real 1.3.1b and 1.3.1c portable (no release)
+on:
+  push:
+    branches: [verify/next-portable-bc-bootstrap]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 38
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify Windows updater safeguards
+        run: |
+          go test -count=1 -v ./next-update
+          if ($LASTEXITCODE -ne 0) { throw 'Updater fixtures failed' }
+      - name: Exercise authentic Setup, stock b/c portable sessions, and deliberate return
+        run: ./next-update/test-fixtures/verify-native-launcher.ps1

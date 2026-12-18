@@ -339,6 +339,129 @@ try {
     if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
     $env:LOCALAPPDATA = $cache
   }
+  # Both already published portable instances have no installed helper. This is
+  # a deliberate first-time setup, not an update sent back into their binaries.
+  function Assert-PortableState([string] $Session, [string] $Tag) {
+    $saved = Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json
+    if ($saved.tabs[0].url -cne "http://127.0.0.2:1/portable-$Tag" -or 
+        $saved.bookmarks[0].title -cne "Portable bookmark $Tag" -or
+        $saved.light -ne $true -or $saved.memory_saver -ne $false -or $saved.release_minutes -ne 30) {
+      throw "$Tag browser did not preserve synthetic tab, bookmark and ordinary preferences"
+    }
+  }
+
+  function Close-PortableBrowser($Proc, [string] $Label) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+      Start-Sleep -Milliseconds 150
+      $Proc.Refresh()
+      if ($Proc.HasExited) { throw "$Label exited before native window" }
+    } while (!$Proc.MainWindowHandle -and $watch.Elapsed.TotalSeconds -lt 50)
+    if (!$Proc.MainWindowHandle -or $Proc.MainWindowTitle -notmatch 'Hwigoat The Next') {
+      throw "$Label did not create the expected native window"
+    }
+    if (!$Proc.CloseMainWindow() -or !$Proc.WaitForExit(35000) -or $Proc.ExitCode -ne 0) {
+      throw "$Label did not exit normally"
+    }
+  }
+
+  foreach ($oldTag in @('1.3.1b','1.3.1c')) {
+    $oldRoot = Join-Path $work "portable-$oldTag"
+    $oldCache = Join-Path $oldRoot 'localappdata'
+    $profile = Join-Path $oldCache 'HwigoatTheNext131WebView2'
+    New-Item -ItemType Directory -Path $profile -Force | Out-Null
+    $oldName = "Hwigoat-The-Next-$oldTag-Windows-x64.zip"
+    $origin = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download'
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases/tags/$oldTag" -TimeoutSec 45
+    if ($release.tag_name -cne $oldTag -or $release.draft -or $release.prerelease) { throw 'Unexpected published portable identity' }
+    $matches = @($release.assets | Where-Object { $_.name -ceq $oldName })
+    if ($matches.Count -ne 1) { throw "Missing exact released asset $oldName" }
+    $asset = $matches[0]
+    if ($asset.browser_download_url -cne "$origin/$oldTag/$oldName" -or $asset.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+      throw 'Exact portable asset did not have a trusted official digest or location'
+    }
+    if ($oldTag -ceq '1.3.1c' -and $asset.digest -cne 'sha256:91f1d3b6abdccf547ae8ea722d735501d7af92c77b4698b75c3826a4666cf493') {
+      throw 'Published 1.3.1c digest changed'
+    }
+    $publicZip = Join-Path $oldRoot $oldName
+    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 $asset.browser_download_url --output $publicZip
+    Assert-Native 'Download exact published portable archive over HTTPS'
+    $actual = 'sha256:' + (Get-FileHash -LiteralPath $publicZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ((Get-Item -LiteralPath $publicZip).Length -ne $asset.size -or $actual -cne $asset.digest) { throw 'Published ZIP integrity mismatch' }
+    $stockDir = Join-Path $oldRoot 'stock-release'
+    $zipRead = [IO.Compression.ZipFile]::OpenRead($publicZip)
+    try {
+      if ($zipRead.Entries.Count -ne 1 -or $zipRead.Entries[0].FullName -cne 'hwigoat-rust.exe') { throw 'Unknown portable release format' }
+    } finally { $zipRead.Dispose() }
+    Expand-Archive -LiteralPath $publicZip -DestinationPath $stockDir
+    $stock = Join-Path $stockDir 'hwigoat-rust.exe'
+    $stockHash = (Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash
+    $oldSession = Join-Path $profile 'session.json'
+    [ordered]@{
+      tabs=@(@{url="http://127.0.0.2:1/portable-$oldTag";title="Portable original $oldTag"})
+      bookmarks=@(@{url='https://example.com/kept';title="Portable bookmark $oldTag"})
+      light=$true
+      memory_saver=$false
+      release_minutes=30
+      active=0
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $oldSession -Encoding utf8NoBOM
+    $marker = Join-Path $profile 'portable-proof-local-sentinel.txt'
+    Set-Content -LiteralPath $marker -Value "Existing untouched local data for $oldTag" -Encoding utf8NoBOM
+    $markerHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    $env:LOCALAPPDATA = $oldCache
+    $oldProc = $null
+    $newProc = $null
+    $newLauncher = $null
+    try {
+      if (Test-Path -LiteralPath $apps) { throw 'Fixture refuses to reuse existing Programs links' }
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Stock $oldTag"
+      Assert-PortableState $oldSession $oldTag
+      $original = (Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash
+      if (Test-Path -LiteralPath (Join-Path $oldCache 'HwigoatTheNextUpdater')) { throw 'Stock was not portable/no-helper' }
+      $first = Start-PackagedDialog "Authenticated Setup over exact stock $oldTag" $setupExe
+      Complete-SetupDialog $first 7 100
+      if ((Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash -cne $original) { throw 'Setup touched the existing portable session' }
+
+      $installedLink = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $apps 'Hwigoat Browser.lnk'))
+      $installed = $installedLink.TargetPath
+      if ((& $installed --status | Out-String).Trim() -cne '1.3.1d' -or
+          (& $installed --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') {
+        throw 'First-run install or opt-in choice not preserved'
+      }
+      $newLauncher = Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk') -PassThru
+      $watch = [System.Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 200
+        $newProc = Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue |
+          Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $oldCache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) } |
+          Select-Object -First 1
+      } while (!$newProc -and $watch.Elapsed.TotalSeconds -lt 45)
+      if (!$newProc) { throw 'Installed 1.3.1d shortcut did not launch browser' }
+      Close-PortableBrowser $newProc "Managed 1.3.1d from $oldTag"
+      if (!$newLauncher.WaitForExit(25000) -or $newLauncher.ExitCode -ne 0) { throw 'Managed launcher did not complete' }
+      Assert-PortableState $oldSession $oldTag
+
+      # Returning to the original portable EXE is deliberate, after closing
+      # Next, and is not an authenticated managed-slot rollback.
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Explicit original $oldTag fallback"
+      Assert-PortableState $oldSession $oldTag
+      if ((Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash -cne $stockHash -or
+          (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $markerHash -or
+          (Get-ChildItem -LiteralPath $stockDir -Force).Count -ne 1) {
+        throw 'Original published executable, folder or existing data marker changed'
+      }
+      Write-Output "PASS exact stock $oldTag ZIP $actual, EXE $stockHash -> authenticated native Setup 1.3.1d (No default; portable session hash unchanged) -> new managed launch and close -> intentional original EXE fallback; synthetic tabs/bookmark/preferences unchanged."
+    } finally {
+      foreach ($child in @($newProc,$newLauncher,$oldProc)) {
+        if ($child -and !$child.HasExited) { Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue }
+      }
+      if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+      $env:LOCALAPPDATA = $cache
+    }
+  }
+
 } finally {
   if ($runningBrowser -and !$runningBrowser.HasExited) {
     $null = $runningBrowser.CloseMainWindow()
