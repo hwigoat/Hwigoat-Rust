@@ -153,15 +153,15 @@ try{
     $oldPid=$prior.Id
     CloseUsed $prior
     if((Get-Content -LiteralPath $receipt -Raw).Trim() -cne '261211_1.2.6'){throw 'Wrong original Christmas install'}
-    $old=Join-Path $legacy 'update-agent-261211_1.2.6.exe'
-    if((Get-FileHash -LiteralPath $old).Hash.ToLowerInvariant() -cne $catalog['v261211_1.2.6'][2]){throw 'Wrong original Christmas updater'}
+    $stockAgentExe=Join-Path $legacy 'update-agent-261211_1.2.6.exe'
+    if((Get-FileHash -LiteralPath $stockAgentExe).Hash.ToLowerInvariant() -cne $catalog['v261211_1.2.6'][2]){throw 'Wrong original Christmas updater'}
     $pending=Join-Path $legacy 'pending-update'
     if(Test-Path $pending){throw 'Unexpected original pending'}
     New-Item -ItemType Directory -Path $pending | Out-Null
     Exact $Tag ($e[1]) ($e[2]) (Join-Path $pending ($e[1]))
     Exact $Tag 'update.json' ($e[3]) (Join-Path $pending 'update.json')
     Exact $Tag 'update.sig' ($e[4]) (Join-Path $pending 'update.sig')
-    $apply=Start-Process -FilePath $old -ArgumentList @('--upgrade-restart',"$oldPid",($e[0]),'127-99') -PassThru
+    $apply=Start-Process -FilePath $stockAgentExe -ArgumentList @('--upgrade-restart',"$oldPid",($e[0]),'127-99') -PassThru
     if(!$apply.WaitForExit(150000)){throw "COHORT_UNKNOWN $Tag authentic signed delivery did not complete"}
     $w=WaitBrowser
     $stockPid=$w.Id
