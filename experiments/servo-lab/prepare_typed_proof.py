@@ -191,6 +191,15 @@ fn allowed_resource""")
     start = src.index("                    state.rendering_context.present();")
     end = src.index("                }\n            },\n            WindowEvent::MouseWheel", start)
     src = src[:start] + BODY + src[end:]
+    src = replace_once(src, "            WindowEvent::MouseWheel", """            WindowEvent::KeyboardInput { event, .. } => {
+                if let Self::Running(state) = self {
+                    if event.state.is_pressed() && !event.repeat {
+                        let select_address = event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::F6);
+                        if select_address { state.chrome.focus_address(); }
+                    }
+                }
+            },
+            WindowEvent::MouseWheel""")
     src = replace_once(src, "struct WakerEvent;", "enum WakerEvent { Tick, Command(Command) }")
     src = replace_once(src, "send_event(WakerEvent)", "send_event(WakerEvent::Tick)")
     start = src.index("fn show_fixture(")

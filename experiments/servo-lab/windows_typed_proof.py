@@ -71,13 +71,14 @@ def proof(exe, profile, evidence):
             user.EnumWindows(callback, 0)
             return found[0] if len(found) == 1 else None
 
-        def type_enter(edit, value):
+        def type_address(edit, value):
             send(edit, 0x00B1, 0, -1)  # EM_SETSEL
             for ch in value:
                 send(edit, 0x0102, ord(ch), 1)  # WM_CHAR: real EDIT text processing
             readback = c.create_unicode_buffer(1025)
             send(edit, 0x000D, len(readback), c.addressof(readback))
             assert readback.value == value, "Native address control did not receive exact text"
+        def enter(edit):
             send(edit, 0x0100, 13, 1)  # WM_KEYDOWN: actual Enter handler
 
         def markers():
@@ -88,15 +89,25 @@ def proof(exe, profile, evidence):
 
         try:
             host, edit, back, forward = wait(process, find_controls, "visible native address controls")
-            type_enter(edit, "example.com")
+            type_address(edit, "example.com")
+            enter(edit)
             presented("control", "https://example.com/")
-            type_enter(edit, "naver.com")
+            type_address(edit, "naver.com")
+            enter(edit)
             presented("naver", "https://www.naver.com/")
             wait(process, lambda: user.IsWindowEnabled(back), "Back enabled")
             send(back, 0x00F5)  # BM_CLICK: actual Back control, not direct go_back()
             presented("back", "https://example.com/")
             wait(process, lambda: user.IsWindowEnabled(forward), "Forward enabled after Back")
-            type_enter(edit, "청주 날씨")
+            type_address(edit, "청주 날씨")
+            # Verify the composition guard, not a full real Korean IME session.
+            send(edit, 0x010D)  # WM_IME_STARTCOMPOSITION
+            enter(edit)
+            wait(process, lambda: "HWIGOAT_TYPED_IME ENTER_LEFT_TO_COMPOSITION" in out.read_text(encoding="utf-8", errors="replace"),
+                 "Enter left to active IME composition", timeout=5)
+            assert not any("case=search" in x for x in markers())
+            send(edit, 0x010E)  # WM_IME_ENDCOMPOSITION
+            enter(edit)
             presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8")
             for case in ("control", "naver", "back", "search"):
                 assert (evidence / f"{case}-servo-content.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), case

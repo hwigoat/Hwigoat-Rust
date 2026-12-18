@@ -17,7 +17,7 @@ mod video_engine;
 use webview2_backend::*;
 use features_122::*;
 const BETA132: bool = cfg!(feature = "next-public-beta132");
-const RELEASE_DISPLAY: &str = if BETA132 { "1.3.2 퍼블릭 베타 후보" } else { "1.3.1c" };
+const RELEASE_DISPLAY: &str = if BETA132 { "1.3.2" } else { "1.3.1c" };
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = if BETA132 { "HwigoatTheNext132PublicBeta" } else { "HwigoatTheNext131WebView2" };
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
@@ -340,7 +340,7 @@ fn sync(&self){
     let (private,tab)=self.download_scope();
     let downloads=if (self.panel&&self.panel_page=="downloads")||self.download_preview{download_rows(private,tab)}else{vec![]};
     let count=download_count(private,tab); self.last_download_count.set(count);
-    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":if NEXT_WEBVIEW2{RELEASE_DISPLAY}else{env!("CARGO_PKG_VERSION")},"future_available":NEXT_WEBVIEW2&&self.future.is_none(),"browser_preview":!release_build()&&!BETA132,"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":!NEXT_WEBVIEW2&&self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
+    let data=serde_json::json!({"download_count":count,"download_preview":self.download_preview,"native_drawer":self.native.is_some()&&self.download_preview&&!self.panel,"panel_page":self.panel_page,"downloads":downloads,"tabs":tabs,"active":active.map(|t|t.id),"url":active.map(|t|t.entry.url.as_str()).unwrap_or(""),"bookmarks":bookmarks,"history":history,"bookmarked":active.map(|t|!t.private&&self.saved.bookmarks.iter().any(|e|e.url==t.entry.url)).unwrap_or(false),"closed_count":self.closed.len(),"light":self.saved.light,"notice":self.notice,"panel":self.panel,"fullscreen":self.fullscreen.active(),"video_fullscreen":self.fullscreen.page.is_some(),"private_active":active.map(|t|t.private).unwrap_or(false),"update_status":if self.panel&&self.panel_page=="about"{update_status()}else{String::new()},"browser_version":if NEXT_WEBVIEW2{RELEASE_DISPLAY}else{env!("CARGO_PKG_VERSION")},"future_available":NEXT_WEBVIEW2&&self.future.is_none(),"browser_preview":!release_build()&&!BETA132,"public_beta_candidate":BETA132,"cef_update_preview":cef_ota_preview(),"upgrade":self.upgrade,"upgrade_banner":self.upgrade_banner,"shortcuts":self.saved.shortcuts,"memory_saver":self.saved.memory_saver,"auto_release":self.saved.auto_release&&automatic_release_ready(),"release_minutes":self.saved.release_minutes,"native_frame":self.window.is_decorated(),"auto_update":!NEXT_WEBVIEW2&&self.saved.auto_update,"maximized":self.window.is_maximized(),"engine_groups":if self.panel&&matches!(self.panel_page,"about"|"performance"){self.engine_groups()}else{0},"loaded":self.tabs.iter().filter(|t|t.view.is_some()).count(),"low_count":self.tabs.iter().filter(|t|t.view.is_some()&&t.low.get()==Some(true)).count()}).to_string();
     if *self.last_ui.borrow()==data{return;}
     if self.chrome.evaluate_script(&format!("if(typeof window.renderState==='function') window.renderState({data})")).is_ok(){*self.last_ui.borrow_mut()=data;}
 }
@@ -1707,6 +1707,17 @@ mod tests {
         assert_eq!(address("http://example.com:80"), "http://example.com/");
         assert_eq!(address("example.com/path?q=1#part"), "https://example.com/path?q=1#part");
         assert_eq!(address("https://example.com/"), "https://example.com/");
+    }
+    #[test]
+    fn browser_address_bare_host_unicode_and_unsafe_input() {
+        assert_eq!(safe_address(" naver.com ").as_deref(), Some("https://naver.com/"));
+        assert_eq!(safe_address("NAVER.COM/").as_deref(), Some("https://naver.com/"));
+        let query = url::Url::parse(&safe_address("청주 날씨").unwrap()).unwrap();
+        assert_eq!(query.host_str(), Some("www.google.com"));
+        assert_eq!(query.query_pairs().next().unwrap().1, "청주 날씨");
+        for value in ["", "file:///C:/Windows/", "javascript:alert(1)", "https://foo:bar@naver.com/", "https://naver.com/\u{0}x", "https://hwigoat-test.localhost."] {
+            assert_eq!(safe_address(value), None, "unexpected navigation for {value:?}");
+        }
     }
     #[test]
     fn search_and_scheme_safety() {
