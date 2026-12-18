@@ -138,6 +138,13 @@ func externalReturn(root string,again bool) {
 		}
 	}
 	if !confirm(again) {return}
+	finishReturn(root,again)
+}
+
+// The retained historic CEF monitor references this handler. It has no launch
+// route in this variant. Every entry still crosses switchStable’s signed receipt,
+// exact executable and idle-window gates before any file change.
+func finishReturn(root string,again bool) {
 	if err:=switchStable(root,again);err!=nil {
 		alert("복구되지 않았습니다. 모든 휘고트 창을 정상 종료하고, 파일이 남아 있는지 확인하세요.")
 		return
