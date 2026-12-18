@@ -95,6 +95,17 @@ func TestChannelControlCommitVetoWhileProbing(t *testing.T) {
 	_ = lease.Close()
 	floor,err:=i.UpdateFloor()
 	if err!=nil || floor!="1.3.1c" { t.Fatalf("paused update changed durable floor: %q %v",floor,err) }
+	p=makeControl()
+	p.Sequence=3
+	if err:=f.applyExplicit(ctx,i,"1.3.1d",fixtureProbe,t.TempDir());err!=nil { t.Fatalf("resumed update failed: %v",err) }
+	lease=mustActive(t,i,"1.3.1d")
+	_ = lease.Close()
+	if err:=i.RecoverPrevious(ctx,"1.3.1c",fixtureProbe);err!=nil { t.Fatalf("explicit local recovery was blocked: %v",err) }
+	lease=mustActive(t,i,"1.3.1c")
+	_ = lease.Close()
+	floor,err=i.UpdateFloor()
+	if err!=nil || floor!="1.3.1d" { t.Fatalf("recovery reset the update floor: %q %v",floor,err) }
+	if _,ok,err:=f.Discover(ctx,floor);ok||err!=nil { t.Fatalf("recovered slot enabled replay: %v",err) }
 }
 
 func TestChannelControlFreshnessAndPurpose(t *testing.T) {
