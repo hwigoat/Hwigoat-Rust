@@ -93,8 +93,21 @@ function BrowserAt([string]$Path) {
   } while ([DateTime]::UtcNow -lt $end)
   throw 'Expected original browser window did not appear'
 }
-function CloseNormally($p) {
-  if (!$p.CloseMainWindow() -or !$p.WaitForExit(45000)) {throw 'The exact disposable browser did not close normally'}
+function CloseNormally($p,[string]$phase) {
+  if (!$p.Path -or $p.Path -ine $legacyExe) { throw "$phase did not identify the exact disposable stock browser" }
+  if ($p.HasExited) { return }
+  try { [void]$p.WaitForInputIdle(6000) } catch {}
+  Write-Output "Closing immutable fixture browser normally: $phase"
+  # A cold WebView can expose its HWND before its browser event loop/services
+  # are ready. Retry only an ordinary close of this exact known process.
+  Start-Sleep -Seconds 2
+  for($i=0; $i -lt 4; $i++) {
+    if ($p.HasExited) { return }
+    $p.Refresh()
+    if ($p.MainWindowHandle -ne 0) { [void]$p.CloseMainWindow() }
+    if ($p.WaitForExit(17000)) { return }
+  }
+  throw "The exact disposable browser did not close normally: $phase"
 }
 $previous=$env:LOCALAPPDATA
 try {
@@ -111,7 +124,7 @@ try {
   }
   $window=BrowserAt $legacyExe
   $pid126=$window.Id
-  CloseNormally $window
+  CloseNormally $window 'post-Christmas installation'
   if ((Get-Content $receipt -Raw).Trim() -cne '261211_1.2.6') {throw 'Expected authentic Christmas receipt'}
   if ($ProveSuccessor) {
     $recoveryBrowser=Join-Path $root 'Christmas-recovery-browser.exe'
@@ -130,7 +143,7 @@ try {
   if ((Get-Content $receipt -Raw).Trim() -cne '1.2.7') {throw "Published v1.2.7 was not installed: $(Get-Content "$legacy/upgrade-last-error.txt" -Raw -ErrorAction SilentlyContinue)"}
   $window=BrowserAt $legacyExe
   $pid127=$window.Id
-  CloseNormally $window
+  CloseNormally $window 'post-authentic v1.2.7 iteration'
   $baseline=(Get-FileHash $legacyExe).Hash
   $agent127=Join-Path $legacy 'update-agent-1.2.7.exe'
   if ((Get-FileHash $agent127).Hash.ToLowerInvariant() -cne '492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35') {throw 'Wrong v1.2.7 updater bytes'}
@@ -142,7 +155,7 @@ try {
   $err=Get-Content "$legacy/upgrade-last-error.txt" -Raw
   if ($err -notmatch 'update signature invalid') {throw "Wrong stock refusal: $err"}
   $window=BrowserAt $legacyExe
-  CloseNormally $window
+  CloseNormally $window 'post-signature-rejection relaunch'
   if ((Get-Content $receipt -Raw).Trim() -cne '1.2.7' -or (Get-FileHash $legacyExe).Hash -cne $baseline) {throw 'Fixture altered original browser or receipt'}
   if (Test-Path (Join-Path $local 'HwigoatTheNextUpdater')) {throw 'Original publisher key accepted test-signed setup'}
   if ((Get-Content $session -Raw) -notmatch 'Keep stock bookmark') {throw 'Existing stock bookmark lost'}
