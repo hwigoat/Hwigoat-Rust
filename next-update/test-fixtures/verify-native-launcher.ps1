@@ -42,6 +42,29 @@ public static class SetupDialogs {
     }, IntPtr.Zero);
     return result;
   }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
+  public static IntPtr FindCEF(uint pid) {
+    IntPtr result=IntPtr.Zero;
+    EnumWindows((h,p) => {
+      uint owner;
+      GetWindowThreadProcessId(h,out owner);
+      if (owner==pid && IsWindowVisible(h)) {
+        var cls=new StringBuilder(64);
+        var title=new StringBuilder(512);
+        if (GetClassName(h,cls,cls.Capacity)>0 && GetWindowText(h,title,title.Capacity)>0 &&
+            cls.ToString().StartsWith("Chrome_WidgetWin",StringComparison.Ordinal) &&
+            title.ToString().IndexOf("Hwigoat",StringComparison.OrdinalIgnoreCase)>=0) {
+          result=h; return false;
+        }
+      }
+      return true;
+    },IntPtr.Zero);
+    return result;
+  }
+  public static bool CloseCEF(IntPtr hwnd, uint pid) {
+    uint owner;
+    return GetWindowThreadProcessId(hwnd,out owner)!=0 && owner==pid && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
+  }
   public static int DefaultButton(IntPtr hwnd) {
     long got=SendMessage(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64();
     return ((got >> 16) & 0xffff)==0x534b ? (int)(got & 0xffff) : -1;
@@ -504,7 +527,15 @@ try {
     try {
       if (Test-Path -LiteralPath $apps) { throw 'Refusing to reuse existing Programs links' }
       $p=Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -PassThru
-      Close-PortableBrowser $p "Exact CEF public ZIP $tag"
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 150
+        $p.Refresh()
+        if ($p.HasExited) { throw "$tag exited before showing the stock CEF window: $($p.ExitCode)" }
+        $cefWindow=[SetupDialogs]::FindCEF([uint32]$p.Id)
+      } while ($cefWindow -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 70)
+      if ($cefWindow -eq [IntPtr]::Zero) { throw "$tag stock CEF window not found; first window was '$($p.MainWindowTitle)'" }
+      if (![SetupDialogs]::CloseCEF($cefWindow,[uint32]$p.Id) -or !$p.WaitForExit(35000) -or $p.ExitCode -ne 0) { throw "$tag stock CEF normal close failed" }
       $before=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
       $newRoot=Join-Path $area 'HwigoatTheNext131WebView2'
       $newSession=Join-Path $newRoot 'session.json'
