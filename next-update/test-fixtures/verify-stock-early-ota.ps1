@@ -44,11 +44,71 @@ function CloseNormally($p) {
   if (!$p.CloseMainWindow() -or !$p.WaitForExit(45000)) {throw 'The exact disposable browser did not close normally'}
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class StockRejectDialog {
+  private delegate bool EnumProc(IntPtr h,IntPtr p);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc f,IntPtr p);
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr h,EnumProc f,IntPtr p);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,StringBuilder b,uint flags,uint tm,out IntPtr result);
+  [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+  public static bool Dismiss(uint expectedPid,string expectedText) {
+    bool closed=false;
+    EnumWindows((h,_)=>{
+      uint actual; GetWindowThreadProcessId(h,out actual);
+      if (actual!=expectedPid || !IsWindowVisible(h)) return true;
+      var cls=new StringBuilder(64);
+      GetClassName(h,cls,cls.Capacity);
+      if (cls.ToString()!="#32770") return true;
+      var title=new StringBuilder(600); GetWindowText(h,title,title.Capacity);
+      bool match=title.ToString().Contains(expectedText);
+      EnumChildWindows(h,(c,p)=>{
+        if (match) return false;
+        var body=new StringBuilder(600); IntPtr ignored;
+        SendMessageTimeout(c,0x000d,(IntPtr)body.Capacity,body,2,120,out ignored);
+        match=body.ToString().Contains(expectedText);
+        return !match;
+      },IntPtr.Zero);
+      if (!match) return true;
+      closed=PostMessage(h,0x0010,IntPtr.Zero,IntPtr.Zero);
+      return false;
+    },IntPtr.Zero);
+    return closed;
+  }
+}
+'@
+
 function Run-Stock([string]$Exe,[string[]]$ArgsList,[string]$Label,[int]$Ms=120000){
   $arg=@{FilePath=$Exe; PassThru=$true; RedirectStandardInput=$stdin; RedirectStandardOutput=(Join-Path $root "$Label.log"); RedirectStandardError=(Join-Path $root "$Label.err")}
   if ($ArgsList.Count -gt 0){$arg.ArgumentList=$ArgsList}
   $child=Start-Process @arg
-  if (!$child.WaitForExit($Ms)) { throw "$Label timed out" }
+  if ($Label -ceq 'authentic-stock-apply') {
+    $end=[DateTime]::UtcNow.AddMilliseconds($Ms)
+    $pin=Join-Path $pending 'Hwigoat_Rust_Setup_v1.2.7_x64.exe'
+    $closed=$false
+    while (!$child.WaitForExit(200) -and [DateTime]::UtcNow -lt $end){
+      if ($closed){continue}
+      $processes=@(Get-CimInstance Win32_Process -Filter "Name='Hwigoat_Rust_Setup_v1.2.7_x64.exe' OR Name='powershell.exe'")
+      $pinned=$processes | Where-Object {$_.ExecutablePath -ieq $pin -and $_.ParentProcessId -eq $child.Id} | Select-Object -First 1
+      if ($pinned) {
+        $allowed=@($pinned)+@($processes | Where-Object {$_.ParentProcessId -eq $pinned.ProcessId -and $_.Name -ieq 'powershell.exe'})
+        foreach($app in $allowed){
+          if ([StockRejectDialog]::Dismiss([uint32]$app.ProcessId,'기존 휘고트의 서명된 업데이트를 통해서만 적용할 수 있습니다.')) {
+            $closed=$true
+            Write-Output "STOCK-REFUSAL-DIALOG $Tag expected stock v1.2.7 refusal shown and dismissed"
+            break
+          }
+        }
+      }
+    }
+  }
+  if (!$child.WaitForExit($(if($Label -ceq 'authentic-stock-apply'){50}else{$Ms}))) { Get-Content $arg.RedirectStandardOutput,$arg.RedirectStandardError -Tail 50 -ErrorAction SilentlyContinue; throw "$Label timed out" }
   if ($child.ExitCode -ne 0) { Get-Content $arg.RedirectStandardOutput,$arg.RedirectStandardError -Tail 60; throw "$Label failed: $($child.ExitCode)" }
 }
 $oldLocal=$env:LOCALAPPDATA
