@@ -178,7 +178,85 @@ def overlay_windows(win, app, main, width, height):
     return output
 
 
-def verify_media(win, exe, root, output, stream):
+def audio_meter(meter, pid):
+    result = sp.run([str(meter), str(pid)], capture_output=True, text=True,
+                    timeout=9, creationflags=sp.CREATE_NO_WINDOW)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip()[:180] or f"meter exit {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def wasapi_audio_controls(meter, output):
+    if not meter or not meter.is_file():
+        record(output, gate="windows-audio-output-unmeasured", reason="Meter build unavailable")
+        return False
+    c = sp.Popen([str(meter), "--render-control"], stdout=sp.PIPE, stderr=sp.PIPE,
+                 text=True, creationflags=sp.CREATE_NO_WINDOW)
+    try:
+        time.sleep(.6)
+        if c.poll() is not None:
+            raise RuntimeError(c.communicate(timeout=1)[1].strip()[:180] or "positive control unavailable")
+        positive = audio_meter(meter, c.pid)
+        negative = audio_meter(meter, os.getpid())
+        assert positive["frames"]>=35000 and positive["active"]>=26000 and positive["rms"]>450, positive
+        assert negative["peak"]<200, negative
+        assert c.wait(6)==0
+        record(output, gate="windows-audio-meter-controls", positive=positive, negative=negative)
+        return True
+    except (RuntimeError, AssertionError, sp.SubprocessError, ValueError) as exc:
+        record(output, gate="windows-audio-output-unmeasured", reason=str(exc))
+        return False
+    finally:
+        if c.poll() is None:
+            c.terminate()
+            c.wait(5)
+
+
+def wait_audio_interval(output, meter, pid, name):
+    start = time.monotonic()
+    if meter:
+        result = audio_meter(meter, pid)
+        assert result["frames"]>=35000 and result["active"]>=26000 and result["rms"]>200, result
+        record(output, gate=name+"-wasapi", sample=result)
+    time.sleep(max(0,3.0-(time.monotonic()-start)))
+
+
+def restored_sample(q, previous, since, name, output):
+    same=expect(q, lambda r:r.get("type")=="sample" and not r["hidden"] and
+                r["id"]==previous["id"], after=since)
+    elapsed=same["wall"]-previous["wall"]
+    advance=same["clock"]-previous["clock"]
+    assert elapsed>=2.5 and .85<=advance/elapsed<=1.15, (name,elapsed,advance)
+    assert not same["paused"] and same["peak"]>.002 and same["context"]=="running",same
+    assert same.get("audioDecoded",0)>previous["audioDecoded"],same
+    record(output,gate=name,sample=same,elapsed=elapsed,media_advance=advance,
+           note="Bracketing evidence, not a direct measurement of the physical speaker.")
+    return same
+
+
+def overlay_pattern(win, hwnd):
+    rect = W.RECT()
+    assert win.rect(hwnd,C.byref(rect))
+    width,height = rect.right-rect.left,rect.bottom-rect.top
+    u = C.WinDLL("user32")
+    at = bind(u,"WindowFromPoint",W.HWND,W.POINT)
+    ancestor = bind(u,"GetAncestor",W.HWND,W.HWND,W.UINT)
+    dc=win.dc(None)
+    assert dc
+    values={}
+    try:
+        for i in range(2,9):
+            for j in range(3,7):
+                x,y=rect.left+width*i//10,rect.top+height*j//10
+                if ancestor(at(W.POINT(x,y)),2)==hwnd:
+                    values[(i,j)]=win.pixel(dc,x,y)
+    finally:
+        win.release_dc(None,dc)
+    return values
+
+
+def verify_media(win, exe, root, output, stream, meter):
+    meter = meter if wasm_audio_controls(meter,output) else None
     page = Path(__file__).with_name("next132-player.html").read_bytes()
     with serve(stream, "h264", page=page, with_quiet=True) as (url,q), (
         ordinary_browser(win, exe, root / "media", url)
@@ -193,29 +271,24 @@ def verify_media(win, exe, root, output, stream):
         since = time.monotonic()
         tab_click(win, hwnd, 1)
         expect(q, lambda r: r.get("quiet") is True, after=since)
-        hidden = expect(q, lambda r: r.get("type") == "sample" and r["hidden"] and r["id"]==media_id
-                        and r["clock"] > foreground["clock"]+1.8, after=since)
-        assert not hidden["paused"] and hidden["peak"]>.002 and hidden["context"]=="running"
-        assert hidden.get("audioDecoded",0)>foreground["audioDecoded"]
-        record(output, gate="background-audio-decode-and-graph", sample=hidden)
+        verify_quiet_pixels(win,hwnd)
+        wait_audio_interval(output,meter,app.pid,"background-audio")
+        reenter=time.monotonic()
+        tab_click(win,hwnd,0)
+        restored=restored_sample(q,foreground,reenter,"background-audio-clock-and-decode",output)
 
-        since = time.monotonic()
-        win.show(hwnd, 6)
+        tab_click(win,hwnd,1)
+        verify_quiet_pixels(win,hwnd)
+        win.show(hwnd,6)
         iconic = bind(C.WinDLL("user32"),"IsIconic",W.BOOL,W.HWND)
         assert iconic(hwnd), "Browser did not minimize"
-        minimized = expect(q, lambda r: r.get("type") == "sample" and r["hidden"] and r["id"]==media_id
-                           and r["clock"] > hidden["clock"]+1.8, after=since)
-        assert not minimized["paused"] and minimized["peak"]>.002 and minimized["context"]=="running"
-        assert minimized.get("audioDecoded",0)>hidden["audioDecoded"]
-        record(output, gate="minimized-audio-decode-and-graph", sample=minimized)
-
-        win.focus(hwnd, app)
-        since = time.monotonic()
-        tab_click(win, hwnd, 0)
-        restored=expect(q, lambda r:r.get("type")=="sample" and not r["hidden"] and r["id"]==media_id
-                        and r["clock"]>minimized["clock"]+.4, after=since)
-        assert not restored["paused"] and restored["peak"]>.002
-        record(output,gate="restored-media",sample=restored)
+        wait_audio_interval(output,meter,app.pid,"minimized-audio")
+        win.focus(hwnd,app)
+        assert not iconic(hwnd)
+        verify_quiet_pixels(win,hwnd)
+        reenter=time.monotonic()
+        tab_click(win,hwnd,0)
+        restored_sample(q,restored,reenter,"minimized-audio-clock-and-decode",output)
 
         before = {x["hwnd"] for x in overlay_windows(win, app, hwnd, 260, 146)}
         click(win, hwnd)
@@ -234,11 +307,15 @@ def verify_media(win, exe, root, output, stream):
         tab_click(win,hwnd,1)
         # Real quiet-tab pixels are confirmed below using its chosen background.
         verify_quiet_pixels(win,hwnd)
-        active=expect(q,lambda r:r.get("type")=="sample" and r["id"]==media_id and r["pip"]
-                      and r["frames"]>pip["frames"]+18, after=since)
-        record(output,gate="picture-in-picture-background-render",sample=active)
-        assert any(x["hwnd"]==native[0]["hwnd"] for x in
-                   overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
+        overlay = native[0]["hwnd"]
+        first=overlay_pattern(win,overlay)
+        time.sleep(1.5)
+        second=overlay_pattern(win,overlay)
+        common=first.keys() & second.keys()
+        change=sum(first[k] != second[k] for k in common)
+        assert len(common)>=12 and change>=3 and len(set(first.values()))>=4, (len(common),change)
+        record(output,gate="picture-in-picture-background-render", sampled_points=len(common),changed_points=change)
+        assert any(x["hwnd"]==overlay for x in overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
         tab_click(win,hwnd,0)
         click(win, hwnd)
         end=expect(q,lambda r:r.get("type") in ("pip_exit","pip_error"))
@@ -284,7 +361,6 @@ def main(exe, outdir):
     with tempfile.TemporaryDirectory(prefix="hwigoat-playback-", ignore_cleanup_errors=True) as name:
         root=Path(name)
         win=Windows()
-        errors=[]
         mode = sys.argv[3]
         try:
             if mode == "media":
@@ -294,7 +370,7 @@ def main(exe, outdir):
                 sp.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v","error","-nostdin","-i",str(h264),
                         "-f","lavfi","-i","sine=frequency=440:duration=30","-c:v","copy","-c:a","aac",
                         "-t","30","-movflags","+faststart",str(mp4)],check=True,timeout=120)
-                verify_media(win,exe,root,output,mp4.read_bytes())
+                verify_media(win,exe,root,output,mp4.read_bytes(),Path(sys.argv[4]) if len(sys.argv)>4 else None)
             elif mode == "ram":
                 ram(win,exe,root,output,encode(root/"vp9.webm","vp9"))
             else:

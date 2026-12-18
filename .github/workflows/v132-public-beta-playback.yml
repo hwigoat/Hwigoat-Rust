@@ -38,12 +38,22 @@ jobs:
       - name: Build the real default WebView2 candidate
         working-directory: browser
         run: cargo build --locked --release --features next-public-beta132
+      - name: Build optional process-scoped Windows render meter
+        if: matrix.test == 'media'
+        continue-on-error: true
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $meter = Join-Path $env:RUNNER_TEMP 'measure-process-audio.exe'
+          cl.exe /nologo /EHsc /std:c++17 /DNOMINMAX /W4 "/Fe:$meter" benchmarks/measure-process-audio.cpp /link Ole32.lib Mmdevapi.lib
       - name: Run the selected evidence gate
         env:
           VERIFY_LANE: ${{ matrix.test }}
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'hwigoat-playback-evidence'
-          python -u benchmarks/next132_playback.py browser/target/release/hwigoat-rust.exe $dest $env:VERIFY_LANE
+          $meter = Join-Path $env:RUNNER_TEMP 'measure-process-audio.exe'
+          python -u benchmarks/next132_playback.py browser/target/release/hwigoat-rust.exe $dest $env:VERIFY_LANE $meter
       - name: Save text evidence only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
