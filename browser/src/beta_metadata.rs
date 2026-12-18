@@ -95,15 +95,36 @@ pub fn import_manual_once(data: &Path, dest: &Path) -> Result<(), Box<dyn std::e
 /// existing Next directory (even one containing only cookies), and never
 /// inherit history, saved logins, extras, or update policy.
 pub fn import_standalone_for_setup(data: &Path, dest: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    import_for_setup(data,dest,false)
+}
+
+pub fn import_installed_for_setup(data: &Path, dest: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    import_for_setup(data,dest,true)
+}
+
+fn import_for_setup(data:&Path,dest:&Path,installed:bool)->Result<(),Box<dyn std::error::Error>>{
     if !data.is_absolute() || dest.parent()!=Some(data) {
         return Err("A standard browser data root is required".into());
     }
     normal_path(data,true)?;
-    let source_dir=data.join(MANUAL_BETA_PROFILE);
+    let mut source_dir=data.to_path_buf();
+    if installed {
+        for part in ["HwigoatRustSetup","next-130b","installed","data"] {
+            source_dir.push(part);
+            normal_path(&source_dir,true)?;
+        }
+    }
+    source_dir.push(MANUAL_BETA_PROFILE);
     normal_path(&source_dir,true)?;
     let source=source_dir.join("browser.json");
     normal_path(&source,false)?;
-    let old: Saved=serde_json::from_slice(&read_session_bytes(&source)?)?;
+    let bytes=read_session_bytes(&source)?;
+    let snapshot:serde_json::Value=serde_json::from_slice(&bytes)?;
+    if installed && !snapshot.get("windows").is_some_and(serde_json::Value::is_array)
+                 && !snapshot.get("tabs").is_some_and(serde_json::Value::is_array) {
+        return Err("Unsupported installed CEF session format".into());
+    }
+    let old: Saved=serde_json::from_value(snapshot)?;
     let mut clean=convert(old);
     clean.history.clear();
     // create_dir, not create_dir_all: an existing profile is never accepted.

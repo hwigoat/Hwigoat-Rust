@@ -569,6 +569,109 @@ try {
     }
   }
 
+  # Reconstruct the exact v1.2.7 opt-in tree from publicly signed inputs.
+  # Use its actual signed installer as the archived bridge agent and boot
+  # actual 0b CEF bytes with the same private LOCALAPPDATA placement; do not
+  # run production install/return operations or imply a real user migration.
+  $nest=Join-Path $work 'reconstructed-installed-0b'
+  $local=Join-Path $nest 'localappdata'
+  $legacy=Join-Path $local 'HwigoatRustSetup'
+  $trans=Join-Path $legacy 'next-130b'
+  $installedCef=Join-Path $trans 'installed'
+  $data=Join-Path $installedCef 'data'
+  $existing=Join-Path $data 'HwigoatRust-Cef-1.3.0-PublicBeta'
+  New-Item -ItemType Directory -Path @($local,$legacy) -Force | Out-Null
+  $env:LOCALAPPDATA=$local
+  $stockCef=$null
+  try {
+    if (Test-Path -LiteralPath $apps) { throw 'Refusing to reuse existing Programs links' }
+    $first=Start-PackagedDialog 'Setup before an independent installed CEF migration' $setupExe
+    Complete-SetupDialog $first 7 100
+    $link=Join-Path $apps 'Import installed CEF beta data.lnk'
+    $lnk=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    if ($lnk.Arguments -cne '--import-cef-installed-menu') { throw 'Missing distinct installed CEF action' }
+    $helperInstalled=$lnk.TargetPath
+    $target=Join-Path $local 'HwigoatTheNext131WebView2'
+    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Missing installed profile did not fail closed' }
+    $wrong=Join-Path $local 'HwigoatRust-Cef-1.3.0-PublicBeta'
+    New-Item -ItemType Directory -Path $wrong | Out-Null
+    '{"tabs":[{"url":"https://example.com/not-the-installed-profile","title":"Unsupported path"}]}' |
+      Set-Content -LiteralPath (Join-Path $wrong 'browser.json') -Encoding utf8NoBOM
+    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Standalone source was accepted by nested-only route' }
+
+    New-Item -ItemType Directory -Path $existing -Force | Out-Null
+    Copy-Item -LiteralPath $public -Destination (Join-Path $trans 'payload.zip')
+    $engine=Join-Path $installedCef 'engine'
+    Copy-Item -LiteralPath ([IO.Path]::GetDirectoryName($exe)) -Destination $engine -Recurse
+    $stockExe=Join-Path $engine 'HwigoatRustCef.exe'
+    $stable=Join-Path $local 'HwigoatRust'
+    New-Item -ItemType Directory -Path $stable | Out-Null
+    $stableData=Join-Path $stable 'session.json'
+    '{"tabs":[{"url":"https://example.com/unchanged","title":"Separate stable session"}]}' |
+      Set-Content -LiteralPath $stableData -Encoding utf8NoBOM
+    foreach ($x in @(
+      @{name='Hwigoat_Rust_Setup_v1.2.7_x64.exe'; save='update-agent-1.2.7.exe'},
+      @{name='update.json'; save='bridge.json'},
+      @{name='update.sig'; save='bridge.sig'}
+    )) {
+      $to=Join-Path $legacy $x.save
+      curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 100 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.7/$($x.name)" --output $to
+      Assert-Native 'Official signed v1.2.7 receipt and installer'
+    }
+    $receipt=Join-Path $legacy 'installed-version.txt'
+    $mode=Join-Path $legacy 'next-channel.txt'
+    Set-Content -LiteralPath $receipt -Value '1.2.7' -NoNewline -Encoding utf8NoBOM
+    Set-Content -LiteralPath $mode -Value '1.3.0b_pb' -NoNewline -Encoding utf8NoBOM
+    $cef=Join-Path $existing 'browser.json'
+    $url='http://127.0.0.2:1/installed-cef'
+    $tab=@{url=$url;title='Installed CEF tab'}
+    @{
+      cef_restore_tabs=$true; light=$true; memory_saver=$false; release_minutes=30
+      windows=@(@{tabs=@($tab);active=0}); tabs=@($tab);active=0
+      bookmarks=@(@{url='https://example.com/bookmark';title='Installed CEF bookmark'})
+      history=@(@{url='https://example.com/private-history';title='Do not import'})
+    } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $cef -Encoding utf8NoBOM
+
+    $env:LOCALAPPDATA=$data
+    $stockCef=Start-Process -FilePath $stockExe -WorkingDirectory $engine -PassThru
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+      Start-Sleep -Milliseconds 150
+      $stockCef.Refresh()
+      if ($stockCef.HasExited) { throw 'Exact nested CEF exited before showing its native window' }
+      $hwnd=[SetupDialogs]::FindCEF([uint32]$stockCef.Id)
+    } while ($hwnd -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 70)
+    if ($hwnd -eq [IntPtr]::Zero -or ![SetupDialogs]::CloseCEF($hwnd,[uint32]$stockCef.Id) -or
+        !$stockCef.WaitForExit(35000) -or $stockCef.ExitCode -ne 0) { throw 'Nested CEF failed native normal close' }
+    $env:LOCALAPPDATA=$local
+    $fixed=@($cef,$stockExe,$stableData,$receipt,$mode,(Join-Path $legacy 'bridge.json'),(Join-Path $legacy 'bridge.sig'),(Join-Path $trans 'payload.zip'))
+    $before=@{}
+    foreach ($path in $fixed) { $before[$path]=(Get-FileHash -LiteralPath $path).Hash }
+    $choice=Start-PackagedDialog 'Installed CEF decline' $link
+    Complete-SetupDialog $choice 7
+    if (Test-Path -LiteralPath $target) { throw 'Installed CEF decline created Next profile' }
+
+    $choice=Start-PackagedDialog 'Installed CEF accept' $link
+    Complete-SetupDialog $choice 6
+    $result=Join-Path $target 'session.json'
+    $snapshot=(Get-FileHash -LiteralPath $result).Hash
+    $next=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+    if ($next.tabs[0].url -cne $url -or $next.bookmarks[0].title -cne 'Installed CEF bookmark' -or
+        $next.history.Count -ne 0 -or $next.auto_update -ne $false -or $next.light -ne $true -or $next.memory_saver -ne $false) {
+      throw 'Unsupported data was imported or selected installed CEF data was lost'
+    }
+    $repeat=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($repeat.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $result).Hash -cne $snapshot) { throw 'Installed CEF import mutated existing Next profile' }
+    foreach ($path in $fixed) { if ((Get-FileHash -LiteralPath $path).Hash -cne $before[$path]) { throw "Installed CEF or stable artifacts changed: $path" } }
+    Write-Output 'PASS exact stock 0b natively launched inside reconstructed v1.2.7-managed tree; genuine signed bridge inputs and exact retained CEF archive verified; nested-only, No/Yes and no overwrite; stable and CEF source hashes unchanged.'
+  } finally {
+    if ($stockCef -and !$stockCef.HasExited) { Stop-Process -Id $stockCef.Id -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+    $env:LOCALAPPDATA=$cache
+  }
+
 } finally {
   if ($runningBrowser -and !$runningBrowser.HasExited) {
     $null = $runningBrowser.CloseMainWindow()
