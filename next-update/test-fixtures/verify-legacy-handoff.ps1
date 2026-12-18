@@ -1,5 +1,8 @@
-param([switch]$ProveSuccessor,[ValidateSet('embedded','present','absent')][string]$LocalRecovery='embedded')
+param([switch]$ProveSuccessor,[ValidateSet('embedded','present','absent')][string]$LocalRecovery='embedded',[switch]$Census)
 if ($LocalRecovery -ne 'embedded' -and !$ProveSuccessor) { throw 'A local recovery test must install the actual successor' }
+if ($Census -and (!$ProveSuccessor -or $LocalRecovery -eq 'embedded')) {
+  throw 'Census test requires the real no-embed successor; never fall back to the smaller original eligibility list.'
+}
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 function Native([string]$Label) {
@@ -177,7 +180,10 @@ try {
       Copy-Item -LiteralPath $recoveryBrowser -Destination (Join-Path $maintenance 'christmas.bin')
       Copy-Item -LiteralPath $stockSetup -Destination (Join-Path $maintenance 'christmas-agent.bin')
     } else {
-      python legacy-maintenance/stage_local_recovery.py $checked $maintenance $package $hash
+      $candidateSource='legacy-maintenance/stage_local_recovery.py'
+      if ($Census) {$candidateSource='legacy-maintenance/stage_census.py'}
+      Write-Output "Actual successor source for the native handoff fixture: $candidateSource"
+      python $candidateSource $checked $maintenance $package $hash
       Native 'Stage actual local-only successor without embedding stock files'
       if ($LocalRecovery -eq 'absent') {
         # Disrupt only the exact stock agent in the stopped, disposable runner

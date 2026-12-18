@@ -1,0 +1,71 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Exact receipt/updater/browser pairs observed on the 22 pinned original public
+// packages on Windows (50208373542); the two byte-identical aliases coalesce.
+var admittedEarlyStock = map[string]struct {
+	agent, browser string
+	stableRequired bool
+}{
+	"261214_1.2.6": {"58af4d2b055b5e1dcb1d3fa99834f46947afa2f0315d2cd116109f0568aba7db", "bc8ca618385ad25c545ae560d14e2ecf7f8736751d1d27ca124a10bd667e8189", true},
+	"1.2.3": {"c7e94ad8d74a9a88e7d74d834f07f10f01ddcba273476c72877c4399b7aa7ef3", "93406603a681146806c969d9d43c7886c6eea8b658a2ae62ad07e0c8b767cd5e", false},
+	"261209_1.2.6b": {"90850329efd3cf8f824c9e92560d9f28d4fcd3316577772caa1634485f1e4893", "aa2fd32e0e9c89755570e612dfb81925595cdf381cc766a8ca9133b0145ce59f", false},
+	"1.1.2": {"7298d41ad8b4d188ad3f656b6a2dcfde879bbfb4261d3f97b2d5630bd317392f", "0ab476a432ce4cd8e8eb3b135f1ae93d4a69e861c67678961849dc25ae30fd83", false},
+	"1.2.5": {"70d31b103f30bf35dbaa8c5c6fd855a4e1fcc652518c8e324e8ef495732e8258", "b8cbea7c1d12965aff91759cbd5812cc2dcda3b703b223262c51f89aba5e34b2", false},
+	"1.2.0": {"9ebda6e1c718493ad9f3c59256b44dd7a04e3987ae7f0550978454c4c9f267e3", "56b50c988ed25edbde461e52b5185e90c6197b5bbabed76e63aa61564dac40e8", false},
+	"1.2.4": {"d2e14f372027a7c06bf37f675aa6c5924ddf478f7e010c0f2d00061192ab4d63", "7a5e780b455bb684b644d8c1848ee198013a06fbe4d849359efe67810c97928d", false},
+	"1.2.6": {"3027dba86464e7602ebf7a3c7539bd294585908321647689bb14897b8429bb75", "fd8a773e280a1fa39e5e35391cae76f11f8fbf9a5e7326ffe038b1d539ba9f59", false},
+	"261211_1.2.6": {"e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21", "739e1d9d9d3c9551209b0407773b4d479a82f33da15ef6403cd128b5fae24e53", false},
+	"1.2.7": {"492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35", "5ae51eb4d86d9f77e6fac3e12762755d4143a5bf6a5004366cfbda293b929083", true},
+	"1.2.1": {"e7f08d6e5b3c952c2261ca77d613a18847ab4fbfba62f03e60f613c10c98d3bd", "449d63daf9009374c04af2f8dada4f93d275cd9eac4107af7e62a9ae75aff2ef", false},
+	"1.1.1": {"74d6f039b51dfc791badf93255ab5ccc9f6914ff708a5660af4c408385b7439f", "f373f58626d999773b78ba3eb68e08593b4d2ba81feb4a9b21befa3280ca4d19", false},
+	"261208_1.2.6b": {"ff3a0a42ead084df1f9b2f547b15a1ef9ac2d953201e1e94a9b878a63de8c4ea", "4d46dffd62f6d6b4d06067a190b3e0a508ed843a052a7114e83d88aa952d3d93", false},
+	"1.2.2": {"0d658e142e19a0d0b3532f9aea3a8aaa76ef01ec2d3d99bb7d555ebfe833cc6e", "c00e5d81416e74f8a0665d88aca9927adc8ac11327e467e88a26ac624a166617", false},
+	"1.1.0": {"e503e8d7e61ef54ee896ae69f83387cfe079dab01709bf80d0a79bc9549b4170", "96c5af0df923bec89d2fb04737ef710d647166fc088a8dede93f92905a71f8b0", false},
+	"1.0.4": {"ccdc3aa292778d11dd586c7618101a238869d92d7d428215a9ec461d19755080", "0c225c263a50e53b9893b6f90a36f43b59588482e4b78278b0c1f5f2194cae52", false},
+	"1.0.6": {"0f8a4e89bbb9a2d2245f2fd33c61363181cd7dc53222e6a0f26939e4ed6f2145", "157a44cc30ef3ec1ec4d9d62fc3288dc2066e9524d9479e2ed32d239ac95096d", false},
+	"1.0.8": {"c200ee3f25b5ef9212efbc30d5969524f8e1626d332baf0947d82d930a25c4fa", "592b2f0bfbb7e228180f1843b42509c76931324d3abd3f0b9d6b8d71e004b333", false},
+	"1.0.3": {"8111b5f68efa894758492577f72560bf2a801a1c6d20a8cb0afaa0a149e25255", "f14e4384628c5e957617807757df2a0c80042eb7934fe1a1ec662314a1e34995", false},
+	"1.0.5": {"18c804fa29967e891d73e25d168fe9b4c560af41fabce2513f15e61841ab7783", "27a60ccb917548799ae69b90a7fe4bcbbc2305a8d2c17b7c78163b2eac098886", false},
+	"1.0.7": {"a14608a5a35cddaca1e377e7cefdb51e9f53350898bc1d4d3f0fad7162c52987", "52096597d8a706c23594286267d0c502b2646c8fdd95414045777afff596f9cc", false},
+}
+
+func verifiedEarlyStockIdentity(root, id string) bool {
+	pins, ok := admittedEarlyStock[id]
+	if !ok || !strings.EqualFold(filepath.Clean(root), filepath.Join(os.Getenv("LOCALAPPDATA"), "HwigoatRustSetup")) {
+		return false
+	}
+	browser, err := standardPaths(root)
+	if err != nil {
+		return false
+	}
+	record, err := boundedUpdateRead(filepath.Join(root, "installed-version.txt"), 64)
+	if err != nil || strings.TrimSpace(string(record)) != id {
+		return false
+	}
+	mode, err := boundedUpdateRead(filepath.Join(root, modeFile), 64)
+	if pins.stableRequired && (err != nil || string(mode) != "stable") {
+		return false
+	}
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || string(mode) != "stable") {
+		return false
+	}
+	agent := filepath.Join(root, "update-agent-"+id+".exe")
+	for p, n := range map[string]int64{agent: maxUpdate, browser: maxUpdate} {
+		if plain(p, false) != nil {
+			return false
+		}
+		if info, e := os.Stat(p); e != nil || info.Size() <= 0 || info.Size() > n {
+			return false
+		}
+	}
+	return verifyHash(agent, pins.agent) == nil && verifyHash(browser, pins.browser) == nil
+}
