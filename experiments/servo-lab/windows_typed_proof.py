@@ -93,8 +93,37 @@ def proof(exe, profile, evidence, mode=None):
         def markers():
             return [x for x in out.read_text(encoding="utf-8", errors="replace").splitlines() if x.startswith(PREFIX)]
 
-        def presented(case, url):
-            wait(process, lambda: f"{PREFIX}PRESENTED case={case} url={url}" in markers(), f"{case} DOM and nonblank raster")
+        def hwnd_capture(host, case, attempt=0):
+            path = evidence / f"hwnd-{case}-{attempt}.png"
+            script = Path(__file__).with_name("windows_hwnd_capture.py")
+            try:
+                result = subprocess.run([sys.executable, str(script), str(host), str(process.pid), str(path)],
+                                        capture_output=True, text=True, timeout=5, check=False)
+                if result.returncode == 0:
+                    print(f"HWIGOAT_HWND_CAPTURE case={case} attempt={attempt} {result.stdout.strip()}", flush=True)
+                else:
+                    print(f"HWIGOAT_HWND_CAPTURE case={case} attempt={attempt} unavailable", flush=True)
+            except (OSError, subprocess.TimeoutExpired):
+                print(f"HWIGOAT_HWND_CAPTURE case={case} attempt={attempt} unavailable", flush=True)
+
+        def presented(case, url, host=None):
+            accepted = None
+            attempt = 0
+
+            def check():
+                nonlocal accepted, attempt
+                if f"{PREFIX}PRESENTED case={case} url={url}" in markers():
+                    return True
+                if case == "search" and host:
+                    if accepted is None and any(line.startswith("HWIGOAT_TYPED_DIAG DOM case=search ")
+                            and "accepted=true" in line for line in out.read_text(encoding="utf-8", errors="replace").splitlines()):
+                        accepted = time.monotonic()
+                    if accepted is not None and attempt < 3 and time.monotonic() - accepted > (1, 5, 12)[attempt]:
+                        attempt += 1
+                        hwnd_capture(host, case, attempt)
+                return False
+
+            wait(process, check, f"{case} DOM and nonblank raster")
 
         try:
             host, edit, back, forward = wait(process, find_controls, "visible native address controls")
@@ -103,13 +132,16 @@ def proof(exe, profile, evidence, mode=None):
                 enter(edit)
                 root = "https://hwigoat-test.invalid/search" if mode == "synthetic" else "https://lite.duckduckgo.com/lite/"
                 presented(mode, f"{root}?{urlencode({'q':'청주 날씨'})}")
+                hwnd_capture(host, mode)
             else:
                 type_address(edit, "example.com")
                 enter(edit)
                 presented("control", "https://example.com/")
+                hwnd_capture(host, "control")
                 type_address(edit, "naver.com")
                 enter(edit)
                 presented("naver", "https://www.naver.com/")
+                hwnd_capture(host, "naver")
                 wait(process, lambda: user.IsWindowEnabled(back), "Back enabled")
                 send(back, 0x00F5)  # BM_CLICK: actual Back control, not direct go_back()
                 presented("back", "https://example.com/")
@@ -126,7 +158,7 @@ def proof(exe, profile, evidence, mode=None):
                 enter(edit)
                 wait(process, lambda: "HWIGOAT_TYPED_DIAG SUBMITTED target=4 from=13" in out.read_text(encoding="utf-8", errors="replace"),
                      "Korean address text submitted as a search", timeout=6)
-                presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8")
+                presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8", host)
             for case in cases:
                 assert (evidence / f"{case}-servo-content.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), case
             if not user.PostMessageW(host, 0x0010, 0, 0):

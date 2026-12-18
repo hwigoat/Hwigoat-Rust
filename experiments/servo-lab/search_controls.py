@@ -179,7 +179,10 @@ def augment(src):
         if (!allowed_host || !method_ok || !no_credentials)
             && DENIED_TRACE.load(Ordering::Relaxed) < 12
             && DENIED_TRACE.fetch_add(1, Ordering::Relaxed) < 12 {
-            println!("HWIGOAT_TYPED_DIAG SUBRESOURCE_DENIED allowed_host={allowed_host} method_ok={method_ok} no_credentials={no_credentials}");
+            let host = url.domain().filter(|domain| domain.len() <= 80 && domain.contains('.')
+                && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                && !domain.ends_with(".local") && !domain.ends_with(".internal")).unwrap_or("redacted");
+            println!("HWIGOAT_TYPED_DIAG SUBRESOURCE_DENIED host={host} https={} allowed_host={allowed_host} method_ok={method_ok} no_credentials={no_credentials}", url.scheme() == "https");
         }
     }
     if request.is_for_main_frame && url.domain() == Some("search.naver.com") {""")
