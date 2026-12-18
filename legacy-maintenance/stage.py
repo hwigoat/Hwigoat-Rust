@@ -34,6 +34,8 @@ def main():
     if subprocess.check_output(["git", "-C", str(stock), "rev-parse", "HEAD"], text=True).strip() != BASE:
         raise RuntimeError("require exact public v1.2.7 source")
     subprocess.run(["git", "-C", str(stock), "diff", "--exit-code", "HEAD", "--", "hwigoat-source.zip", "opt-in", "ci"], check=True)
+    if subprocess.check_output(["git", "-C", str(stock), "status", "--porcelain", "--untracked-files=all"], text=True).strip():
+        raise RuntimeError("historical source checkout must be clean")
     if work.exists():
         raise RuntimeError("must stage in a new folder")
     inputs = [package / PAYLOAD_NAMES[0], *(package / "bundle" / x for x in PAYLOAD_NAMES[1:])]
@@ -78,6 +80,8 @@ def main():
     payload.mkdir()
     for path in inputs:
         shutil.copyfile(path, payload / path.name)
+    if hashlib.sha256((payload / PAYLOAD_NAMES[0]).read_bytes()).hexdigest() != setup_sha:
+        raise RuntimeError("managed Setup changed during staging")
     shutil.copyfile(HERE / "managed_transition_windows.go.txt", work / "managed_transition_windows.go")
     print("Staged a separate Windows legacy maintenance successor source; no executable or release was signed or published.")
 

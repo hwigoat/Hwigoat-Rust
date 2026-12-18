@@ -35,41 +35,54 @@ func runManagedTransition(root string) {
 	if err:=waitUpgradeParent(os.Args[2]);err!=nil {os.Exit(3)}
 	if err:=provisionManaged(root);err!=nil {
 		_ = writeSmall(root,"next-managed-result.txt","setup deferred")
-		if recordedVersion(root)==deploymentID && anchor(root,false)==nil {
+		if recordedVersion(root)==deploymentID && anchor(root,false)==nil && checkIdle(root)==nil {
 			_ = relaunchUpgradeBrowser()
 		}
 		os.Exit(1)
 	}
-	_ = writeSmall(root,"next-managed-result.txt","setup complete")
+	if recordedVersion(root)==deploymentID && anchor(root,false)==nil {
+		_ = writeSmall(root,"next-managed-result.txt","setup complete")
+	}
+}
+
+func stageManaged(root string) (string,error) {
+	unlock,err:=acquireSetupLock(filepath.Join(root,"update-agent-lock"))
+	if err!=nil{return "",err}
+	defer unlock()
+	release,err:=acquireUpgradeGate()
+	if err!=nil{return "",err}
+	defer release()
+	install,err:=acquireSetupLock(root)
+	if err!=nil{return "",err}
+	defer install()
+	if err:=plain(root,true);err!=nil {return "",err}
+	if recordedVersion(root)!=deploymentID || anchor(root,false)!=nil {return "",errors.New("unverified maintenance successor")}
+	mode,err:=boundedUpdateRead(filepath.Join(root,modeFile),200)
+	if err!=nil || string(mode)!="stable" {return "",errors.New("legacy browser is not on its stable lane")}
+	if err:=checkIdle(root);err!=nil {return "",err}
+	scratch,err:=os.MkdirTemp(root,".managed-setup-")
+	if err!=nil{return "",err}
+	keep:=false
+	defer func(){if !keep { _ = os.RemoveAll(scratch) }}()
+	bundle:=filepath.Join(scratch,"bundle")
+	if err:=os.Mkdir(bundle,0700);err!=nil {return "",err}
+	for _,name:=range []string{managedSetupExe,"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-"+managedTarget+"-Windows-x64.zip"} {
+		b,err:=managedPayload.ReadFile("managed_payload/"+name)
+		if err!=nil{return "",err}
+		dir:=bundle
+		if name==managedSetupExe {dir=scratch}
+		if err:=os.WriteFile(filepath.Join(dir,name),b,0600);err!=nil{return "",err}
+	}
+	keep=true
+	return scratch,nil
 }
 
 func provisionManaged(root string) error {
-	unlock,err:=acquireSetupLock(filepath.Join(root,"update-agent-lock"))
-	if err!=nil{return err}
-	defer unlock()
-	release,err:=acquireUpgradeGate()
-	if err!=nil{return err}
-	defer release()
-	install,err:=acquireSetupLock(root)
-	if err!=nil{return err}
-	defer install()
-	if err:=plain(root,true);err!=nil {return err}
-	if recordedVersion(root)!=deploymentID || anchor(root,false)!=nil {return errors.New("unverified maintenance successor")}
-	mode,err:=boundedUpdateRead(filepath.Join(root,modeFile),200)
-	if err!=nil || string(mode)!="stable" {return errors.New("legacy browser is not on its stable lane")}
-	if err:=checkIdle(root);err!=nil {return err}
-	scratch,err:=os.MkdirTemp(root,".managed-setup-")
+	scratch,err:=stageManaged(root)
 	if err!=nil{return err}
 	defer os.RemoveAll(scratch)
-	bundle:=filepath.Join(scratch,"bundle")
-	if err:=os.Mkdir(bundle,0700);err!=nil {return err}
-	for _,name:=range []string{managedSetupExe,"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-"+managedTarget+"-Windows-x64.zip"} {
-		b,err:=managedPayload.ReadFile("managed_payload/"+name)
-		if err!=nil{return err}
-		dir:=bundle
-		if name==managedSetupExe {dir=scratch}
-		if err:=os.WriteFile(filepath.Join(dir,name),b,0600);err!=nil{return err}
-	}
+	// Legacy locks are no longer held while the user considers the new Setup
+	// choices. Its separate slot is independently verified in its own lane.
 	setup:=filepath.Join(scratch,managedSetupExe)
 	c:=exec.Command(setup,"--setup-package")
 	c.Dir=scratch
