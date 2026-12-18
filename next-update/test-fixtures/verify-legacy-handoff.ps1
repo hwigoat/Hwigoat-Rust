@@ -84,7 +84,7 @@ PinnedAsset $stockTag 'Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' 'e08576a95f2788
 function BrowserAt([string]$Path) {
   $end=[DateTime]::UtcNow.AddSeconds(75)
   do {
-    $p=Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $Path -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    $p=Get-Process -Name 'Hwigoat Rust' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $Path -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
     if ($p) {return $p}
     Start-Sleep -Milliseconds 300
   } while ([DateTime]::UtcNow -lt $end)
@@ -98,8 +98,14 @@ try {
   New-Item -ItemType Directory -Path $stockProfile | Out-Null
   Set-Content -LiteralPath $session -Encoding utf8NoBOM -NoNewline -Value '{"auto_update":false,"tabs":[{"url":"http://127.0.0.1:1/stock","title":"Disposable stock"}],"bookmarks":[{"url":"https://example.org/stock","title":"Keep stock bookmark"}]}'
   $env:LOCALAPPDATA=$local
-  $job=Start-Process -FilePath $stockSetup -PassThru
-  if (!$job.WaitForExit(110000) -or $job.ExitCode -ne 0) {throw 'Original Christmas setup failed'}
+  $stdin=Join-Path $root 'installer-input.txt'
+  Set-Content -LiteralPath $stdin -Value '' -Encoding ascii
+  $job=Start-Process -FilePath $stockSetup -RedirectStandardInput $stdin -RedirectStandardOutput (Join-Path $root 'stock-setup.log') -RedirectStandardError (Join-Path $root 'stock-setup.err') -PassThru
+  if (!$job.WaitForExit(130000) -or $job.ExitCode -ne 0) {
+    Get-Content (Join-Path $root 'stock-setup.log') -Tail 70
+    Get-Content (Join-Path $root 'stock-setup.err') -Tail 30
+    throw 'Original Christmas setup failed'
+  }
   $window=BrowserAt $legacyExe
   $pid126=$window.Id
   CloseNormally $window
