@@ -1,0 +1,31 @@
+name: Isolated signed channel control verification (not a release)
+on:
+  push:
+    branches: [verify/next-signed-channel-control]
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify real official entry points with isolated signed responses
+        run: go test -count=1 -v ./next-update
+      - name: Compile Windows launcher with production factory (no key embedded)
+        if: runner.os == 'Windows'
+        run: go build -o ${{ runner.temp }}/next-control-test.exe ./next-update/launcher

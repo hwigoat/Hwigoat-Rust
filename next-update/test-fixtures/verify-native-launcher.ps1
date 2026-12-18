@@ -42,6 +42,29 @@ public static class SetupDialogs {
     }, IntPtr.Zero);
     return result;
   }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
+  public static IntPtr FindCEF(uint pid) {
+    IntPtr result=IntPtr.Zero;
+    EnumWindows((h,p) => {
+      uint owner;
+      GetWindowThreadProcessId(h,out owner);
+      if (owner==pid && IsWindowVisible(h)) {
+        var cls=new StringBuilder(64);
+        var title=new StringBuilder(512);
+        if (GetClassName(h,cls,cls.Capacity)>0 && GetWindowText(h,title,title.Capacity)>0 &&
+            cls.ToString().StartsWith("Chrome_WidgetWin",StringComparison.Ordinal) &&
+            title.ToString().IndexOf("Hwigoat",StringComparison.OrdinalIgnoreCase)>=0) {
+          result=h; return false;
+        }
+      }
+      return true;
+    },IntPtr.Zero);
+    return result;
+  }
+  public static bool CloseCEF(IntPtr hwnd, uint pid) {
+    uint owner;
+    return GetWindowThreadProcessId(hwnd,out owner)!=0 && owner==pid && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
+  }
   public static int DefaultButton(IntPtr hwnd) {
     long got=SendMessage(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64();
     return ((got >> 16) & 0xffff)==0x534b ? (int)(got & 0xffff) : -1;
@@ -339,6 +362,316 @@ try {
     if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
     $env:LOCALAPPDATA = $cache
   }
+  # Both already published portable instances have no installed helper. This is
+  # a deliberate first-time setup, not an update sent back into their binaries.
+  function Assert-PortableState([string] $Session, [string] $Tag) {
+    $saved = Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json
+    if ($saved.tabs[0].url -cne "http://127.0.0.2:1/portable-$Tag" -or 
+        $saved.bookmarks[0].title -cne "Portable bookmark $Tag" -or
+        $saved.light -ne $true -or $saved.memory_saver -ne $false -or $saved.release_minutes -ne 30) {
+      throw "$Tag browser did not preserve synthetic tab, bookmark and ordinary preferences"
+    }
+  }
+
+  function Close-PortableBrowser($Proc, [string] $Label, [bool] $DirectlyStarted = $true) {
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+      Start-Sleep -Milliseconds 150
+      $Proc.Refresh()
+      if ($Proc.HasExited) { throw "$Label exited before native window" }
+    } while (!$Proc.MainWindowHandle -and $watch.Elapsed.TotalSeconds -lt 50)
+    if (!$Proc.MainWindowHandle -or $Proc.MainWindowTitle -notmatch 'Hwigoat The Next') {
+      throw "$Label did not create the expected native window"
+    }
+    if (!$Proc.CloseMainWindow()) { throw "$Label rejected normal window-close request" }
+    if (!$Proc.WaitForExit(35000)) { throw "$Label remained alive after normal close" }
+    # Get-Process enumerates the managed (grandchild) browser instead of
+    # creating it. Its .ExitCode can be null after disposal; the owning native
+    # launcher directly waits for and returns the browser outcome below.
+    if ($DirectlyStarted -and $Proc.ExitCode -ne 0) { throw "$Label terminated with exit code $($Proc.ExitCode)" }
+  }
+
+  foreach ($oldTag in @('1.3.1b','1.3.1c','1.3.1_pb')) {
+    $oldRoot = Join-Path $work "portable-$oldTag"
+    $oldCache = Join-Path $oldRoot 'localappdata'
+    $profile = Join-Path $oldCache 'HwigoatTheNext131WebView2'
+    New-Item -ItemType Directory -Path $profile -Force | Out-Null
+    $oldName = if ($oldTag -ceq "1.3.1_pb") { "Hwigoat-The-Next-1.3.1-pb-Windows-x64.zip" } else { "Hwigoat-The-Next-$oldTag-Windows-x64.zip" }
+    $origin = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download'
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases/tags/$oldTag" -TimeoutSec 45
+    if ($release.tag_name -cne $oldTag -or $release.draft -or [bool]$release.prerelease -ne ($oldTag -ceq '1.3.1_pb')) { throw 'Unexpected published portable identity' }
+    $matches = @($release.assets | Where-Object { $_.name -ceq $oldName })
+    if ($matches.Count -ne 1) { throw "Missing exact released asset $oldName" }
+    $asset = $matches[0]
+    if ($asset.browser_download_url -cne "$origin/$oldTag/$oldName" -or $asset.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+      throw 'Exact portable asset did not have a trusted official digest or location'
+    }
+    $publishedSHA = @{
+      '1.3.1b'='a2e0e2d098988733e5e42c40a4a1d03b79fe6d5d11f7f79123b9f9f0b425395a'
+      '1.3.1c'='91f1d3b6abdccf547ae8ea722d735501d7af92c77b4698b75c3826a4666cf493'
+      '1.3.1_pb'='358b74a639d774b9fa93be3c90d7530f6dc14c869c9e69d6de941a8a1b17c431'
+    }
+    if ($asset.digest -cne ('sha256:'+$publishedSHA[$oldTag])) { throw "Published $oldTag digest changed" }
+    $publicZip = Join-Path $oldRoot $oldName
+    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 $asset.browser_download_url --output $publicZip
+    Assert-Native 'Download exact published portable archive over HTTPS'
+    $actual = 'sha256:' + (Get-FileHash -LiteralPath $publicZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ((Get-Item -LiteralPath $publicZip).Length -ne $asset.size -or $actual -cne $asset.digest) { throw 'Published ZIP integrity mismatch' }
+    $stockDir = Join-Path $oldRoot 'stock-release'
+    $zipRead = [IO.Compression.ZipFile]::OpenRead($publicZip)
+    try {
+      if ($zipRead.Entries.Count -ne 1 -or $zipRead.Entries[0].FullName -cne 'hwigoat-rust.exe') { throw 'Unknown portable release format' }
+    } finally { $zipRead.Dispose() }
+    Expand-Archive -LiteralPath $publicZip -DestinationPath $stockDir
+    $stock = Join-Path $stockDir 'hwigoat-rust.exe'
+    $stockHash = (Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash
+    Write-Output "Verified official $oldTag ZIP $actual and stock EXE $stockHash"
+    $oldSession = Join-Path $profile 'session.json'
+    [ordered]@{
+      tabs=@(@{url="http://127.0.0.2:1/portable-$oldTag";title="Portable original $oldTag"})
+      bookmarks=@(@{url='https://example.com/kept';title="Portable bookmark $oldTag"})
+      light=$true
+      memory_saver=$false
+      release_minutes=30
+      active=0
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $oldSession -Encoding utf8NoBOM
+    $marker = Join-Path $profile 'portable-proof-local-sentinel.txt'
+    Set-Content -LiteralPath $marker -Value "Existing untouched local data for $oldTag" -Encoding utf8NoBOM
+    $markerHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    $env:LOCALAPPDATA = $oldCache
+    $oldProc = $null
+    $newProc = $null
+    $newLauncher = $null
+    try {
+      if (Test-Path -LiteralPath $apps) { throw 'Fixture refuses to reuse existing Programs links' }
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Stock $oldTag"
+      Assert-PortableState $oldSession $oldTag
+      $original = (Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash
+      if (Test-Path -LiteralPath (Join-Path $oldCache 'HwigoatTheNextUpdater')) { throw 'Stock was not portable/no-helper' }
+      $first = Start-PackagedDialog "Authenticated Setup over exact stock $oldTag" $setupExe
+      Complete-SetupDialog $first 7 100
+      if ((Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash -cne $original) { throw 'Setup touched the existing portable session' }
+
+      $installedLink = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $apps 'Hwigoat Browser.lnk'))
+      $installed = $installedLink.TargetPath
+      if ((& $installed --status | Out-String).Trim() -cne '1.3.1d' -or
+          (& $installed --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') {
+        throw 'First-run install or opt-in choice not preserved'
+      }
+      $newLauncher = Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk') -PassThru
+      $watch = [System.Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 200
+        $newProc = Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue |
+          Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $oldCache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) } |
+          Select-Object -First 1
+      } while (!$newProc -and $watch.Elapsed.TotalSeconds -lt 45)
+      if (!$newProc) { throw 'Installed 1.3.1d shortcut did not launch browser' }
+      Close-PortableBrowser $newProc "Managed 1.3.1d from $oldTag" $false
+      if (!$newLauncher.WaitForExit(25000) -or $newLauncher.ExitCode -ne 0) { throw 'Managed launcher did not complete' }
+      Assert-PortableState $oldSession $oldTag
+
+      # Returning to the original portable EXE is deliberate, after closing
+      # Next, and is not an authenticated managed-slot rollback.
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Explicit original $oldTag fallback"
+      Assert-PortableState $oldSession $oldTag
+      if ((Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash -cne $stockHash -or
+          (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $markerHash -or
+          (Get-ChildItem -LiteralPath $stockDir -Force).Count -ne 1) {
+        throw 'Original published executable, folder or existing data marker changed'
+      }
+      Write-Output "PASS exact stock $oldTag ZIP $actual, EXE $stockHash -> authenticated native Setup 1.3.1d (No default; portable session hash unchanged) -> new managed launch and close -> intentional original EXE fallback; synthetic tabs/bookmark/preferences unchanged."
+    } finally {
+      foreach ($child in @($newProc,$newLauncher,$oldProc)) {
+        if ($child -and !$child.HasExited) { Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue }
+      }
+      if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+      $env:LOCALAPPDATA = $cache
+    }
+  }
+
+  # Exact standalone CEF public-beta ZIPs: consent-gated metadata into a
+  # fresh Next profile only. CEF binaries and profiles remain independent.
+  $cefStockCases = @(
+    @{tag='1.3.0_pb'; zip='Hwigoat-The-Next-1.3.0-pb-Windows-x64.zip'; sha='8c5c274518194979cf8d772f8396811a798b29ea9c1bb052ce57eb27ec767a39'},
+    @{tag='1.3.0b_pb'; zip='Hwigoat-The-Next-1.3.0b-pb-Windows-x64.zip'; sha='433c37ee557ee275e101c40b8911cdabed84c26696a4125e4af1ef807baa6842'}
+  )
+  foreach ($cohort in $cefStockCases) {
+    $tag=$cohort.tag
+    $root=Join-Path $work $tag
+    $area=Join-Path $root 'localappdata'
+    $origProfile=Join-Path $area 'HwigoatRust-Cef-1.3.0-PublicBeta'
+    New-Item -ItemType Directory -Path $origProfile -Force | Out-Null
+    $public=Join-Path $root $cohort.zip
+    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/$tag/$($cohort.zip)" --output $public
+    Assert-Native "Official standalone CEF archive $tag"
+    if ((Get-FileHash -LiteralPath $public -Algorithm SHA256).Hash.ToLowerInvariant() -cne $cohort.sha) { throw "Changed official ZIP $tag" }
+    $cefFolder=Join-Path $root 'exact-archive'
+    Expand-Archive -LiteralPath $public -DestinationPath $cefFolder
+    $exe=Join-Path (Join-Path $cefFolder ([IO.Path]::GetFileNameWithoutExtension($cohort.zip))) 'HwigoatRustCef.exe'
+    if (!(Test-Path -LiteralPath $exe)) { throw "Published CEF path not found: $tag" }
+    $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $original=Join-Path $origProfile 'browser.json'
+    $url = "http://127.0.0.2:1/CEF-$tag"
+    $entry = @{url=$url;title="CEF tab $tag"}
+    @{
+      cef_restore_tabs=$true; light=$true; memory_saver=$false; release_minutes=30
+      windows=@(@{tabs=@($entry);active=0}); tabs=@($entry);active=0
+      bookmarks=@(@{url='https://example.com/keep';title="CEF bookmark $tag"})
+      history=@(@{url='https://example.com/private-history';title='Not for import'})
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $original -Encoding utf8NoBOM
+    $env:LOCALAPPDATA=$area
+    $p=$null
+    try {
+      if (Test-Path -LiteralPath $apps) { throw 'Refusing to reuse existing Programs links' }
+      $p=Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -PassThru
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 150
+        $p.Refresh()
+        if ($p.HasExited) { throw "$tag exited before showing the stock CEF window: $($p.ExitCode)" }
+        $cefWindow=[SetupDialogs]::FindCEF([uint32]$p.Id)
+      } while ($cefWindow -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 70)
+      if ($cefWindow -eq [IntPtr]::Zero) { throw "$tag stock CEF window not found; first window was '$($p.MainWindowTitle)'" }
+      if (![SetupDialogs]::CloseCEF($cefWindow,[uint32]$p.Id) -or !$p.WaitForExit(35000) -or $p.ExitCode -ne 0) { throw "$tag stock CEF normal close failed" }
+      $before=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
+      $newRoot=Join-Path $area 'HwigoatTheNext131WebView2'
+      $newSession=Join-Path $newRoot 'session.json'
+      $setup=Start-PackagedDialog "Setup next to stock CEF $tag" $setupExe
+      Complete-SetupDialog $setup 7 100
+      $link=Join-Path $apps 'Import CEF beta data.lnk'
+      $ceflink=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+      if ($ceflink.Arguments -cne '--import-cef-standalone-menu') { throw 'Wrong CEF import entry' }
+      $imp=Start-PackagedDialog "CEF $tag import opt-out" $link
+      Complete-SetupDialog $imp 7
+      if (Test-Path -LiteralPath $newRoot) { throw 'Declining CEF import created a Next profile' }
+
+      $imp=Start-PackagedDialog "CEF $tag explicit import" $link
+      Complete-SetupDialog $imp 6
+      $new=Get-Content -LiteralPath $newSession -Raw | ConvertFrom-Json
+      if ($new.tabs[0].url -cne $url -or $new.bookmarks[0].title -cne "CEF bookmark $tag" -or
+          $new.history.Count -ne 0 -or $new.auto_update -or $new.light -ne $true -or $new.memory_saver -ne $false) {
+        throw "CEF profile migration lost supported data or imported excluded data for $tag"
+      }
+      $snapshot=(Get-FileHash -LiteralPath $newSession).Hash
+      $again=Start-Process -FilePath $ceflink.TargetPath -ArgumentList '--import-cef-standalone-ui' -PassThru -Wait
+      if ($again.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $newSession).Hash -cne $snapshot -or
+          (Get-FileHash -LiteralPath $original).Hash -cne $before -or (Get-FileHash -LiteralPath $exe).Hash -cne $exeHash) {
+        throw "Existing Next or standalone CEF profile changed on repeat for $tag"
+      }
+      Write-Output "PASS exact standalone CEF $tag ZIP $($cohort.sha): native original launch/close; explicit Setup menu No/Yes; safe tabs/bookmark/settings only and untouched originals, no repeat overwrite."
+    } finally {
+      if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+      $env:LOCALAPPDATA=$cache
+    }
+  }
+
+  # Reconstruct the exact v1.2.7 opt-in tree from publicly signed inputs.
+  # Use its actual signed installer as the archived bridge agent and boot
+  # actual 0b CEF bytes with the same private LOCALAPPDATA placement; do not
+  # run production install/return operations or imply a real user migration.
+  $nest=Join-Path $work 'reconstructed-installed-0b'
+  $local=Join-Path $nest 'localappdata'
+  $legacy=Join-Path $local 'HwigoatRustSetup'
+  $trans=Join-Path $legacy 'next-130b'
+  $installedCef=Join-Path $trans 'installed'
+  $data=Join-Path $installedCef 'data'
+  $existing=Join-Path $data 'HwigoatRust-Cef-1.3.0-PublicBeta'
+  New-Item -ItemType Directory -Path @($local,$legacy) -Force | Out-Null
+  $env:LOCALAPPDATA=$local
+  $stockCef=$null
+  try {
+    if (Test-Path -LiteralPath $apps) { throw 'Refusing to reuse existing Programs links' }
+    $first=Start-PackagedDialog 'Setup before an independent installed CEF migration' $setupExe
+    Complete-SetupDialog $first 7 100
+    $link=Join-Path $apps 'Import installed CEF beta data.lnk'
+    $lnk=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    if ($lnk.Arguments -cne '--import-cef-installed-menu') { throw 'Missing distinct installed CEF action' }
+    $helperInstalled=$lnk.TargetPath
+    $target=Join-Path $local 'HwigoatTheNext131WebView2'
+    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Missing installed profile did not fail closed' }
+    $wrong=Join-Path $local 'HwigoatRust-Cef-1.3.0-PublicBeta'
+    New-Item -ItemType Directory -Path $wrong | Out-Null
+    '{"tabs":[{"url":"https://example.com/not-the-installed-profile","title":"Unsupported path"}]}' |
+      Set-Content -LiteralPath (Join-Path $wrong 'browser.json') -Encoding utf8NoBOM
+    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Standalone source was accepted by nested-only route' }
+
+    New-Item -ItemType Directory -Path $existing -Force | Out-Null
+    Copy-Item -LiteralPath $public -Destination (Join-Path $trans 'payload.zip')
+    $engine=Join-Path $installedCef 'engine'
+    Copy-Item -LiteralPath ([IO.Path]::GetDirectoryName($exe)) -Destination $engine -Recurse
+    $stockExe=Join-Path $engine 'HwigoatRustCef.exe'
+    $stable=Join-Path $local 'HwigoatRust'
+    New-Item -ItemType Directory -Path $stable | Out-Null
+    $stableData=Join-Path $stable 'session.json'
+    '{"tabs":[{"url":"https://example.com/unchanged","title":"Separate stable session"}]}' |
+      Set-Content -LiteralPath $stableData -Encoding utf8NoBOM
+    foreach ($x in @(
+      @{name='Hwigoat_Rust_Setup_v1.2.7_x64.exe'; save='update-agent-1.2.7.exe'},
+      @{name='update.json'; save='bridge.json'},
+      @{name='update.sig'; save='bridge.sig'}
+    )) {
+      $to=Join-Path $legacy $x.save
+      curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 100 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.7/$($x.name)" --output $to
+      Assert-Native 'Official signed v1.2.7 receipt and installer'
+    }
+    $receipt=Join-Path $legacy 'installed-version.txt'
+    $mode=Join-Path $legacy 'next-channel.txt'
+    Set-Content -LiteralPath $receipt -Value '1.2.7' -NoNewline -Encoding utf8NoBOM
+    Set-Content -LiteralPath $mode -Value '1.3.0b_pb' -NoNewline -Encoding utf8NoBOM
+    $cef=Join-Path $existing 'browser.json'
+    $url='http://127.0.0.2:1/installed-cef'
+    $tab=@{url=$url;title='Installed CEF tab'}
+    @{
+      cef_restore_tabs=$true; light=$true; memory_saver=$false; release_minutes=30
+      windows=@(@{tabs=@($tab);active=0}); tabs=@($tab);active=0
+      bookmarks=@(@{url='https://example.com/bookmark';title='Installed CEF bookmark'})
+      history=@(@{url='https://example.com/private-history';title='Do not import'})
+    } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $cef -Encoding utf8NoBOM
+
+    $env:LOCALAPPDATA=$data
+    $stockCef=Start-Process -FilePath $stockExe -WorkingDirectory $engine -PassThru
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    do {
+      Start-Sleep -Milliseconds 150
+      $stockCef.Refresh()
+      if ($stockCef.HasExited) { throw 'Exact nested CEF exited before showing its native window' }
+      $hwnd=[SetupDialogs]::FindCEF([uint32]$stockCef.Id)
+    } while ($hwnd -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt 70)
+    if ($hwnd -eq [IntPtr]::Zero -or ![SetupDialogs]::CloseCEF($hwnd,[uint32]$stockCef.Id) -or
+        !$stockCef.WaitForExit(35000) -or $stockCef.ExitCode -ne 0) { throw 'Nested CEF failed native normal close' }
+    $env:LOCALAPPDATA=$local
+    $fixed=@($cef,$stockExe,$stableData,$receipt,$mode,(Join-Path $legacy 'bridge.json'),(Join-Path $legacy 'bridge.sig'),(Join-Path $trans 'payload.zip'))
+    $before=@{}
+    foreach ($path in $fixed) { $before[$path]=(Get-FileHash -LiteralPath $path).Hash }
+    $choice=Start-PackagedDialog 'Installed CEF decline' $link
+    Complete-SetupDialog $choice 7
+    if (Test-Path -LiteralPath $target) { throw 'Installed CEF decline created Next profile' }
+
+    $choice=Start-PackagedDialog 'Installed CEF accept' $link
+    Complete-SetupDialog $choice 6
+    $result=Join-Path $target 'session.json'
+    $snapshot=(Get-FileHash -LiteralPath $result).Hash
+    $next=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+    if ($next.tabs[0].url -cne $url -or $next.bookmarks[0].title -cne 'Installed CEF bookmark' -or
+        $next.history.Count -ne 0 -or $next.auto_update -ne $false -or $next.light -ne $true -or $next.memory_saver -ne $false) {
+      throw 'Unsupported data was imported or selected installed CEF data was lost'
+    }
+    $repeat=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    if ($repeat.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $result).Hash -cne $snapshot) { throw 'Installed CEF import mutated existing Next profile' }
+    foreach ($path in $fixed) { if ((Get-FileHash -LiteralPath $path).Hash -cne $before[$path]) { throw "Installed CEF or stable artifacts changed: $path" } }
+    Write-Output 'PASS exact stock 0b natively launched inside reconstructed v1.2.7-managed tree; genuine signed bridge inputs and exact retained CEF archive verified; nested-only, No/Yes and no overwrite; stable and CEF source hashes unchanged.'
+  } finally {
+    if ($stockCef -and !$stockCef.HasExited) { Stop-Process -Id $stockCef.Id -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+    $env:LOCALAPPDATA=$cache
+  }
+
 } finally {
   if ($runningBrowser -and !$runningBrowser.HasExited) {
     $null = $runningBrowser.CloseMainWindow()

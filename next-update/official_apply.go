@@ -48,7 +48,7 @@ func (f *OfficialFeed) applyExplicit(ctx context.Context, i *Installer, requeste
 // particular a signed Required notice cannot mutate into an optional package
 // during a formerly permitted automatic install.
 func (f *OfficialFeed) applySelected(ctx context.Context, i *Installer, o OfficialOffer, probe Probe, testRoot string, guard func() (func(),error)) (problem error) {
-	if i==nil || f==nil || !bytes.Equal(f.pinned,i.key) || o.feed!=f || !o.a.verified || probe==nil {
+	if i==nil || f==nil || !bytes.Equal(f.pinned,i.key) || (f.controlStore!=nil && f.controlStore!=i) || o.feed!=f || !o.a.verified || probe==nil {
 		return errors.New("official offer did not match the installed WebView2 lane")
 	}
 	requested,floor:=o.Version(),o.floor
@@ -72,9 +72,17 @@ func (f *OfficialFeed) applySelected(ctx context.Context, i *Installer, o Offici
 		a,raw,sig,err:=f.exactSigned(ctx,tag,floor)
 		if err!=nil { return nil,nil,err }
 		if a.info!=o.a.info { return nil,nil,ErrOfficialOfferChanged }
+		if err:=f.revalidateControl(ctx,o);err!=nil { return nil,nil,err }
 		return raw,sig,nil
 	}
 	// This takes the exclusive last-close lease, rechecks the durable floor,
 	// verifies the offer twice, requires native readiness and commits atomically.
-	return i.apply(ctx,false,s,bytes.NewReader(archive),lookup,probe,guard)
+	return i.apply(ctx,false,s,bytes.NewReader(archive),lookup,probe,func()(func(),error){
+		unlock,err:=f.controlCommitGuard(o)
+		if err!=nil { return nil,err }
+		if guard==nil { return unlock,nil }
+		localUnlock,err:=guard()
+		if err!=nil { unlock();return nil,err }
+		return func(){localUnlock();unlock()},nil
+	})
 }
