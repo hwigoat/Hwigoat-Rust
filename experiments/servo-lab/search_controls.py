@@ -3,6 +3,8 @@ from prepare import replace_once
 
 CONTROL = r'''
 static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static NAVER_TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DENIED_TRACE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 const SYNTHETIC: &str = "https://hwigoat-test.invalid/search";
 const ALTERNATIVE: &str = "https://lite.duckduckgo.com/lite/";
 
@@ -38,7 +40,10 @@ PROBE = r'''                    let wake = state.clone();
                                 | (document.readyState === 'complete' ? 32 : 0)
                                 | (document.querySelector('#main_pack, #content') ? 64 : 0)
                                 | (document.getElementById('hwigoat-fixture') ? 128 : 0)
-                                | (document.querySelector('a.result-link') ? 256 : 0);
+                                | (document.querySelector('a.result-link') ? 256 : 0)
+                                | (document.readyState === 'interactive' ? 512 : 0)
+                                | (document.scripts.length > 0 ? 1024 : 0)
+                                | (document.head && document.head.children.length > 0 ? 2048 : 0);
                         })()"#,
                         move |result| {
                             let flags = match result {
@@ -49,11 +54,30 @@ PROBE = r'''                    let wake = state.clone();
                                 && (bit != 8 || flags & 128 != 0)
                                 && (bit != 16 || flags & 256 != 0);
                             let diagnostic = bit >= 4 && wake.last_diag.replace(flags) != flags;
-                            if diagnostic {
-                                println!("HWIGOAT_TYPED_DIAG DOM case={case} flags={flags} accepted={accepted}");
+                            let samples = wake.dom_samples.get() + 1;
+                            wake.dom_samples.set(samples);
+                            if diagnostic || bit == 4 && samples % 12 == 0 {
+                                println!("HWIGOAT_TYPED_DIAG DOM case={case} flags={flags} accepted={accepted} samples={samples}");
                             }
-                            if !accepted && !diagnostic {
+                            if !accepted {
+                                // A not-yet-laid-out document may never answer a screenshot.
+                                // Do not let that optional capture block later DOM samples.
                                 wake.capture_pending.set(false);
+                                if diagnostic && flags >= 0 && flags & 4 != 0
+                                    && !wake.diagnostic_pending.replace(true) {
+                                    let diagnostic_state = wake.clone();
+                                    inspected.take_screenshot(None, move |result| {
+                                        diagnostic_state.diagnostic_pending.set(false);
+                                        if let Ok(image) = result {
+                                            if let Some(dir) = std::env::var_os("HWIGOAT_TYPED_EVIDENCE") {
+                                                let _ = image.save(std::path::PathBuf::from(dir)
+                                                    .join(format!("{case}-diagnostic-{flags}.png")));
+                                            }
+                                        } else {
+                                            println!("HWIGOAT_TYPED_DIAG EARLY_SCREENSHOT_UNAVAILABLE case={case}");
+                                        }
+                                    });
+                                }
                                 return;
                             }
                             let ready = wake.clone();
@@ -97,8 +121,8 @@ def augment(src):
         if proxy.send_event(WakerEvent::ProbePulse).is_err() { break; }
     });
     let mut app = App::new(&event_loop);""")
-    src = replace_once(src, "    capture_pending: Rc<std::cell::Cell<bool>>,", "    capture_pending: Rc<std::cell::Cell<bool>>,\n    last_diag: std::cell::Cell<i32>,")
-    src = replace_once(src, "                capture_pending: Default::default(),", "                capture_pending: Default::default(),\n                last_diag: std::cell::Cell::new(-2),")
+    src = replace_once(src, "    capture_pending: Rc<std::cell::Cell<bool>>,", "    capture_pending: Rc<std::cell::Cell<bool>>,\n    last_diag: std::cell::Cell<i32>,\n    dom_samples: std::cell::Cell<u32>,\n    diagnostic_pending: std::cell::Cell<bool>,")
+    src = replace_once(src, "                capture_pending: Default::default(),", "                capture_pending: Default::default(),\n                last_diag: std::cell::Cell::new(-2),\n                dom_samples: Default::default(),\n                diagnostic_pending: Default::default(),")
     src = replace_once(src, "enum WakerEvent { Tick, Command(Command) }", "enum WakerEvent { Tick, ProbePulse, Command(Command) }")
     src = replace_once(src, "            let WakerEvent::Command(command) = event else { return; };", """            if matches!(event, WakerEvent::ProbePulse) && (1..=6).contains(&state.smoke_stage.get()) {
                 state.window.request_redraw();
@@ -110,7 +134,9 @@ def augment(src):
                         if let Some(replacement) = control_destination() { url = replacement; }
                     }
                     let target = allowed_document(url.as_str());
-                    state.last_diag.set(-2);""")
+                    state.last_diag.set(-2);
+                    state.dom_samples.set(0);
+                    NAVER_TRACE.store(target == 4, Ordering::Relaxed);""")
     src = replace_once(src, "                        (13, 4) => 4,", """                        (13, 4) => 4,
                         (0, 8) => 5,
                         (0, 16) => 6,""")
@@ -147,6 +173,14 @@ def augment(src):
         GUARDED.fetch_or(8, Ordering::Relaxed);
         println!("HWIGOAT_TYPED_DIAG SYNTHETIC_HTTPS_INTERCEPTED_NO_NETWORK");
         return;
+    }
+    if NAVER_TRACE.load(Ordering::Relaxed) && !request.is_for_main_frame {
+        let allowed_host = allowed_resource(&url);
+        if (!allowed_host || !method_ok || !no_credentials)
+            && DENIED_TRACE.load(Ordering::Relaxed) < 12
+            && DENIED_TRACE.fetch_add(1, Ordering::Relaxed) < 12 {
+            println!("HWIGOAT_TYPED_DIAG SUBRESOURCE_DENIED allowed_host={allowed_host} method_ok={method_ok} no_credentials={no_credentials}");
+        }
     }
     if request.is_for_main_frame && url.domain() == Some("search.naver.com") {""")
     start = src.index("                    let wake = state.clone();")
