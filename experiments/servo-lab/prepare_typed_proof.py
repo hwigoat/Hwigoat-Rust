@@ -4,6 +4,7 @@ import sys
 
 from prepare import prepare, replace_once
 from prepare_https_proof import generate_https, guard_transports
+from search_controls import augment, allow_alternative_transport
 
 BODY = r'''                    state.rendering_context.present();
                     let view = state.webviews.borrow().last().unwrap().clone();
@@ -230,7 +231,8 @@ fn allowed_resource""")
 if __name__ == "__main__":
     root = Path(sys.argv[1]).resolve(strict=True)
     path = root / "components/servo/examples/winit_minimal.rs"
-    generated = generate_typed(path.read_text(encoding="utf-8"))
+    generated = augment(generate_typed(path.read_text(encoding="utf-8")))
     prepare(root)
     guard_transports(root)
+    allow_alternative_transport(root)
     path.write_text(generated, encoding="utf-8", newline="\n")

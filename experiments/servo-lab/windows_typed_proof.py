@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+from urllib.parse import urlencode
 import time
 
 TITLE = "Hwigoat The Next 1.3.2 / Servo Acceptance"
@@ -49,11 +51,18 @@ def wait(process, predicate, label, timeout=65):
     raise RuntimeError(f"Timed out: {label}")
 
 
-def proof(exe, profile, evidence):
+def proof(exe, profile, evidence, mode=None):
+    profile = Path(tempfile.mkdtemp(prefix="session-", dir=profile))
+    name = mode or "naver-gate"
+    cases = (mode,) if mode else ("control", "naver", "back", "search")
     out = profile / "typed-stdout.log"
-    env = dict(os.environ, HWIGOAT_TYPED_EVIDENCE=str(evidence))
+    env = dict(os.environ, HWIGOAT_TYPED_EVIDENCE=str(evidence), APPDATA=str(profile),
+               LOCALAPPDATA=str(profile), USERPROFILE=str(profile))
+    flags = [str(exe), "--ci-typed-https-proof"]
+    if mode:
+        flags.append("--local-search-control" if mode == "synthetic" else "--alternative-search-control")
     with out.open("wb") as stdout, (profile / "typed-stderr.log").open("wb") as stderr:
-        process = subprocess.Popen([str(exe), "--ci-typed-https-proof"], stdout=stdout, stderr=stderr, cwd=profile, env=env)
+        process = subprocess.Popen(flags, stdout=stdout, stderr=stderr, cwd=profile, env=env)
 
         def find_controls():
             found = []
@@ -89,30 +98,36 @@ def proof(exe, profile, evidence):
 
         try:
             host, edit, back, forward = wait(process, find_controls, "visible native address controls")
-            type_address(edit, "example.com")
-            enter(edit)
-            presented("control", "https://example.com/")
-            type_address(edit, "naver.com")
-            enter(edit)
-            presented("naver", "https://www.naver.com/")
-            wait(process, lambda: user.IsWindowEnabled(back), "Back enabled")
-            send(back, 0x00F5)  # BM_CLICK: actual Back control, not direct go_back()
-            presented("back", "https://example.com/")
-            wait(process, lambda: user.IsWindowEnabled(forward), "Forward enabled after Back")
-            # Check the guard independently, then start from a fresh edit buffer.
-            # Synthetic WM_IME messages do not constitute an actual Korean IME session.
-            send(edit, 0x010D)  # WM_IME_STARTCOMPOSITION
-            enter(edit)
-            wait(process, lambda: "HWIGOAT_TYPED_IME ENTER_LEFT_TO_COMPOSITION" in out.read_text(encoding="utf-8", errors="replace"),
-                 "Enter left to active IME composition", timeout=5)
-            assert not any("case=search" in x for x in markers())
-            send(edit, 0x010E)  # WM_IME_ENDCOMPOSITION
-            type_address(edit, "청주 날씨")
-            enter(edit)
-            wait(process, lambda: "HWIGOAT_TYPED_DIAG SUBMITTED target=4 from=13" in out.read_text(encoding="utf-8", errors="replace"),
-                 "Korean address text submitted as a search", timeout=6)
-            presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8")
-            for case in ("control", "naver", "back", "search"):
+            if mode:
+                type_address(edit, "청주 날씨")
+                enter(edit)
+                root = "https://hwigoat-test.invalid/search" if mode == "synthetic" else "https://lite.duckduckgo.com/lite/"
+                presented(mode, f"{root}?{urlencode({'q':'청주 날씨'})}")
+            else:
+                type_address(edit, "example.com")
+                enter(edit)
+                presented("control", "https://example.com/")
+                type_address(edit, "naver.com")
+                enter(edit)
+                presented("naver", "https://www.naver.com/")
+                wait(process, lambda: user.IsWindowEnabled(back), "Back enabled")
+                send(back, 0x00F5)  # BM_CLICK: actual Back control, not direct go_back()
+                presented("back", "https://example.com/")
+                wait(process, lambda: user.IsWindowEnabled(forward), "Forward enabled after Back")
+                # Check the guard independently, then start from a fresh edit buffer.
+                # Synthetic WM_IME messages do not constitute an actual Korean IME session.
+                send(edit, 0x010D)  # WM_IME_STARTCOMPOSITION
+                enter(edit)
+                wait(process, lambda: "HWIGOAT_TYPED_IME ENTER_LEFT_TO_COMPOSITION" in out.read_text(encoding="utf-8", errors="replace"),
+                     "Enter left to active IME composition", timeout=5)
+                assert not any("case=search" in x for x in markers())
+                send(edit, 0x010E)  # WM_IME_ENDCOMPOSITION
+                type_address(edit, "청주 날씨")
+                enter(edit)
+                wait(process, lambda: "HWIGOAT_TYPED_DIAG SUBMITTED target=4 from=13" in out.read_text(encoding="utf-8", errors="replace"),
+                     "Korean address text submitted as a search", timeout=6)
+                presented("search", "https://search.naver.com/search.naver?query=%EC%B2%AD%EC%A3%BC+%EB%82%A0%EC%94%A8")
+            for case in cases:
                 assert (evidence / f"{case}-servo-content.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), case
             if not user.PostMessageW(host, 0x0010, 0, 0):
                 raise RuntimeError("Could not close the owned proof window")
@@ -122,16 +137,32 @@ def proof(exe, profile, evidence):
                 process.kill()
                 process.wait(10)
             output = markers()
-            (evidence / "typed-results.txt").write_text("\n".join(output) + "\n", encoding="utf-8")
+            (evidence / f"{name}-typed-results.txt").write_text("\n".join(output) + "\n", encoding="utf-8")
             for line in output:
                 print(line, flush=True)
             for line in out.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith(("HWIGOAT_TYPED_DIAG ", "HWIGOAT_TYPED_IME ")):
                     print(line, flush=True)
 
-    expected = [(kind, f"case={case}") for case in ("control","naver","back","search") for kind in ("PIXELS","PRESENTED")]
+    expected = [(kind, f"case={case}") for case in cases for kind in ("PIXELS","PRESENTED")]
     assert [tuple(line.split()[1:3]) for line in output] == expected, "Four ordered DOM and raster cases required"
 
 
 if __name__ == "__main__":
-    proof(*[Path(a).resolve(strict=True) for a in sys.argv[1:]])
+    launch = [Path(a).resolve(strict=True) for a in sys.argv[1:]]
+    verdicts = []
+    blockers = []
+    for mode in (None, "synthetic", "alternative"):
+        name = mode or "naver-gate"
+        try:
+            proof(*launch, mode=mode)
+            verdicts.append(f"{name}: passed")
+        except (RuntimeError, AssertionError, OSError) as error:
+            verdicts.append(f"{name}: failed ({error})")
+            if mode != "alternative":
+                blockers.append(name)
+    result = "\n".join(verdicts) + "\n"
+    (launch[2] / "gate-summary.txt").write_text(result, encoding="utf-8")
+    print(result, flush=True)
+    if blockers:
+        raise RuntimeError(f"Required proof failed: {', '.join(blockers)}")
