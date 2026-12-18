@@ -129,6 +129,15 @@ try {
   $agent=Join-Path $legacy "update-agent-$old.exe"
   if ((Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputs[$Tag][1]) {throw 'Stock updater changed during install'}
   $oldHash=(Get-FileHash -LiteralPath $legacyExe).Hash
+  # This extra probe only reads exact stock evidence; it neither writes a
+  # receipt nor makes the original updater accept a fixture signer.
+  if ($Tag -cne 'v261211_1.2.6') {
+    Push-Location (Resolve-Path "$PSScriptRoot/../..").Path
+    try {
+      go run ./next-update/test-fixtures/verify-early-admission.go $old
+      Native 'Observe authenticated receipt/agent of known stock'
+    } finally { Pop-Location }
+  }
   if (Test-Path $pending) {throw 'Stock install had a pending update before the explicit check'}
   # The browser adopted the real upgrade modes in the 1.2.3 build chain.
   $upgradeMode=$Tag -notin @('v1.0.3','v1.1.2')

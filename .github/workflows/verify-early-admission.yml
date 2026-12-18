@@ -1,0 +1,19 @@
+name: Stock early numbered install admission evidence (no publishing)
+on:
+  push:
+    branches: [verify/legacy-early-admission]
+permissions:
+  contents: read
+jobs:
+  windows-stock:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        starting-tag: ['v1.0.3', 'v1.1.2', 'v1.2.4', 'v1.2.6', 'v261208_1.2.6b', 'v261211_1.2.6']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: ./next-update/test-fixtures/verify-stock-early-ota.ps1 -Tag '${{ matrix.starting-tag }}'
