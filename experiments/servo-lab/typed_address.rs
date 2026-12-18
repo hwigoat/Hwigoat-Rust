@@ -122,9 +122,9 @@ struct Chrome {
 impl Chrome {
     fn new(host: &Window, waker: &Waker) -> Self {
         let host = hwnd(host);
-        let control = |ex, class, text, style, id| {
+        let control = |ex: u32, class: &str, text: &str, style: u32, id: usize| {
             let h = unsafe { CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(),
-                0x50000000 | style, 0, 0, 0, 0, host, id as isize, 0, std::ptr::null_mut()) };
+                0x50000000_u32 | style, 0, 0, 0, 0, host, id as isize, 0, std::ptr::null_mut()) };
             assert_ne!(h, 0, "create trusted native toolbar");
             unsafe { SendMessageW(h, WM_SETFONT, GetStockObject(17) as usize, 1); }
             h
