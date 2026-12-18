@@ -1,0 +1,28 @@
+name: Isolated owner recovery decision verification (not a release)
+on:
+  push:
+    branches: [verify/next-owner-recovery-decision]
+permissions:
+  contents: read
+jobs:
+  verifier:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Read-only operator recovery decision and normal update regressions
+        run: go test -count=1 -v ./next-update
