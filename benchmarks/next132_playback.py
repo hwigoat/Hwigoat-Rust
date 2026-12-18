@@ -1,0 +1,269 @@
+"""Compare real WebView2 app entries. No browser flags, CDP, remote sites or recordings."""
+from contextlib import contextmanager
+import ctypes as C
+from ctypes import wintypes as W
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import statistics
+import subprocess as sp
+import sys
+import tempfile
+import time
+from zipfile import ZipFile
+
+import imageio_ffmpeg
+from compare import Windows, bind, MIB
+from compare_video import encode, serve, trial
+
+BASE_SHA = "91f1d3b6abdccf547ae8ea722d735501d7af92c77b4698b75c3826a4666cf493"
+BASE_EXE_SHA = "6f12544097c7757baf7982f1a8f5d3dd02aad4a91750ebe0e67a6d7e6fb1fd8d"
+BASE_URL = "https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.1c/Hwigoat-The-Next-1.3.1c-Windows-x64.zip"
+NEXT = "HwigoatTheNext132PublicBeta"
+BASE = "HwigoatTheNext131WebView2"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def baseline(root):
+    archive = root / "baseline.zip"
+    sp.run(["curl.exe", "--proto", "=https", "--proto-redir", "=https", "-fLsS",
+            "--max-time", "60", "--retry", "2", "-o", str(archive), BASE_URL], check=True, timeout=185)
+    assert digest(archive.read_bytes()) == BASE_SHA, "1.3.1c published archive did not match"
+    with ZipFile(archive) as z:
+        candidates = [x for x in z.infolist() if x.filename.lower().endswith(".exe") and x.file_size < 12 << 20]
+        matches = [b for i in candidates if digest(b := z.read(i)) == BASE_EXE_SHA]
+        assert len(matches) == 1, "expected exactly one matching published 1.3.1c executable"
+        path = root / "baseline-1.3.1c.exe"
+        path.write_bytes(matches[0])
+    return path
+
+
+def record(path, **row):
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print("RESULT", json.dumps({k: v for k, v in row.items() if k != "samples"}, ensure_ascii=False), flush=True)
+
+
+def expect(q, predicate, *, after=0, seconds=10):
+    deadline = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = q.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        if last.get("type") in ("media_error", "play_error"):
+            raise RuntimeError(f"fixture failed: {last}")
+        if last["wall"] >= after and predicate(last):
+            return last
+    raise RuntimeError(f"fixture condition timed out; last sample: {last}")
+
+
+@contextmanager
+def ordinary_browser(win, exe, directory, url):
+    profile = directory / NEXT / "session.json"
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({
+        "windows": [{"active": 0, "tabs": [
+            {"title": "Ordinary video", "url": url},
+            {"title": "Quiet tab", "url": url + "/quiet"},
+        ]}],
+        "auto_update": False, "auto_release": False,
+    }), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HWIGOAT_", "WEBVIEW2_"))}
+    env["LOCALAPPDATA"] = str(directory)
+    app = sp.Popen([str(exe)], cwd=exe.parent, env=env)
+    hwnd = None
+    try:
+        hwnd = win.get_window(app)
+        win.focus(hwnd, app)
+        yield app, hwnd
+    finally:
+        if hwnd and app.poll() is None:
+            win.message(hwnd, 0x10, 0, 0)
+        try:
+            assert app.wait(20) == 0, "real browser did not close cleanly"
+        except sp.TimeoutExpired:
+            app.terminate()
+            app.wait(5)
+            raise
+
+
+def click(win, hwnd):
+    u = C.WinDLL("user32")
+    cursor = bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)
+    mouse = bind(u, "mouse_event", None, W.DWORD, W.DWORD, W.DWORD, W.DWORD, C.c_size_t)
+    for _ in range(35):
+        assert win.foreground() == hwnd
+        rect = W.RECT()
+        assert win.rect(hwnd, C.byref(rect))
+        dc = win.dc(None)
+        assert dc
+        try:
+            x = (rect.right + rect.left) // 2
+            point = next(((x, y) for y in range((rect.bottom+rect.top)//2, rect.bottom, 8)
+                          if all(win.pixel(dc, x+dx, y+dy) == 0xd313e9
+                                 for dx, dy in ((0,0),(-3,0),(3,0),(0,-3),(0,3)))), None)
+        finally:
+            win.release_dc(None, dc)
+        if point:
+            assert cursor(*point)
+            mouse(2, 0, 0, 0, 0)
+            mouse(4, 0, 0, 0, 0)
+            return
+        time.sleep(.18)
+    raise RuntimeError("visible media control not located")
+
+
+def overlay_windows(win, app, main, width, height):
+    # Inspect only windows that are attributable to this fixture's browser process tree.
+    _, _, tree = win.private_bytes(app.pid, "webview2", details=True)
+    pids = {p["pid"] for p in tree}
+    output = []
+    class_name = bind(C.WinDLL("user32"), "GetClassNameW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
+
+    @win.callback
+    def visit(hwnd, _):
+        pid = W.DWORD()
+        win.pid(hwnd, C.byref(pid))
+        if hwnd != main and pid.value in pids and win.visible(hwnd):
+            r = W.RECT()
+            cls = C.create_unicode_buffer(256)
+            if win.rect(hwnd, C.byref(r)) and class_name(hwnd, cls, len(cls)):
+                w,h = r.right-r.left, r.bottom-r.top
+                if w >= width*.6 and h >= height*.6 and w <= width*2.0+80 and h <= height*2.0+80:
+                    output.append({"hwnd": hwnd, "class": cls.value, "width": w, "height": h})
+        return True
+    win.enum(visit, 0)
+    return output
+
+
+def verify_media(win, exe, root, output, stream):
+    page = Path(__file__).with_name("next132-player.html").read_bytes()
+    with serve(stream, "h264", page=page, with_quiet=True) as (url,q), (
+        ordinary_browser(win, exe, root / "media", url)
+    ) as (app, hwnd):
+        click(win, hwnd)
+        start = expect(q, lambda r: r.get("type") == "play")
+        assert start["trusted"]
+        foreground = expect(q, lambda r: r.get("type") == "sample" and r["clock"] > 1.1 and r["frames"] > 20)
+        assert foreground["peak"] > .002 and foreground["context"] == "running" and foreground.get("audioDecoded",0) > 0
+        record(output, gate="foreground-media", sample=foreground)
+        before = {x["hwnd"] for x in overlay_windows(win, app, hwnd, 320, 180)}
+
+        click(win, hwnd)
+        pip = expect(q, lambda r: r.get("type") in ("pip_enter", "pip_error"))
+        assert pip["trusted"]
+        record(output, gate="picture-in-picture-request", sample=pip)
+        media_id = foreground["id"]
+        native = []
+        if pip["type"] == "pip_enter":
+            assert pip["pip"] and pip.get("width",0)>0 and pip.get("height",0)>0
+            native = [x for x in overlay_windows(win, app, hwnd, pip["width"], pip["height"]) if x["hwnd"] not in before]
+            record(output, gate="attributable-pip-window", matches=native)
+
+        # Move to a separately restored local tab with a real keyboard shortcut.
+        win.focus(hwnd, app)
+        since = time.monotonic()
+        win.ctrl(hwnd, 0x09)  # Ctrl+Tab, same keyboard path as user.
+        expect(q, lambda r: r.get("quiet") is True, after=since)
+        hidden = expect(q, lambda r: r.get("type") == "sample" and r["hidden"] and r["id"]==media_id
+                        and r["clock"] > foreground["clock"]+1.8, after=since)
+        assert not hidden["paused"] and hidden["peak"]>.002 and hidden["context"]=="running"
+        assert hidden.get("audioDecoded",0)>foreground["audioDecoded"]
+        record(output, gate="background-audio-decode-and-graph", sample=hidden)
+        if pip["type"] == "pip_enter":
+            assert hidden["pip"] and hidden["frames"]>pip["frames"], "PiP did not keep presenting frames in background"
+            record(output, gate="picture-in-picture-background-render", sample=hidden)
+
+        since = time.monotonic()
+        win.show(hwnd, 6)
+        iconic = bind(C.WinDLL("user32"),"IsIconic",W.BOOL,W.HWND)
+        assert iconic(hwnd), "Browser did not minimize"
+        minimized = expect(q, lambda r: r.get("type") == "sample" and r["hidden"] and r["id"]==media_id
+                           and r["clock"] > hidden["clock"]+1.8, after=since)
+        assert not minimized["paused"] and minimized["peak"]>.002 and minimized["context"]=="running"
+        assert minimized.get("audioDecoded",0)>hidden["audioDecoded"]
+        record(output, gate="minimized-audio-decode-and-graph", sample=minimized)
+
+        win.focus(hwnd, app)
+        since = time.monotonic()
+        win.ctrl(hwnd,0x09)
+        restored=expect(q, lambda r:r.get("type")=="sample" and not r["hidden"] and r["id"]==media_id
+                        and r["clock"]>minimized["clock"]+.4, after=since)
+        assert not restored["paused"] and restored["peak"]>.002
+        record(output,gate="restored-media",sample=restored)
+        if pip["type"] == "pip_enter":
+            click(win, hwnd)
+            end=expect(q,lambda r:r.get("type") in ("pip_exit","pip_error"))
+            assert end["type"]=="pip_exit" and end["trusted"] and not end["pip"],end
+            record(output,gate="picture-in-picture-exit",sample=end)
+        if not native:
+            raise RuntimeError("native PiP window unavailable or not attributable; inspect request result")
+
+
+def ram(win, exe, root, output, stream):
+    base = baseline(root)
+    record(output, gate="memory-sources", baseline_exe=BASE_EXE_SHA, baseline_zip=BASE_SHA,
+           candidate_exe=digest(exe.read_bytes()), stream=digest(stream), codec="VP9", dimensions="1280x720", fps=30)
+    groups = {"1.3.1c": [], "1.3.2-beta": []}
+    failures = []
+    for n in range(1,4):
+        pair = [("1.3.1c", base, BASE), ("1.3.2-beta", exe, NEXT)]
+        if n % 2 == 0:
+            pair.reverse()
+        for lane, path, profile in pair:
+            row = dict(lane=lane, codec="vp9", repeat=n, samples=[])
+            try:
+                with serve(stream, "vp9") as (url, events):
+                    trial(win, path, root / f"{lane}-{n}", url, events, row, profile_dir=profile)
+                private = statistics.median(s["private_bytes"] for s in row["samples"])/MIB
+                working = statistics.median(sum(p["working_set"] for p in s["processes"]) for s in row["samples"])/MIB
+                groups[lane].append((private, working))
+                record(output, gate="ram-trial", med_private_mib=private, summed_working_set_mib=working, **row)
+            except Exception as error:
+                failures.append(f"{lane} #{n}: {type(error).__name__}: {error}")
+                record(output, gate="ram-invalid", issue=failures[-1], **row)
+            time.sleep(2)
+    if failures or not all(len(g)==3 for g in groups.values()):
+        raise RuntimeError("No comparable memory result: " + "; ".join(failures))
+    old, new = (statistics.median(x[0] for x in groups[k]) for k in ("1.3.1c", "1.3.2-beta"))
+    record(output, gate="ram-valid", baseline_private_mib=old, beta_private_mib=new,
+           private_pct_change=(new/old-1)*100, trial_medians=groups,
+           note="Same runner, six process-tree samples per trial at proven playback; working sets may include shared pages.")
+
+
+def main(exe, outdir):
+    outdir.mkdir(parents=True, exist_ok=True)
+    output = outdir / "playback.jsonl"
+    assert not output.exists()
+    with tempfile.TemporaryDirectory(prefix="hwigoat-playback-", ignore_cleanup_errors=True) as name:
+        root=Path(name)
+        win=Windows()
+        errors=[]
+        mode = sys.argv[3]
+        try:
+            if mode == "media":
+                h264 = root / "h264.mp4"
+                encode(h264, "h264")
+                mp4 = root / "av.mp4"
+                sp.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v","error","-nostdin","-i",str(h264),
+                        "-f","lavfi","-i","sine=frequency=440:duration=30","-c:v","copy","-c:a","aac",
+                        "-t","30","-movflags","+faststart",str(mp4)],check=True,timeout=120)
+                verify_media(win,exe,root,output,mp4.read_bytes())
+            elif mode == "ram":
+                ram(win,exe,root,output,encode(root/"vp9.webm","vp9"))
+            else:
+                raise ValueError(mode)
+        except Exception as error:
+            record(output,gate="incomplete",mode=mode,reason=f"{type(error).__name__}: {error}")
+            raise
+
+
+if __name__=="__main__":
+    main(Path(sys.argv[1]).resolve(strict=True),Path(sys.argv[2]))

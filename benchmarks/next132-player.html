@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8"><title>Ordinary WebView2 media fixture</title>
+<style>
+html,body{margin:0;background:#171717}
+video{width:100vw;height:100vh;object-fit:contain}
+button{position:fixed;inset:42% 41% auto;height:16vh;background:#e913d3;color:black;border:0}
+</style>
+<video playsinline preload="auto"></video><button type="button">Play loopback video</button>
+<script>
+'use strict';
+const v=document.querySelector('video'), b=document.querySelector('button');
+const id=crypto.randomUUID();
+let graph, analyser, buffer, frames=0;
+function report(type, extra={}){
+ let peak=0;
+ if(analyser){analyser.getFloatTimeDomainData(buffer);for(const x of buffer)peak=Math.max(peak,Math.abs(x));}
+ const el=document.pictureInPictureElement;
+ fetch(location.pathname+'/sample',{method:'POST',body:JSON.stringify({
+  type,id,peak,clock:v.currentTime,frames,hidden:document.hidden,paused:v.paused,
+  ready:v.readyState, pip:el===v, pipEnabled:document.pictureInPictureEnabled===true,
+  context:graph?.state,audioDecoded:v.webkitAudioDecodedByteCount,...extra})}).catch(()=>{});
+}
+function frame(_,f){frames=f.presentedFrames;v.requestVideoFrameCallback(frame);}
+v.requestVideoFrameCallback(frame);
+v.addEventListener('error',()=>report('media_error',{error:v.error?.message||'Media error'}));
+v.addEventListener('loadedmetadata',()=>report('ready'));
+v.addEventListener('enterpictureinpicture',e=>report('pip_enter_event',{
+ width:e.pictureInPictureWindow.width,height:e.pictureInPictureWindow.height
+}));
+v.addEventListener('leavepictureinpicture',()=>report('pip_leave_event'));
+v.src=location.pathname+'/stream';
+b.onclick=async()=>{
+ const trusted=navigator.userActivation.isActive;
+ if(!graph){
+  try{
+   graph=new AudioContext();analyser=graph.createAnalyser();
+   buffer=new Float32Array(analyser.fftSize);
+   graph.createMediaElementSource(v).connect(analyser).connect(graph.destination);
+   const audio=graph.resume(),play=v.play();await Promise.all([audio,play]);
+   b.textContent='Toggle picture-in-picture';
+   report('play',{trusted});
+  }catch(e){report('play_error',{trusted,error:e.name+': '+e.message});}
+  return;
+ }
+ if(document.pictureInPictureElement){
+  try{await document.exitPictureInPicture();report('pip_exit',{trusted});}
+  catch(e){report('pip_error',{trusted,error:e.name+': '+e.message});}
+  return;
+ }
+ try{
+  const w=await v.requestPictureInPicture();
+  report('pip_enter',{trusted,width:w.width,height:w.height});
+ }catch(e){report('pip_error',{trusted,error:e.name+': '+e.message});}
+};
+setInterval(()=>report('sample'),350);
+</script>

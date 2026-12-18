@@ -80,7 +80,8 @@ def byte_range(header, size):
 
 
 @contextmanager
-def serve(data, codec):
+def serve(data, codec, *, page=None, with_quiet=False):
+    player = PAGE if page is None else page
     prefix = "/" + secrets.token_hex(16)
     events = queue.Queue()
 
@@ -90,7 +91,10 @@ def serve(data, codec):
 
         def do_GET(self):
             if self.path == prefix:
-                body, mime, partial = PAGE, "text/html", False
+                body, mime, partial = player, "text/html", False
+            elif with_quiet and self.path == prefix + "/quiet":
+                body, mime, partial = b"<!doctype html><title>Quiet tab</title><p>Quiet fixture</p>", "text/html", False
+                events.put({"quiet": True, "wall": time.monotonic()})
             elif self.path == prefix + "/stream":
                 body, mime, partial = data, CODECS[codec][0], "Range" in self.headers
             else:
@@ -176,11 +180,19 @@ def validate(row):
     return fps
 
 
-def trial(win, exe, directory, url, events, row):
+def trial(win, exe, directory, url, events, row, *, profile_dir=None):
     lane = row["lane"]
     cef = lane.startswith("cef-")
     engine = "cef" if cef else "webview2"
-    prepare_profile(directory, engine, url)
+    if profile_dir is None:
+        prepare_profile(directory, engine, url)
+    else:
+        profile = directory / profile_dir / "session.json"
+        profile.parent.mkdir(parents=True)
+        profile.write_text(json.dumps({
+            "windows": [{"active": 0, "tabs": [{"title": "Loopback video", "url": url}]}],
+            "auto_update": False, "auto_release": False, "future_glass": False,
+        }), encoding="utf-8")
     trace = directory / "ui.log"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
     env["LOCALAPPDATA"] = str(directory)

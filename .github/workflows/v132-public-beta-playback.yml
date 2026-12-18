@@ -1,0 +1,54 @@
+name: 1.3.2 ordinary WebView2 playback and memory evidence
+
+on:
+  push:
+    branches: [verify/1.3.2-pb-playback]
+    paths:
+      - '.github/workflows/v132-public-beta-playback.yml'
+      - 'benchmarks/**'
+      - 'browser/**'
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    name: Windows ${{ matrix.test }}
+    runs-on: windows-2022
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [media, ram]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Reuse the repository-pinned fixture encoder
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $file -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $file
+      - name: Build the real default WebView2 candidate
+        working-directory: browser
+        run: cargo build --locked --release --features next-public-beta132
+      - name: Run the selected evidence gate
+        env:
+          VERIFY_LANE: ${{ matrix.test }}
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'hwigoat-playback-evidence'
+          python -u benchmarks/next132_playback.py browser/target/release/hwigoat-rust.exe $dest $env:VERIFY_LANE
+      - name: Save text evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-132-${{ matrix.test }}-text-evidence
+          path: ${{ runner.temp }}/hwigoat-playback-evidence/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
