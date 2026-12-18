@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [media, ram]
+        test: [media] # Exact stable-vs-beta RAM comparison has two completed runs.
     defaults:
       run:
         shell: pwsh

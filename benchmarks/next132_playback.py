@@ -256,7 +256,7 @@ def overlay_pattern(win, hwnd):
 
 
 def verify_media(win, exe, root, output, stream, meter):
-    meter = meter if wasm_audio_controls(meter,output) else None
+    meter = meter if wasapi_audio_controls(meter,output) else None
     page = Path(__file__).with_name("next132-player.html").read_bytes()
     with serve(stream, "h264", page=page, with_quiet=True) as (url,q), (
         ordinary_browser(win, exe, root / "media", url)
