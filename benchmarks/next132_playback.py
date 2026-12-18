@@ -122,19 +122,32 @@ def click(win, hwnd, color=0xd313e9):
     raise RuntimeError(f"visible media control not located (owned page, expected pixel {color:06x})")
 
 
-def tab_click(win, hwnd, index):
-    # The normal HTML chrome uses 160 CSS-pixel tabs, 35px high.
-    # Coordinates are window-client-relative, scaled for the actual monitor.
+def select_neighbor(win, hwnd, next_tab):
     assert win.foreground() == hwnd
-    u = C.WinDLL("user32")
-    dpi = bind(u, "GetDpiForWindow", W.UINT, W.HWND)(hwnd)
-    assert 96 <= dpi <= 300, dpi
-    point = W.POINT(round((54 + 163 * index) * dpi / 96), round(24 * dpi / 96))
-    assert bind(u, "ClientToScreen", W.BOOL, W.HWND, C.POINTER(W.POINT))(hwnd, C.byref(point))
-    assert bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)(point.x, point.y)
-    mouse = bind(u, "mouse_event", None, W.DWORD, W.DWORD, W.DWORD, W.DWORD, C.c_size_t)
-    mouse(2, 0, 0, 0, 0)
-    mouse(4, 0, 0, 0, 0)
+    if not next_tab:
+        # The selected quiet tab has no interactive elements or handlers.
+        # Give its genuine content controller focus before sending the shortcut.
+        rect=W.RECT()
+        assert win.rect(hwnd,C.byref(rect))
+        u=C.WinDLL("user32")
+        assert bind(u,"SetCursorPos",W.BOOL,C.c_int,C.c_int)(
+            rect.left+(rect.right-rect.left)//4,rect.top+(rect.bottom-rect.top)//2)
+        mouse=bind(u,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
+        mouse(2,0,0,0,0)
+        mouse(4,0,0,0,0)
+        time.sleep(.16)
+    # Hold modifier across the asynchronous WebView2 accelerator callback.
+    # Use the extended PageUp/PageDown keys, not a rapid batched chord.
+    key=0x22 if next_tab else 0x21
+    win.keys((0x11,0,0))
+    try:
+        time.sleep(.12)
+        win.keys((key,0,1))
+        time.sleep(.16)
+        win.keys((key,0,3))
+        time.sleep(.06)
+    finally:
+        win.keys((0x11,0,2))
 
 
 def verify_quiet_pixels(win, hwnd):
@@ -271,16 +284,16 @@ def verify_media(win, exe, root, output, stream, meter):
         record(output, gate="foreground-media", sample=foreground)
         media_id = foreground["id"]
         since = time.monotonic()
-        tab_click(win, hwnd, 1)
+        select_neighbor(win, hwnd, True)
         expect(q, lambda r: r.get("quiet") is True, after=since)
         verify_quiet_pixels(win,hwnd)
         wait_audio_interval(output,meter,app.pid,"background-audio")
         reenter=time.monotonic()
-        tab_click(win,hwnd,0)
+        select_neighbor(win, hwnd, False)
         click(win,hwnd,0x42dd66)
         restored=restored_sample(q,foreground,reenter,"background-audio-clock-and-decode",output)
 
-        tab_click(win,hwnd,1)
+        select_neighbor(win, hwnd, True)
         verify_quiet_pixels(win,hwnd)
         win.show(hwnd,6)
         iconic = bind(C.WinDLL("user32"),"IsIconic",W.BOOL,W.HWND)
@@ -290,7 +303,7 @@ def verify_media(win, exe, root, output, stream, meter):
         assert not iconic(hwnd)
         verify_quiet_pixels(win,hwnd)
         reenter=time.monotonic()
-        tab_click(win,hwnd,0)
+        select_neighbor(win, hwnd, False)
         click(win,hwnd,0x42dd66)
         restored_sample(q,restored,reenter,"minimized-audio-clock-and-decode",output)
 
@@ -308,7 +321,7 @@ def verify_media(win, exe, root, output, stream, meter):
         # different local page's distinctive pixels to prove the second tab became active.
         win.focus(hwnd, app)
         since=time.monotonic()
-        tab_click(win,hwnd,1)
+        select_neighbor(win, hwnd, True)
         # Real quiet-tab pixels are confirmed below using its chosen background.
         verify_quiet_pixels(win,hwnd)
         overlay = native[0]["hwnd"]
@@ -320,7 +333,7 @@ def verify_media(win, exe, root, output, stream, meter):
         assert len(common)>=12 and change>=3 and len(set(first.values()))>=4, (len(common),change)
         record(output,gate="picture-in-picture-background-render", sampled_points=len(common),changed_points=change)
         assert any(x["hwnd"]==overlay for x in overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
-        tab_click(win,hwnd,0)
+        select_neighbor(win, hwnd, False)
         click(win, hwnd)
         end=expect(q,lambda r:r.get("type") in ("pip_exit","pip_error"))
         assert end["type"]=="pip_exit" and end["trusted"] and not end["pip"],end
