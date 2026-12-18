@@ -1,0 +1,148 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const retainedStockName = "local-retained-christmas-browser-v1.exe"
+const localStockMax = 16 << 20
+
+var errLocalStockUnavailable = errors.New("exact locally retained stock recovery pair unavailable")
+
+// No legacy recovery bytes come from this updater, a network response or an
+// argument. These pins refer to already distributed/installed historical files.
+type localRecoveryPins struct { agent, browser string }
+
+func stockPins() localRecoveryPins {return localRecoveryPins{agent:shippedSetup,browser:shippedExe}}
+
+func localPlainParents(path string) error {
+	for p:=filepath.Dir(path);; p=filepath.Dir(p) {
+		if err:=plain(p,true);err!=nil{return err}
+		if p==filepath.Dir(p) {return nil}
+	}
+}
+
+func checkedLocalBytes(path,digest string) ([]byte,error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path)!=path {return nil,errLocalStockUnavailable}
+	if err:=localPlainParents(path);err!=nil{return nil,errLocalStockUnavailable}
+	st,err:=os.Lstat(path)
+	if err!=nil || linked(st) || !st.Mode().IsRegular() || st.Size()<=0 || st.Size()>localStockMax {return nil,errLocalStockUnavailable}
+	f,err:=os.Open(path)
+	if err!=nil{return nil,errLocalStockUnavailable}
+	defer f.Close()
+	now,err:=f.Stat()
+	if err!=nil || !os.SameFile(st,now) || !now.Mode().IsRegular(){return nil,errLocalStockUnavailable}
+	b,err:=io.ReadAll(io.LimitReader(f,localStockMax+1))
+	if err!=nil || int64(len(b))!=now.Size() || len(b)>localStockMax || hashBytes(b)!=digest {
+		return nil,errLocalStockUnavailable
+	}
+	return b,nil
+}
+
+func localStockAgent(root string,pins localRecoveryPins) bool {
+	_,err:=checkedLocalBytes(filepath.Join(root,"update-agent-"+stockID+".exe"),pins.agent)
+	return err==nil
+}
+
+func loadLocalStock(root string,pins localRecoveryPins) ([]byte,error) {
+	if !localStockAgent(root,pins) {return nil,errLocalStockUnavailable}
+	return checkedLocalBytes(filepath.Join(root,retainedStockName),pins.browser)
+}
+
+// Runs before the genuine maintenance install replaces an old executable or its
+// .previous backup. Capture only an exact existing local predecessor, only
+// paired with its exact existing local updater. Do not alter either source.
+func retainExistingStock(root,active string,pins localRecoveryPins) (bool,error) {
+	if !localStockAgent(root,pins) {return false,nil}
+	local:=filepath.Dir(root)
+	base:=filepath.Join(local,"Programs","Hwigoat Rust")
+	if filepath.Base(root)!="HwigoatRustSetup" || filepath.Base(active)!="Hwigoat Rust.exe" {return false,nil}
+	relative,err:=filepath.Rel(base,active)
+	if err!=nil || relative==".." || strings.HasPrefix(relative,".."+string(filepath.Separator)) {return false,nil}
+	retained:=filepath.Join(root,retainedStockName)
+	if _,err:=os.Lstat(retained);err==nil {
+		_,verified:=checkedLocalBytes(retained,pins.browser)
+		return verified==nil,nil // Never overwrite an occupied recovery path.
+	} else if !errors.Is(err,os.ErrNotExist) {return false,err}
+	var b []byte
+	for _,path:=range []string{active,active+".previous"} {
+		if candidate,err:=checkedLocalBytes(path,pins.browser);err==nil {b=candidate;break}
+	}
+	if b==nil {return false,nil}
+	t,err:=os.CreateTemp(root,".retained-stock-local-")
+	if err!=nil{return false,err}
+	defer os.Remove(t.Name())
+	n,err:=t.Write(b)
+	if err==nil && n!=len(b) {err=io.ErrShortWrite}
+	if err==nil {err=t.Sync()}
+	err=errors.Join(err,t.Close())
+	if err!=nil{return false,err}
+	if _,err=checkedLocalBytes(t.Name(),pins.browser);err!=nil{return false,err}
+	// Publish without replacing any retained file, including a competing
+	// installation or occupied path. NTFS supports the same-volume link.
+	if err:=os.Link(t.Name(),retained);err!=nil{return false,fmt.Errorf("could not preserve the exact local predecessor: %w",err)}
+	return true,nil
+}
+
+func localStableReceipt(root string) bool {
+	if recordedVersion(root)!=deploymentID {return false}
+	mode,err:=boundedUpdateRead(filepath.Join(root,modeFile),200)
+	return err==nil && string(mode)=="stable"
+}
+
+// It switches only the legacy browser EXE, not the original agent, Next slot,
+// profile, CEF installation or legacy numeric high-water receipt.
+func switchStable(root string,again bool) error {
+	unlock,err:=acquireSetupLock(filepath.Join(root,"update-agent-lock"))
+	if err!=nil{return err}
+	defer unlock()
+	gate,err:=acquireUpgradeGate()
+	if err!=nil{return err}
+	defer gate()
+	lock,err:=acquireSetupLock(root)
+	if err!=nil{return err}
+	defer lock()
+	exe,err:=standardPaths(root)
+	if err!=nil{return err}
+	if !localStableReceipt(root) || anchor(root,false)!=nil {return errors.New("signed maintenance receipt or stable mode unavailable")}
+	if err:=checkIdle(root);err!=nil{return err}
+	pins:=stockPins()
+	if again {
+		if _,err:=checkedLocalBytes(exe,pins.browser);err!=nil {return errors.New("expected exact restored browser")}
+		return fixedWrite(exe,prebuiltBinary,hashBytes(prebuiltBinary))
+	}
+	return applyLocalStock(root,exe,pins,hashBytes(prebuiltBinary))
+}
+
+func applyLocalStock(root,exe string,pins localRecoveryPins,expectedDefault string) error {
+	if _,err:=checkedLocalBytes(exe,expectedDefault);err!=nil{return errors.New("expected exact installed maintenance browser")}
+	body,err:=loadLocalStock(root,pins)
+	if err!=nil{return err}
+	return fixedWrite(exe,body,pins.browser)
+}
+
+func externalReturn(root string,again bool) {
+	if !localStableReceipt(root) || anchor(root,false)!=nil {
+		alert("현재 인증된 설치에서는 이 복구를 사용할 수 없습니다.")
+		return
+	}
+	if !again {
+		if _,err:=loadLocalStock(root,stockPins());err!=nil {
+			alert("검증할 수 있는 기존 복구 파일이 없어 현재 브라우저를 유지합니다.")
+			return
+		}
+	}
+	if !confirm(again) {return}
+	if err:=switchStable(root,again);err!=nil {
+		alert("복구되지 않았습니다. 모든 휘고트 창을 정상 종료하고, 파일이 남아 있는지 확인하세요.")
+		return
+	}
+	if err:=relaunchUpgradeBrowser();err!=nil {
+		alert("복구는 저장되었습니다. 기존 휘고트 바로가기로 다시 시작하세요.")
+	}
+}

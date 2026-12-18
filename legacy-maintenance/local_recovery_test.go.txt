@@ -1,0 +1,109 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLocalRecoveryPresenceAbsenceAndWrongPins(t *testing.T) {
+	for _,mode:=range []string{"exact","only-browser","only-agent","wrong-browser","wrong-agent","occupied","stale-after-capture"} {
+		t.Run(mode,func(t *testing.T) {
+			d:=t.TempDir()
+			root:=filepath.Join(d,"HwigoatRustSetup")
+			browser:=filepath.Join(d,"Programs","Hwigoat Rust","Hwigoat Rust.exe")
+			agent:=filepath.Join(root,"update-agent-"+stockID+".exe")
+			snapshot:=filepath.Join(root,retainedStockName)
+			user:=filepath.Join(d,"HwigoatRust","session.json")
+			receipt:=filepath.Join(root,"installed-version.txt")
+			oldB,oldA,current:=[]byte("historical browser fixture"),[]byte("historical agent fixture"),[]byte("maintenance browser fixture")
+			pins:=localRecoveryPins{hashBytes(oldA),hashBytes(oldB)}
+			write:=func(p string,b []byte){t.Helper();if e:=os.MkdirAll(filepath.Dir(p),0700);e!=nil{t.Fatal(e)};if e:=os.WriteFile(p,b,0600);e!=nil{t.Fatal(e)}}
+			expect:=func(p string,b []byte){t.Helper();g,e:=os.ReadFile(p);if e!=nil||!bytes.Equal(g,b){t.Fatal(filepath.Base(p),e)}}
+			write(browser,current)
+			write(user,[]byte("profile retained"))
+			write(receipt,[]byte("1.2.8"))
+			if mode!="only-agent"{
+				b:=oldB
+				if mode=="wrong-browser"{b=[]byte("altered existing predecessor")}
+				write(browser+".previous",b)
+			}
+			if mode!="only-browser"{
+				b:=oldA
+				if mode=="wrong-agent"{b=[]byte("altered existing agent")}
+				write(agent,b)
+			}
+			if mode=="occupied"{write(snapshot,[]byte("never overwrite occupied recovery path"))}
+			kept,e:=retainExistingStock(root,browser,pins)
+			wantKeep:=mode=="exact"||mode=="stale-after-capture"
+			if e!=nil||kept!=wantKeep{t.Fatalf("capture=%v err=%v",kept,e)}
+			if wantKeep{
+				expect(snapshot,oldB)
+				expect(browser+".previous",oldB)
+				// Normal maintenance replaces the legacy .previous backup; the
+				// separately retained local copy must still verify on its own.
+				write(browser+".previous",[]byte("ordinary next backup"))
+			}else if mode=="occupied"{
+				expect(snapshot,[]byte("never overwrite occupied recovery path"))
+			}else if _,e:=os.Lstat(snapshot);!os.IsNotExist(e){t.Fatal("declined capture left a file")}
+			if mode=="stale-after-capture"{write(agent,[]byte("damaged since capture"))}
+			e=applyLocalStock(root,browser,pins,hashBytes(current))
+			if mode=="exact"{
+				if e!=nil{t.Fatal(e)}
+				expect(browser,oldB)
+				expect(agent,oldA)
+			}else{
+				if e==nil{t.Fatal("unexpected recovery")}
+				expect(browser,current)
+			}
+			expect(user,[]byte("profile retained"))
+			expect(receipt,[]byte("1.2.8"))
+		})
+	}
+}
+
+func TestLocalRecoveryRejectsIndirectFiles(t *testing.T){
+	d:=t.TempDir()
+	source:=filepath.Join(d,"source.exe")
+	link:=filepath.Join(d,"link.exe")
+	body:=[]byte("expected file fixture")
+	if e:=os.WriteFile(source,body,0600);e!=nil{t.Fatal(e)}
+	if e:=os.Symlink(source,link);e!=nil{t.Skipf("native symlink unavailable: %v",e)}
+	if _,e:=checkedLocalBytes(link,hashBytes(body));e==nil{t.Fatal("followed an indirect recovery executable")}
+}
+
+func TestExactStockPairAndNotEmbedded(t *testing.T) {
+	p:=os.Getenv("LOCAL_STOCK_TEST_EXE")
+	q:=os.Getenv("LOCAL_VARIANT_TEST_EXE")
+	if p==""||q=="" {t.Skip("immutable public fixture and compiled no-embed variant required")}
+	original,e:=os.ReadFile(p);if e!=nil{t.Fatal(e)}
+	pins:=stockPins()
+	const offset=6384704
+	const size=2037760
+	if len(original)<offset+size || hashBytes(original)!=pins.agent{t.Fatal("wrong published original Setup")}
+	old:=original[offset:offset+size]
+	if hashBytes(old)!=pins.browser{t.Fatal("wrong exact embedded historical browser fixture")}
+	candidate,e:=os.ReadFile(q);if e!=nil{t.Fatal(e)}
+	if bytes.Contains(candidate,original)||bytes.Contains(candidate,old){t.Fatal("historical executable redistributed inside the maintenance installer")}
+
+	d:=t.TempDir()
+	root:=filepath.Join(d,"HwigoatRustSetup")
+	exe:=filepath.Join(d,"Programs","Hwigoat Rust","Hwigoat Rust.exe")
+	agent:=filepath.Join(root,"update-agent-"+stockID+".exe")
+	for _,dir:=range []string{root,filepath.Dir(exe)}{if e:=os.MkdirAll(dir,0700);e!=nil{t.Fatal(e)}}
+	write:=func(p string,b []byte){t.Helper();if e:=os.WriteFile(p,b,0600);e!=nil{t.Fatal(e)}}
+	read:=func(p string)[]byte{t.Helper();b,e:=os.ReadFile(p);if e!=nil{t.Fatal(e)};return b}
+	current:=[]byte("only a disposable replacement slot")
+	receipt:=filepath.Join(root,"installed-version.txt")
+	write(agent,original)
+	write(exe+".previous",old)
+	write(exe,current)
+	write(receipt,[]byte("1.2.8"))
+	if kept,e:=retainExistingStock(root,exe,pins);e!=nil||!kept{t.Fatal("did not retain the actual pinned local pair",e)}
+	if e:=os.Remove(exe+".previous");e!=nil{t.Fatal(e)}
+	if e:=applyLocalStock(root,exe,pins,hashBytes(current));e!=nil{t.Fatal(e)}
+	if !bytes.Equal(read(exe),old)||!bytes.Equal(read(agent),original)||string(read(receipt))!="1.2.8"{
+		t.Fatal("local restoration changed the retained updater or the high-water legacy receipt")
+	}
+}
