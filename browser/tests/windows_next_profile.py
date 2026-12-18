@@ -77,7 +77,7 @@ def close_window(process):
         raise RuntimeError("WM_CLOSE was posted but the browser did not exit") from exc
 
 
-def verify(exe):
+def verify(exe, next_profile="HwigoatTheNext131WebView2", version="1.3.1"):
     visits = []
     lock = threading.Lock()
 
@@ -102,7 +102,7 @@ def verify(exe):
             try:
                 base = Path(tmp)
                 source = base / "HwigoatRust-Cef-1.3.0-PublicBeta" / "browser.json"
-                dest = base / "HwigoatTheNext131WebView2" / "session.json"
+                dest = base / next_profile / "session.json"
                 legacy = base / "HwigoatRust" / "session.json"
                 marker = base / "launch.ok"
                 for file in (source, legacy):
@@ -132,7 +132,7 @@ def verify(exe):
                         visits.clear()
                     process = subprocess.Popen([str(exe), *flags], env=env)
                     try:
-                        wait(lambda: marker.exists() and "version=1.3.1" in
+                        wait(lambda: marker.exists() and f"version={version}" in
                              marker.read_text(encoding="utf-8"), process, "normal startup marker")
                         def reached_selected():
                             with lock:
@@ -166,4 +166,4 @@ def verify(exe):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]).resolve(strict=True))
+    verify(Path(sys.argv[1]).resolve(strict=True), *sys.argv[2:])
