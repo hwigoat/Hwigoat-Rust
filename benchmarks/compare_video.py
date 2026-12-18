@@ -93,7 +93,7 @@ def serve(data, codec, *, page=None, with_quiet=False):
             if self.path == prefix:
                 body, mime, partial = player, "text/html", False
             elif with_quiet and self.path == prefix + "/quiet":
-                body, mime, partial = b"<!doctype html><title>Quiet tab</title><p>Quiet fixture</p>", "text/html", False
+                body, mime, partial = b"<!doctype html><title>Quiet tab</title><style>html{background:#447788}</style><p>Quiet fixture</p>", "text/html", False
                 events.put({"quiet": True, "wall": time.monotonic()})
             elif self.path == prefix + "/stream":
                 body, mime, partial = data, CODECS[codec][0], "Range" in self.headers

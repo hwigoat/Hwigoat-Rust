@@ -120,6 +120,41 @@ def click(win, hwnd):
     raise RuntimeError("visible media control not located")
 
 
+def tab_click(win, hwnd, index):
+    # The normal HTML chrome uses 160 CSS-pixel tabs, 35px high.
+    # Coordinates are window-client-relative, scaled for the actual monitor.
+    assert win.foreground() == hwnd
+    u = C.WinDLL("user32")
+    dpi = bind(u, "GetDpiForWindow", W.UINT, W.HWND)(hwnd)
+    assert 96 <= dpi <= 300, dpi
+    point = W.POINT(round((54 + 163 * index) * dpi / 96), round(24 * dpi / 96))
+    assert bind(u, "ClientToScreen", W.BOOL, W.HWND, C.POINTER(W.POINT))(hwnd, C.byref(point))
+    assert bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)(point.x, point.y)
+    mouse = bind(u, "mouse_event", None, W.DWORD, W.DWORD, W.DWORD, W.DWORD, C.c_size_t)
+    mouse(2, 0, 0, 0, 0)
+    mouse(4, 0, 0, 0, 0)
+
+
+def verify_quiet_pixels(win, hwnd):
+    for _ in range(50):
+        assert win.foreground() == hwnd
+        rect = W.RECT()
+        assert win.rect(hwnd, C.byref(rect))
+        dc = win.dc(None)
+        assert dc
+        try:
+            # Sample the owned window's content well away from the PiP overlay.
+            x = rect.left + (rect.right-rect.left)//4
+            y = rect.top + (rect.bottom-rect.top)//2
+            if all(win.pixel(dc,x+dx,y+dy)==0x887744
+                   for dx,dy in ((0,0),(12,0),(0,12),(-12,0),(0,-12))):
+                return
+        finally:
+            win.release_dc(None,dc)
+        time.sleep(.12)
+    raise RuntimeError("quiet tab content not visible")
+
+
 def overlay_windows(win, app, main, width, height):
     # Inspect only windows that are attributable to this fixture's browser process tree.
     _, _, tree = win.private_bytes(app.pid, "webview2", details=True)
@@ -154,32 +189,15 @@ def verify_media(win, exe, root, output, stream):
         foreground = expect(q, lambda r: r.get("type") == "sample" and r["clock"] > 1.1 and r["frames"] > 20)
         assert foreground["peak"] > .002 and foreground["context"] == "running" and foreground.get("audioDecoded",0) > 0
         record(output, gate="foreground-media", sample=foreground)
-        before = {x["hwnd"] for x in overlay_windows(win, app, hwnd, 320, 180)}
-
-        click(win, hwnd)
-        pip = expect(q, lambda r: r.get("type") in ("pip_enter", "pip_error"))
-        assert pip["trusted"]
-        record(output, gate="picture-in-picture-request", sample=pip)
         media_id = foreground["id"]
-        native = []
-        if pip["type"] == "pip_enter":
-            assert pip["pip"] and pip.get("width",0)>0 and pip.get("height",0)>0
-            native = [x for x in overlay_windows(win, app, hwnd, pip["width"], pip["height"]) if x["hwnd"] not in before]
-            record(output, gate="attributable-pip-window", matches=native)
-
-        # Move to a separately restored local tab with a real keyboard shortcut.
-        win.focus(hwnd, app)
         since = time.monotonic()
-        win.ctrl(hwnd, 0x09)  # Ctrl+Tab, same keyboard path as user.
+        tab_click(win, hwnd, 1)
         expect(q, lambda r: r.get("quiet") is True, after=since)
         hidden = expect(q, lambda r: r.get("type") == "sample" and r["hidden"] and r["id"]==media_id
                         and r["clock"] > foreground["clock"]+1.8, after=since)
         assert not hidden["paused"] and hidden["peak"]>.002 and hidden["context"]=="running"
         assert hidden.get("audioDecoded",0)>foreground["audioDecoded"]
         record(output, gate="background-audio-decode-and-graph", sample=hidden)
-        if pip["type"] == "pip_enter":
-            assert hidden["pip"] and hidden["frames"]>pip["frames"], "PiP did not keep presenting frames in background"
-            record(output, gate="picture-in-picture-background-render", sample=hidden)
 
         since = time.monotonic()
         win.show(hwnd, 6)
@@ -193,18 +211,39 @@ def verify_media(win, exe, root, output, stream):
 
         win.focus(hwnd, app)
         since = time.monotonic()
-        win.ctrl(hwnd,0x09)
+        tab_click(win, hwnd, 0)
         restored=expect(q, lambda r:r.get("type")=="sample" and not r["hidden"] and r["id"]==media_id
                         and r["clock"]>minimized["clock"]+.4, after=since)
         assert not restored["paused"] and restored["peak"]>.002
         record(output,gate="restored-media",sample=restored)
-        if pip["type"] == "pip_enter":
-            click(win, hwnd)
-            end=expect(q,lambda r:r.get("type") in ("pip_exit","pip_error"))
-            assert end["type"]=="pip_exit" and end["trusted"] and not end["pip"],end
-            record(output,gate="picture-in-picture-exit",sample=end)
-        if not native:
-            raise RuntimeError("native PiP window unavailable or not attributable; inspect request result")
+
+        before = {x["hwnd"] for x in overlay_windows(win, app, hwnd, 260, 146)}
+        click(win, hwnd)
+        pip = expect(q, lambda r: r.get("type") in ("pip_enter", "pip_error"))
+        assert pip["trusted"]
+        record(output, gate="picture-in-picture-request", sample=pip)
+        assert pip["type"]=="pip_enter" and pip["pip"] and pip.get("width",0)>0 and pip.get("height",0)>0
+        native = [x for x in overlay_windows(win, app, hwnd, pip["width"], pip["height"]) if x["hwnd"] not in before]
+        assert native, "native PiP window unavailable or not attributable"
+        record(output, gate="attributable-pip-window", matches=native)
+
+        # The Media Element spec permits a PiP document to stay visible. Use a
+        # different local page's distinctive pixels to prove the second tab became active.
+        win.focus(hwnd, app)
+        since=time.monotonic()
+        tab_click(win,hwnd,1)
+        # Real quiet-tab pixels are confirmed below using its chosen background.
+        verify_quiet_pixels(win,hwnd)
+        active=expect(q,lambda r:r.get("type")=="sample" and r["id"]==media_id and r["pip"]
+                      and r["frames"]>pip["frames"]+18, after=since)
+        record(output,gate="picture-in-picture-background-render",sample=active)
+        assert any(x["hwnd"]==native[0]["hwnd"] for x in
+                   overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
+        tab_click(win,hwnd,0)
+        click(win, hwnd)
+        end=expect(q,lambda r:r.get("type") in ("pip_exit","pip_error"))
+        assert end["type"]=="pip_exit" and end["trusted"] and not end["pip"],end
+        record(output,gate="picture-in-picture-exit",sample=end)
 
 
 def ram(win, exe, root, output, stream):
