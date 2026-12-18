@@ -368,7 +368,7 @@ try {
     if ($DirectlyStarted -and $Proc.ExitCode -ne 0) { throw "$Label terminated with exit code $($Proc.ExitCode)" }
   }
 
-  foreach ($oldTag in @('1.3.1b','1.3.1c')) {
+  foreach ($oldTag in @('1.3.1b','1.3.1c','1.3.1_pb')) {
     $oldRoot = Join-Path $work "portable-$oldTag"
     $oldCache = Join-Path $oldRoot 'localappdata'
     $profile = Join-Path $oldCache 'HwigoatTheNext131WebView2'
@@ -376,8 +376,119 @@ try {
     $oldName = "Hwigoat-The-Next-$oldTag-Windows-x64.zip"
     $origin = 'https://github.com/hwigoat/Hwigoat-Rust/releases/download'
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/hwigoat/Hwigoat-Rust/releases/tags/$oldTag" -TimeoutSec 45
-    if ($release.tag_name -cne $oldTag -or $release.draft -or $release.prerelease) { throw 'Unexpected published portable identity' }
-    $matches = @($release.assets | Where-Object { $_.name -ceq $oldName })
+    if ($release.tag_name -cne $oldTag -or $release.draft -or [bool]$release.prerelease -ne ($oldTag -ceq '1.3.1_pb')) {
+      throw 'Unexpected published portable identity'
+    }
+    if ($oldTag -ceq '1.3.1_pb') {
+      $matches = @($release.assets | Where-Object { $_.name -cmatch '^Hwigoat-The-Next-1\.3\.1[A-Za-z0-9_-]*-Windows-x64\.zip
+    if ($matches.Count -ne 1) { throw "Missing exact released asset $oldName" }
+    $asset = $matches[0]
+    if ($asset.browser_download_url -cne "$origin/$oldTag/$oldName" -or $asset.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+      throw 'Exact portable asset did not have a trusted official digest or location'
+    }
+    $publishedSHA = @{
+      '1.3.1b'='a2e0e2d098988733e5e42c40a4a1d03b79fe6d5d11f7f79123b9f9f0b425395a'
+      '1.3.1c'='91f1d3b6abdccf547ae8ea722d735501d7af92c77b4698b75c3826a4666cf493'
+      '1.3.1_pb'='358b74a639d774b9fa93be3c90d7530f6dc14c869c9e69d6de941a8a1b17c431'
+    }
+    if ($asset.digest -cne ('sha256:'+$publishedSHA[$oldTag])) { throw "Published $oldTag digest changed" }
+    $publicZip = Join-Path $oldRoot $oldName
+    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 $asset.browser_download_url --output $publicZip
+    Assert-Native 'Download exact published portable archive over HTTPS'
+    $actual = 'sha256:' + (Get-FileHash -LiteralPath $publicZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ((Get-Item -LiteralPath $publicZip).Length -ne $asset.size -or $actual -cne $asset.digest) { throw 'Published ZIP integrity mismatch' }
+    $stockDir = Join-Path $oldRoot 'stock-release'
+    $zipRead = [IO.Compression.ZipFile]::OpenRead($publicZip)
+    try {
+      if ($zipRead.Entries.Count -ne 1 -or $zipRead.Entries[0].FullName -cne 'hwigoat-rust.exe') { throw 'Unknown portable release format' }
+    } finally { $zipRead.Dispose() }
+    Expand-Archive -LiteralPath $publicZip -DestinationPath $stockDir
+    $stock = Join-Path $stockDir 'hwigoat-rust.exe'
+    $stockHash = (Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash
+    Write-Output "Verified official $oldTag ZIP $actual and stock EXE $stockHash"
+    $oldSession = Join-Path $profile 'session.json'
+    [ordered]@{
+      tabs=@(@{url="http://127.0.0.2:1/portable-$oldTag";title="Portable original $oldTag"})
+      bookmarks=@(@{url='https://example.com/kept';title="Portable bookmark $oldTag"})
+      light=$true
+      memory_saver=$false
+      release_minutes=30
+      active=0
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $oldSession -Encoding utf8NoBOM
+    $marker = Join-Path $profile 'portable-proof-local-sentinel.txt'
+    Set-Content -LiteralPath $marker -Value "Existing untouched local data for $oldTag" -Encoding utf8NoBOM
+    $markerHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    $env:LOCALAPPDATA = $oldCache
+    $oldProc = $null
+    $newProc = $null
+    $newLauncher = $null
+    try {
+      if (Test-Path -LiteralPath $apps) { throw 'Fixture refuses to reuse existing Programs links' }
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Stock $oldTag"
+      Assert-PortableState $oldSession $oldTag
+      $original = (Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash
+      if (Test-Path -LiteralPath (Join-Path $oldCache 'HwigoatTheNextUpdater')) { throw 'Stock was not portable/no-helper' }
+      $first = Start-PackagedDialog "Authenticated Setup over exact stock $oldTag" $setupExe
+      Complete-SetupDialog $first 7 100
+      if ((Get-FileHash -LiteralPath $oldSession -Algorithm SHA256).Hash -cne $original) { throw 'Setup touched the existing portable session' }
+
+      $installedLink = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $apps 'Hwigoat Browser.lnk'))
+      $installed = $installedLink.TargetPath
+      if ((& $installed --status | Out-String).Trim() -cne '1.3.1d' -or
+          (& $installed --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') {
+        throw 'First-run install or opt-in choice not preserved'
+      }
+      $newLauncher = Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk') -PassThru
+      $watch = [System.Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 200
+        $newProc = Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue |
+          Where-Object { $_.Path -and $_.Path.StartsWith((Join-Path $oldCache 'HwigoatTheNextUpdater'),[StringComparison]::OrdinalIgnoreCase) } |
+          Select-Object -First 1
+      } while (!$newProc -and $watch.Elapsed.TotalSeconds -lt 45)
+      if (!$newProc) { throw 'Installed 1.3.1d shortcut did not launch browser' }
+      Close-PortableBrowser $newProc "Managed 1.3.1d from $oldTag" $false
+      if (!$newLauncher.WaitForExit(25000) -or $newLauncher.ExitCode -ne 0) { throw 'Managed launcher did not complete' }
+      Assert-PortableState $oldSession $oldTag
+
+      # Returning to the original portable EXE is deliberate, after closing
+      # Next, and is not an authenticated managed-slot rollback.
+      $oldProc = Start-Process -FilePath $stock -PassThru
+      Close-PortableBrowser $oldProc "Explicit original $oldTag fallback"
+      Assert-PortableState $oldSession $oldTag
+      if ((Get-FileHash -LiteralPath $stock -Algorithm SHA256).Hash -cne $stockHash -or
+          (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -cne $markerHash -or
+          (Get-ChildItem -LiteralPath $stockDir -Force).Count -ne 1) {
+        throw 'Original published executable, folder or existing data marker changed'
+      }
+      Write-Output "PASS exact stock $oldTag ZIP $actual, EXE $stockHash -> authenticated native Setup 1.3.1d (No default; portable session hash unchanged) -> new managed launch and close -> intentional original EXE fallback; synthetic tabs/bookmark/preferences unchanged."
+    } finally {
+      foreach ($child in @($newProc,$newLauncher,$oldProc)) {
+        if ($child -and !$child.HasExited) { Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue }
+      }
+      if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
+      $env:LOCALAPPDATA = $cache
+    }
+  }
+
+} finally {
+  if ($runningBrowser -and !$runningBrowser.HasExited) {
+    $null = $runningBrowser.CloseMainWindow()
+    if (!$runningBrowser.WaitForExit(5000)) { Stop-Process -Id $runningBrowser.Id -Force -ErrorAction SilentlyContinue }
+  }
+  if ($runningLauncher -and !$runningLauncher.HasExited) { Stop-Process -Id $runningLauncher.Id -Force -ErrorAction SilentlyContinue }
+  $env:LOCALAPPDATA = $oldLocalAppData
+}
+
+# A deliberately rejected replay leaves LASTEXITCODE=1; all assertions above
+# must complete normally before reporting this fixture successful.
+exit 0
+ })
+      if ($matches.Count -eq 1) { $oldName = $matches[0].name }
+    } else {
+      $matches = @($release.assets | Where-Object { $_.name -ceq $oldName })
+    }
     if ($matches.Count -ne 1) { throw "Missing exact released asset $oldName" }
     $asset = $matches[0]
     if ($asset.browser_download_url -cne "$origin/$oldTag/$oldName" -or $asset.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {

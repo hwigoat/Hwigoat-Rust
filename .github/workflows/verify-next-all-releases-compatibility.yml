@@ -1,0 +1,33 @@
+name: Historical release inventory and exact WebView2 public-beta upgrade proof
+on:
+  push:
+    branches: [verify/next-all-releases-compatibility]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read official API assets and inspect historical ZIPs without executing packages
+        run: python3 -u next-update/test-fixtures/audit-public-releases.py
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify Windows updater safeguards
+        run: |
+          go test -count=1 -v ./next-update
+          if ($LASTEXITCODE -ne 0) { throw 'Updater fixtures failed' }
+      - name: Exercise Setup from all three actual historical WebView2 portable ZIPs
+        run: ./next-update/test-fixtures/verify-native-launcher.ps1
