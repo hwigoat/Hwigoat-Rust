@@ -1,0 +1,138 @@
+//go:build windows
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"strconv"
+	"testing"
+)
+
+func TestBuildCensusSuccessorFixture(t *testing.T) {
+	const v="1.2.8"
+	build:=os.Getenv("MAINTENANCE_FIXTURE_SOURCE")
+	folder:=os.Getenv("MAINTENANCE_FIXTURE_TEMP")
+	if build=="" || folder=="" || os.Getenv("RUNNER_TEMP")=="" {t.Fatal("export path must be disposable fixture")}
+	read:=func(path string)[]byte{t.Helper();b,e:=os.ReadFile(path);if e!=nil{t.Fatal(e)};return b}
+	pub,priv,e:=ed25519.GenerateKey(rand.Reader)
+	if e!=nil {t.Fatal(e)}
+	key:=base64.StdEncoding.EncodeToString(pub)
+	desc:=base64.StdEncoding.EncodeToString(ed25519.Sign(priv,[]byte(descriptor())))
+	stockSHA:=shippedExe // public pinned recovery digest, no historical browser is bundled
+	stage:=filepath.Join(folder,installerName(v))
+	c:=exec.Command("go","build","-trimpath","-ldflags","-X main.updatePublicKey="+key+" -X main.stockHash="+stockSHA+" -X main.nextSignature="+desc,"-o",stage,".")
+	c.Dir=build
+	if b,e:=c.CombinedOutput();e!=nil {t.Fatalf("build real legacy maintenance installer: %v\n%s",e,b)}
+	bin:=read(stage)
+	sum:=sha256.Sum256(bin)
+	metadata:=manifest{Version:v, SHA256:hex.EncodeToString(sum[:]),Size:int64(len(bin)),File:installerName(v)}
+	raw,_:=json.Marshal(metadata)
+	sig:=[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv,raw)))
+	if len(bin)>128<<20||len(raw)>8192||len(sig)>1024 {t.Fatal("maintenance fixture cannot fit legacy transport ceilings")}
+	t.Logf("LEGACY_FIXTURE_BYTES setup=%d manifest=%d signature=%d",len(bin),len(raw),len(sig))
+
+	for n,b:=range map[string][]byte{"fixture-public.key":[]byte(key),"update.json":raw,"update.sig":sig}{
+		if e:=os.WriteFile(filepath.Join(folder,n),b,0600);e!=nil{t.Fatal(e)}
+	}
+	// The ephemeral fixture secret stays in this process and is never written.
+}
+
+func TestEarlyMaintenanceSuccessorRuntime(t *testing.T) {
+	const v="1.2.8"
+	local:=os.Getenv("LOCALAPPDATA")
+	build:=os.Getenv("MAINTENANCE_FIXTURE_SOURCE")
+	folder:=os.Getenv("MAINTENANCE_FIXTURE_TEMP")
+	if local=="" || build=="" || folder=="" || os.Getenv("RUNNER_TEMP")=="" {t.Fatal("missing disposable Windows fixture")}
+	root:=filepath.Join(local,"HwigoatRustSetup")
+	expected:=os.Getenv("EARLY_REAL_STOCK_ID")
+	if expected==""||recordedVersion(root)!=expected {t.Fatal("expected genuine installer-generated early predecessor")}
+	if e:=checkIdle(root);e!=nil {t.Fatal(e)}
+	browser:=filepath.Join(local,"Programs","Hwigoat Rust","Hwigoat Rust.exe")
+	prefs:=filepath.Join(local,"HwigoatRust","session.json")
+	read:=func(path string)[]byte{t.Helper();b,e:=os.ReadFile(path);if e!=nil {t.Fatal(e)};return b}
+	old:=read(browser)
+	previousAgent:=filepath.Join(root,"update-agent-"+expected+".exe")
+	previousAgentBefore:=read(previousAgent)
+	profile:=read(prefs)
+	retained:=filepath.Join(root,"local-retained-christmas-browser-v1.exe")
+	if _,e:=os.Lstat(retained);!errors.Is(e,os.ErrNotExist){t.Fatal("unexpected preexisting recovery file")}
+	hashIs:=func(path,digest string)bool{v,e:=fileHash(path);return e==nil&&v==digest}
+	hasRecovery:=hashIs(filepath.Join(root,"update-agent-"+stockID+".exe"),shippedSetup) &&
+		(hashIs(browser,shippedExe)||hashIs(browser+".previous",shippedExe))
+	key,e:=base64.StdEncoding.DecodeString(string(read(filepath.Join(folder,"fixture-public.key"))))
+	if e!=nil||len(key)!=ed25519.PublicKeySize{t.Fatal("invalid ephemeral shared fixture key")}
+	pub:=ed25519.PublicKey(key)
+	bin:=read(filepath.Join(folder,installerName(v)))
+	raw:=read(filepath.Join(folder,"update.json"))
+	sig:=read(filepath.Join(folder,"update.sig"))
+	var metadata manifest
+	if e:=json.Unmarshal(raw,&metadata);e!=nil||metadata.Version!=v{t.Fatal("invalid fixture manifest")}
+	list,_:=json.Marshal([]any{map[string]any{"tag_name":"v"+v,"draft":false,"prerelease":false,"assets":[]map[string]string{{"name":"update.json"},{"name":"update.sig"},{"name":metadata.File}}}})
+	url:=releaseBase+"v"+v+"/"
+	fetch:=func(path string,limit int64)([]byte,error){
+		b,ok:=map[string][]byte{releaseAPI:list,url+"update.json":raw,url+"update.sig":sig,url+metadata.File:bin}[path]
+		if !ok||int64(len(b))>limit{return nil,errors.New("unexpected offline fixture request")}
+		return b,nil
+	}
+	report:=func(phase,ver,msg string){t.Log(phase,ver,msg)}
+	if wrong,_,e:=ed25519.GenerateKey(rand.Reader);e!=nil{
+		t.Fatal(e)
+	}else if _,e:=prepareUpgrade(root,wrong,fetch,report);e==nil{
+		t.Fatal("accepted untrusted successor signer")
+	}
+	if _, e:=os.Lstat(filepath.Join(root,"pending-update")); !errors.Is(e,os.ErrNotExist){
+		t.Fatal("wrong key touched staged installer state")
+	}
+	if recordedVersion(root)!=expected || !bytes.Equal(read(browser),old) || !bytes.Equal(read(prefs),profile){
+		t.Fatal("wrong key changed genuine installed state")
+	}
+	tamperedFetch:=func(path string,limit int64)([]byte,error){
+		data,e:=fetch(path,limit)
+		if e==nil&&path==url+metadata.File{data=append([]byte(nil),data...);data[len(data)-1]^=1}
+		return data,e
+	}
+	if _,e:=prepareUpgrade(root,pub,tamperedFetch,report);e==nil{t.Fatal("accepted modified successor after valid signature")}
+	if _,e:=os.Lstat(filepath.Join(root,"pending-update"));!errors.Is(e,os.ErrNotExist){t.Fatal("modified successor escaped quarantine")}
+	if recordedVersion(root)!=expected||!bytes.Equal(read(browser),old)||!bytes.Equal(read(prefs),profile){t.Fatal("modified successor changed actual installed state")}
+	m,e:=prepareUpgrade(root,pub,fetch,report)
+	if e!=nil||m.Version!=v{t.Fatalf("exact source-equivalent preparation refused valid fixture signature: %v",e)}
+	if strings.HasPrefix(expected,"1.0.") || strings.HasPrefix(expected,"1.1.") || expected=="1.2.0" || expected=="1.2.1" || expected=="1.2.2" {
+		pid:=os.Getenv("STOCK_CLOSED_BROWSER_PID")
+		if n,e:=strconv.ParseUint(pid,10,32);e!=nil||n==0{t.Fatal("expected actual closed old browser")}
+		e=applyUpdate(root,pub,pid)
+	}else{
+		e=installUpgrade(root,pub,v,report)
+	}
+	if e!=nil{
+		t.Logf("candidate installation log: %s",read(filepath.Join(root,"install.log")))
+		t.Fatal(e)
+	}
+	if recordedVersion(root)!=v {t.Fatal("real maintenance installer did not advance its own numeric receipt")}
+	if !bytes.Equal(read(filepath.Join(root,"update-agent-"+v+".exe")),bin){t.Fatal("installed maintenance updater is not the exact signed fixture")}
+	if bytes.Equal(read(browser),old)||!bytes.Equal(read(browser),read(filepath.Join(build,"prebuilt.exe"))){t.Fatal("legacy browser was not genuinely replaced by the rebuilt maintenance browser")}
+	if !bytes.Equal(read(prefs),profile)||!bytes.Equal(read(previousAgent),previousAgentBefore){t.Fatal("legacy profile or original versioned updater changed during maintenance setup")}
+	if strings.TrimSpace(string(read(filepath.Join(root,"next-channel.txt"))))!="stable" {t.Fatal("old stable channel changed")}
+	if hasRecovery {
+		if !hashIs(retained,shippedExe){t.Fatal("verified local Christmas recovery not preserved")}
+	}else if _,e:=os.Lstat(retained);!errors.Is(e,os.ErrNotExist){
+		t.Fatal("successor fabricated unavailable Christmas recovery")
+	}
+	if _,e:=prepareUpgrade(root,pub,fetch,report);e!=nil{
+		t.Fatal("replay preparation reported invalid state",e)
+	}
+	if _,e:=os.Lstat(filepath.Join(root,"pending-update"));!errors.Is(e,os.ErrNotExist){
+		t.Fatal("already applied signed offer was staged again")
+	}
+	t.Log("EARLY_EXACT_STOCK_TO_FIXTURE_SIGNED_NUMERIC_SUCCESSOR",expected,v)
+	if _,e:=os.Stat(filepath.Join(local,"HwigoatTheNextUpdater"));!errors.Is(e,os.ErrNotExist){t.Fatal("legacy installer triggered next without a browser choice")}
+}

@@ -1,0 +1,21 @@
+name: All exact public legacy cohorts into isolated numeric candidate
+on:
+  push:
+    branches: [verify/legacy-all-exact-successor]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      GO111MODULE: 'off'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python -m pip install Pillow
+      - run: ./next-update/test-fixtures/verify-legacy-census-native.ps1
