@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +98,11 @@ func TestChannelControlCommitVetoWhileProbing(t *testing.T) {
 	if err!=nil || floor!="1.3.1c" { t.Fatalf("paused update changed durable floor: %q %v",floor,err) }
 	p=makeControl()
 	p.Sequence=3
-	if err:=f.applyExplicit(ctx,i,"1.3.1d",fixtureProbe,t.TempDir());err!=nil { t.Fatalf("resumed update failed: %v",err) }
+	if err:=f.applyExplicit(ctx,i,"1.3.1d",func(_ context.Context,tag,path string)error{
+		b,e:=os.ReadFile(path)
+		if e!=nil || tag!="1.3.1d" || string(b)!="MZ-test-only" { return errors.New("resumed probe saw an unexpected test package") }
+		return nil
+	},t.TempDir());err!=nil { t.Fatalf("resumed update failed: %v",err) }
 	lease=mustActive(t,i,"1.3.1d")
 	_ = lease.Close()
 	if err:=i.RecoverPrevious(ctx,"1.3.1c",fixtureProbe);err!=nil { t.Fatalf("explicit local recovery was blocked: %v",err) }
