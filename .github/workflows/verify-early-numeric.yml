@@ -1,0 +1,29 @@
+name: Exact old numeric signed wire fixture (no release)
+on:
+  push:
+    branches: [verify/legacy-numeric-payload]
+permissions:
+  contents: read
+jobs:
+  wire:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    env:
+      GO111MODULE: 'off'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          if ((git hash-object ci/update.go).Trim() -cne '4f59f4237bacac15170c5b3b94895f71de5f411a') {throw 'Wrong exact shared numeric OTA source'}
+          $probe=Join-Path $env:RUNNER_TEMP ('early-wire-'+[Guid]::NewGuid().ToString('n'))
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          Copy-Item ci/update.go $probe
+          Copy-Item next-update/test-fixtures/verify-early-numeric_test.go.txt "$probe/wire_test.go"
+          Push-Location $probe
+          try {
+            go test -count=1 -v .
+            if ($LASTEXITCODE -ne 0) {throw 'Exact old wire fixture failed'}
+          } finally { Pop-Location }
