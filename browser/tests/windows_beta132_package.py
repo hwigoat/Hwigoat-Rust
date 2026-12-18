@@ -38,7 +38,8 @@ def verify(zip_path, evidence):
         def log_message(self, *_):
             pass
 
-    with tempfile.TemporaryDirectory(prefix="hwigoat-beta-") as tmp, (
+    # WebView2 can briefly hold synthetic profile files after the host exits.
+    with tempfile.TemporaryDirectory(prefix="hwigoat-beta-", ignore_cleanup_errors=True) as tmp, (
         ThreadingHTTPServer(("127.0.0.1", 0), Page)
     ) as server:
         root = Path(tmp)

@@ -1143,6 +1143,8 @@ fn run_multi()->Result<(),Box<dyn std::error::Error>>{
     }
     let mut global:Saved=load_session(&path)?;
     sanitize_saved(&mut global);
+    // An isolated candidate never performs automatic upgrades, even with stale preferences.
+    if BETA132 { global.auto_update = false; }
     let mut sessions=std::mem::take(&mut global.windows);
     if sessions.is_empty(){sessions.push(WindowSession{tabs:std::mem::take(&mut global.tabs),active:global.active});}
     global.tabs.clear();global.active=0;
