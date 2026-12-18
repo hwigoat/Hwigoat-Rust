@@ -1,4 +1,5 @@
-param([switch]$ProveSuccessor)
+param([switch]$ProveSuccessor,[ValidateSet('embedded','present','absent')][string]$LocalRecovery='embedded')
+if ($LocalRecovery -ne 'embedded' -and !$ProveSuccessor) { throw 'A local recovery test must install the actual successor' }
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 function Native([string]$Label) {
@@ -157,10 +158,23 @@ try {
     Copy-Item -LiteralPath $setup -Destination $package
     Copy-Item "$fixture/test-bundle-1.3.1d/*" $packageBundle
     $hash=(Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
-    python legacy-maintenance/stage.py $checked $maintenance $package $hash
-    Native 'Stage real browser and updater successor on immutable legacy source'
-    Copy-Item -LiteralPath $recoveryBrowser -Destination (Join-Path $maintenance 'christmas.bin')
-    Copy-Item -LiteralPath $stockSetup -Destination (Join-Path $maintenance 'christmas-agent.bin')
+    if ($LocalRecovery -eq 'embedded') {
+      python legacy-maintenance/stage.py $checked $maintenance $package $hash
+      Native 'Stage historic fixture variant'
+      Copy-Item -LiteralPath $recoveryBrowser -Destination (Join-Path $maintenance 'christmas.bin')
+      Copy-Item -LiteralPath $stockSetup -Destination (Join-Path $maintenance 'christmas-agent.bin')
+    } else {
+      python legacy-maintenance/stage_local_recovery.py $checked $maintenance $package $hash
+      Native 'Stage actual local-only successor without embedding stock files'
+      if ($LocalRecovery -eq 'absent') {
+        # Disrupt only the exact stock agent in the stopped, disposable runner
+        # installation. The separately installed original 1.2.7 agent remains.
+        Move-Item -LiteralPath $agent126 -Destination (Join-Path $root 'not-in-local-install-old-agent.fixture')
+      }
+    }
+    $env:MAINTENANCE_RECOVERY_CASE=$LocalRecovery
+    $env:MAINTENANCE_STOCK_SETUP=$stockSetup
+    $env:MAINTENANCE_STOCK_BROWSER=$recoveryBrowser
     PinnedAsset $stockTag 'Cargo.lock' '569a3853cab6aa0f7f8c96478012dd5a7e090b00d8dc18a0fe51ef65e5b48cdd' (Join-Path $maintenance 'project/Cargo.lock')
     Push-Location (Join-Path $maintenance 'project')
     try {

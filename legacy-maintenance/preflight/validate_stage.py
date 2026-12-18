@@ -107,7 +107,7 @@ def cert_table(data):
     return struct.unpack_from("<II", data, p + 24 + 144)
 
 
-def stock_snapshot(original_setup):
+def exact_stock_pair(original_setup):
     original_setup = Path(os.path.abspath(original_setup))
     b = read_at(plain_dir(original_setup.parent), original_setup.name, LIMIT)
     require(digest(b) == STOCK_SETUP, "historical setup differs from published hash")
@@ -135,8 +135,36 @@ def stock_snapshot(original_setup):
         except struct.error:
             continue
     require(len(hits) == 1, "exact pinned historical browser PE not found uniquely")
+    return b, hits[0]
+
+
+def stock_snapshot(original_setup):
+    b, app = exact_stock_pair(original_setup)
     return {"setup_sha256":digest(b), "setup_size":len(b), "setup_certificate_table":cert_table(b),
-            "browser_sha256":digest(hits[0]), "browser_size":len(hits[0]), "browser_certificate_table":cert_table(hits[0])}
+            "browser_sha256":digest(app), "browser_size":len(app), "browser_certificate_table":cert_table(app)}
+
+
+def check_local_inventory(root, expected_paths):
+    paths = set()
+    dirs = {parent.as_posix() for f in expected_paths for parent in Path(f).parents if parent != Path(".")}
+    def collect(directory):
+        for p in directory.iterdir():
+            st = p.lstat()
+            rel = p.relative_to(root).as_posix()
+            require(not indirect(st), f"indirect local-only stage entry: {rel}")
+            if stat.S_ISDIR(st.st_mode):
+                require(rel in dirs, f"unexpected local-only stage directory: {rel}")
+                collect(p)
+            else:
+                require(stat.S_ISREG(st.st_mode), f"unexpected local-only stage entry: {rel}")
+                paths.add(rel)
+    collect(root)
+    require(paths == set(expected_paths), "local-only stage contains an unexpected or missing file")
+
+
+def reject_embedded_stock(assets, historical_pair):
+    for name, body in assets:
+        require(not any(prior in body for prior in historical_pair), f"historical PE redistributed in {name}")
 
 
 def archive_body(b):
@@ -154,7 +182,13 @@ def archive_body(b):
     return leaf
 
 
-def validate(root, snapshot):
+def validate(root, snapshot, historical_reference=None):
+    local_only = historical_reference is not None
+    if local_only:
+        historical_reference = Path(os.path.abspath(historical_reference))
+        require(root not in historical_reference.parents and snapshot not in historical_reference.parents,
+                "historical comparison reference must stay outside delivery and Authenticode snapshot")
+        prior_setup, prior_app = exact_stock_pair(historical_reference)
     pk64 = read_at(root, "review/legacy-public-key.b64", 100).strip()
     public = strict_b64(pk64, 32)
     require(digest(public) == ANCHOR, "wrong deployed legacy Ed25519 public key fingerprint")
@@ -169,6 +203,9 @@ def validate(root, snapshot):
         "recovery/Historical-Setup.exe": LIMIT, "recovery/Historical-Browser.exe": LIMIT,
         "review/Legacy-Browser.exe": LIMIT,
     }
+    if local_only:
+        del limits["recovery/Historical-Setup.exe"], limits["recovery/Historical-Browser.exe"]
+        check_local_inventory(root, set(limits) | {"review/legacy-public-key.b64", "review/windows-reviewed-bytes.json"})
     for path, maximum in limits.items():
         r[path] = read_at(root, path, maximum)
     reviewed = bare_json(read_at(root, "review/windows-reviewed-bytes.json", 12000))
@@ -216,14 +253,21 @@ def validate(root, snapshot):
     managed_runtime = archive_body(archive)
     require(digest(managed_runtime) == expected["review/Managed-Browser.exe"], "managed runtime differs from exact Windows-reviewed browser")
     setup = r["managed/Hwigoat-Next-Setup.exe"]
-    prior_setup, prior_app = r["recovery/Historical-Setup.exe"], r["recovery/Historical-Browser.exe"]
     legacy_app = r["review/Legacy-Browser.exe"]
-    require(digest(prior_setup) == STOCK_SETUP and digest(prior_app) == STOCK_BROWSER, "exact stock rollback pins changed")
     require(pk64 in setup and pk64 in legacy, "staged helper/installer lacks expected embedded public anchor")
-    for inner in (setup, archive, mraw, msig, old_sig, prior_setup, prior_app, legacy_app):
-        require(inner in legacy, "legacy successor does not embed the exact reviewed bootstrap or rollback bytes")
-
-    pes = dict(zip(PE_NAMES, (setup, managed_runtime, legacy, legacy_app, prior_setup, prior_app)))
+    for inner in (setup, archive, mraw, msig, old_sig, legacy_app):
+        require(inner in legacy, "legacy successor does not embed the exact reviewed bootstrap bytes")
+    final = (setup, managed_runtime, legacy, legacy_app)
+    if local_only:
+        # Inspect each final PE plus the raw managed ZIP and its only decoded
+        # member. The verified old bytes are never copied into the stage.
+        reject_embedded_stock([*zip(PE_NAMES[:4], final), (ZIP, archive)], (prior_setup, prior_app))
+        pes = dict(zip(PE_NAMES[:4], final))
+    else:
+        prior_setup, prior_app = r["recovery/Historical-Setup.exe"], r["recovery/Historical-Browser.exe"]
+        require(digest(prior_setup) == STOCK_SETUP and digest(prior_app) == STOCK_BROWSER, "exact stock rollback pins changed")
+        require(prior_setup in legacy and prior_app in legacy, "historic embedded recovery differs")
+        pes = dict(zip(PE_NAMES, (*final, prior_setup, prior_app)))
     missing = []
     for name,b in pes.items():
         off, size = cert_table(b)
@@ -234,6 +278,7 @@ def validate(root, snapshot):
         with (snapshot / name).open("xb") as out:
             out.write(b)
     return dict(scope="offline signed-stage inspection; not production authorization",
+                layout="local-only" if local_only else "embedded",
                 action=p["action"], legacy_wire=WIRE, managed_tag=MANAGED,
                 key_fingerprint=ANCHOR, windows_reviews=ids,
                 executable_sha256={name:digest(b) for name,b in pes.items()})
@@ -261,6 +306,7 @@ def main():
     p = sub.add_parser("stage")
     p.add_argument("stage")
     p.add_argument("snapshot")
+    p.add_argument("--historical-reference", help="verify local-only delivery with external exact original Windows Setup; never copied or executed")
     local = sub.add_parser("local-recovery")
     local.add_argument("local_app_data")
     stock = sub.add_parser("stock-snapshot")
@@ -276,7 +322,7 @@ def main():
     snapshot = plain_dir(args.snapshot)
     require(stage != snapshot and snapshot not in stage.parents and stage not in snapshot.parents and
             not list(snapshot.iterdir()), "use a separate empty snapshot folder")
-    print(json.dumps(validate(stage, snapshot), sort_keys=True))
+    print(json.dumps(validate(stage, snapshot, args.historical_reference), sort_keys=True))
 
 
 if __name__ == "__main__":

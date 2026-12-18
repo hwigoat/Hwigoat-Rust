@@ -37,18 +37,38 @@ func TestMaintenanceSuccessorRuntime(t *testing.T) {
 	if e!=nil {t.Fatal(e)}
 	key:=base64.StdEncoding.EncodeToString(pub)
 	desc:=base64.StdEncoding.EncodeToString(ed25519.Sign(priv,[]byte(descriptor())))
+	mode:=os.Getenv("MAINTENANCE_RECOVERY_CASE")
 	stock:=filepath.Join(build,"christmas.bin")
+	if mode=="present"||mode=="absent" {stock=os.Getenv("MAINTENANCE_STOCK_BROWSER")}
 	stockSHA,e:=fileHash(stock)
 	if e!=nil||stockSHA!=shippedExe {t.Fatal("bad immutable recovery browser pin",e)}
+	retained:=filepath.Join(root,"local-retained-christmas-browser-v1.exe")
+	originalAgent:=filepath.Join(root,"update-agent-"+stockID+".exe")
+	if mode=="present" {
+		if b,e:=fileHash(originalAgent); e!=nil||b!=shippedSetup{t.Fatal("fixture lacks exact local old updater",e)}
+		if b,e:=fileHash(browser+".previous");e!=nil||b!=shippedExe{t.Fatal("stock transaction did not retain exact predecessor in expected local slot",e)}
+	} else if mode=="absent" {
+		if _,e:=os.Lstat(originalAgent);!errors.Is(e,os.ErrNotExist){t.Fatal("fixture old updater was not removed")}
+	}
+	if mode=="present"||mode=="absent" {
+		if _,e:=os.Lstat(retained);!errors.Is(e,os.ErrNotExist){t.Fatal("unexpected previously retained snapshot")}
+	}
 	stage:=filepath.Join(folder,installerName(v))
 	c:=exec.Command("go","build","-trimpath","-ldflags","-X main.updatePublicKey="+key+" -X main.stockHash="+stockSHA+" -X main.nextSignature="+desc,"-o",stage,".")
 	c.Dir=build
 	if b,e:=c.CombinedOutput();e!=nil {t.Fatalf("build real legacy maintenance installer: %v\n%s",e,b)}
 	bin:=read(stage)
+	if mode=="present"||mode=="absent" {
+		a,b:=read(os.Getenv("MAINTENANCE_STOCK_SETUP")),read(stock)
+		if hashBytes(a)!=shippedSetup||hashBytes(b)!=shippedExe {t.Fatal("incorrect separate public no-embed comparison files")}
+		if bytes.Contains(bin,a)||bytes.Contains(bin,b)||bytes.Contains(read(filepath.Join(build,"prebuilt.exe")),a)||bytes.Contains(read(filepath.Join(build,"prebuilt.exe")),b) {t.Fatal("historical stock payload was redistributed inside newly built fixture")}
+	}
 	sum:=sha256.Sum256(bin)
 	metadata:=manifest{Version:v, SHA256:hex.EncodeToString(sum[:]),Size:int64(len(bin)),File:installerName(v)}
 	raw,_:=json.Marshal(metadata)
 	sig:=[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv,raw)))
+	if len(bin)>128<<20||len(raw)>8192||len(sig)>1024 {t.Fatal("maintenance fixture cannot fit legacy transport ceilings")}
+	t.Logf("LEGACY_FIXTURE_BYTES setup=%d manifest=%d signature=%d",len(bin),len(raw),len(sig))
 	list,_:=json.Marshal([]any{map[string]any{"tag_name":"v"+v,"draft":false,"prerelease":false,"assets":[]map[string]string{{"name":"update.json"},{"name":"update.sig"},{"name":metadata.File}}}})
 	url:=releaseBase+"v"+v+"/"
 	fetch:=func(path string,limit int64)([]byte,error){
@@ -68,5 +88,12 @@ func TestMaintenanceSuccessorRuntime(t *testing.T) {
 	if bytes.Equal(read(browser),old)||!bytes.Equal(read(browser),read(filepath.Join(build,"prebuilt.exe"))){t.Fatal("legacy browser was not genuinely replaced by the rebuilt maintenance browser")}
 	if !bytes.Equal(read(prefs),profile)||!bytes.Equal(read(previousAgent),previousAgentBefore){t.Fatal("legacy profile or original versioned updater changed during maintenance setup")}
 	if strings.TrimSpace(string(read(filepath.Join(root,"next-channel.txt"))))!="stable" {t.Fatal("old stable channel changed")}
+	if mode=="present" {
+		if hashBytes(read(retained))!=shippedExe||hashBytes(read(originalAgent))!=shippedSetup {t.Fatal("legitimate install did not preserve the exact locally present pair")}
+		t.Log("EXACT_LOCAL_RECOVERY_RETAINED")
+	} else if mode=="absent" {
+		for _,p:=range []string{retained,originalAgent} { if _,e:=os.Lstat(p);!errors.Is(e,os.ErrNotExist){t.Fatal("install recreated unavailable old recovery files")} }
+		t.Log("MISSING_LOCAL_RECOVERY_LEFT_ABSENT")
+	}
 	if _,e:=os.Stat(filepath.Join(local,"HwigoatTheNextUpdater"));!errors.Is(e,os.ErrNotExist){t.Fatal("legacy installer triggered next without a browser choice")}
 }

@@ -1,0 +1,42 @@
+name: Isolated Windows local-only legacy maintenance and native handoff (not a release)
+on:
+  push:
+    branches: [verify/legacy-local-only-native-handoff]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        recovery: [present, absent]
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native fixture tooling
+        run: python -m pip install Pillow psutil cryptography
+      - name: Verify no-embed offline inventory rules against exact stock bytes
+        shell: pwsh
+        run: |
+          $reference=Join-Path $env:RUNNER_TEMP 'historical-reference-only.exe'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $reference
+          if ($LASTEXITCODE) { throw 'Exact public historical reference unavailable' }
+          python legacy-maintenance/preflight/test_local_layout.py $reference
+          if ($LASTEXITCODE) { throw 'No-embed offline inventory gate failed' }
+      - name: Verify immutable stock, fixture-signed successor and real native app transition
+        run: ./next-update/test-fixtures/verify-legacy-handoff.ps1 -ProveSuccessor -LocalRecovery '${{ matrix.recovery }}'

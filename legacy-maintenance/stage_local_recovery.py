@@ -47,6 +47,13 @@ def project(stock_dir,work_dir,package_dir,expected_sha):
         '\t\tkept, recoveryErr := retainExistingStock(root,paths[0],stockPins())\n'+
         '\t\tif recoveryErr != nil || !kept { logf("Existing verified local recovery not available; no historical bytes imported from outside this installation.") }\n'+
         '\t}')
+    edit(installer, 'if err=registerReturn(root);err!=nil{return err}',
+        'if _, localErr := loadLocalStock(root,stockPins()); localErr == nil {\n'
+        '\t\t\tif err=registerReturn(root);err!=nil{logf("Verified local recovery retained; optional shortcut could not be created.")}\n'
+        '\t\t}')
+    ready=work/"ready_windows.go"
+    edit(ready,'{{"휘고트 1.2.6 복귀", "--return-stable"}, {"휘고트 베타 선택", "--choose-again"}}',
+        '{{"휘고트 로컬 1.2.6 복구", "--return-stable"}, {"휘고트 관리판 다시 열기", "--choose-again"}}')
     for p in work.glob("*.go"):
         if "//go:embed christmas" in p.read_text(encoding="utf-8"):
             raise RuntimeError("historical executable embedding is forbidden")
