@@ -1,0 +1,20 @@
+name: Authenticated stock intake census (no new offer)
+on:
+  push:
+    branches: [verify/legacy-intake-census]
+permissions:
+  contents: read
+jobs:
+  windows-stock:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        history: ['v1.2.7', '261214_1.2.6', 'v261211_1.2.6', '1.2.5d_pb', 'v261209_1.2.6b', 'v1.2.6', 'v1.2.5', 'v261208_1.2.6b', 'v1.2.4', 'v1.2.3', 'v1.2.2', 'v1.2.1', 'v1.2.0', 'v1.1.2', 'v1.1.1', 'v1.1.0', 'v1.0.8', 'v1.0.7', 'v1.0.6', 'v1.0.5', 'v1.0.4', 'v1.0.3']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: ./next-update/test-fixtures/verify-all-stock-intake.ps1 -Tag '${{ matrix.history }}'
