@@ -70,7 +70,11 @@ try {
   if ((Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputs[$Tag][1]) {throw 'Stock updater changed during install'}
   $oldHash=(Get-FileHash -LiteralPath $legacyExe).Hash
   if (Test-Path $pending) {throw 'Stock install had a pending update before the explicit check'}
-  Run-Stock $agent @('--check') 'authentic-stock-check' 110000
+  # The browser adopted the real upgrade modes in the 1.2.3 build chain.
+  $upgradeMode=$Tag -notin @('v1.0.3','v1.1.2')
+  $checkArgs=@('--check')
+  if ($upgradeMode) {$checkArgs=@('--upgrade-start','127-11')}
+  Run-Stock $agent $checkArgs 'authentic-stock-check' 110000
   $status=Get-Content -LiteralPath (Join-Path $legacy 'update-status.txt') -Raw
   Write-Output ("STOCK-DISCOVERY "+$Tag+" "+$status.Trim())
   $expect=@{
@@ -85,7 +89,7 @@ try {
     }
   }
   $applyArgs=@('--apply',"$pid0")
-  if ($Tag -ceq 'v261211_1.2.6') {$applyArgs=@('--upgrade-restart',"$pid0",'1.2.7','126-1')}
+  if ($upgradeMode) {$applyArgs=@('--upgrade-exit',"$pid0",'127-12')}
   Run-Stock $agent $applyArgs 'authentic-stock-apply' 180000
   $after=(Get-Content -LiteralPath $receipt -Raw).Trim()
   $status=Get-Content -LiteralPath (Join-Path $legacy 'update-status.txt') -Raw -ErrorAction SilentlyContinue
