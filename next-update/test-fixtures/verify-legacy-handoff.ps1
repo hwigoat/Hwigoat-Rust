@@ -1,3 +1,4 @@
+param([switch]$ProveSuccessor)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 function Native([string]$Label) {
@@ -8,6 +9,7 @@ $root=Join-Path $env:RUNNER_TEMP ('bridge-handoff-'+[Guid]::NewGuid().ToString('
 $fixture=Join-Path $root 'launcher'
 $archiveSrc=Join-Path $root 'exact-old-source'
 $old=Join-Path $root 'reconstructed-old'
+$legacySources=$old
 New-Item -ItemType Directory -Path @($root,$fixture,$archiveSrc) | Out-Null
 $oldHash='ca4eb58ff76f4893758b5427ddc0fd9b3c1438a3'
 if ((git rev-parse 'refs/tags/v1.2.7^{}').Trim() -cne $oldHash) {throw 'Wrong pinned old source'}
@@ -110,6 +112,11 @@ try {
   $pid126=$window.Id
   CloseNormally $window
   if ((Get-Content $receipt -Raw).Trim() -cne '261211_1.2.6') {throw 'Expected authentic Christmas receipt'}
+  if ($ProveSuccessor) {
+    $recoveryBrowser=Join-Path $root 'Christmas-recovery-browser.exe'
+    Copy-Item -LiteralPath $legacyExe -Destination $recoveryBrowser
+    if ((Get-FileHash -LiteralPath $recoveryBrowser).Hash.ToLowerInvariant() -cne '739e1d9d9d3c9551209b0407773b4d479a82f33da15ef6403cd128b5fae24e53') {throw 'Bad original recovery browser fixture'}
+  }
   $agent126=Join-Path $legacy 'update-agent-261211_1.2.6.exe'
   if ((Get-FileHash $agent126).Hash.ToLowerInvariant() -cne 'e08576a95f278864821f94a48a7a65a3bbafc6797b10b8bee892280a40713e21') {throw 'Original Christmas agent changed'}
   if (Test-Path $pending) {throw 'Unexpected preexisting stock pending update'}
@@ -139,5 +146,41 @@ try {
   if (Test-Path (Join-Path $local 'HwigoatTheNextUpdater')) {throw 'Original publisher key accepted test-signed setup'}
   if ((Get-Content $session -Raw) -notmatch 'Keep stock bookmark') {throw 'Existing stock bookmark lost'}
   Write-Output 'PASS: exact Christmas updater accepted existing production-signed v1.2.7; exact v1.2.7 refused the test-signed new bridge and relaunched unmodified legacy browser.'
+  if ($ProveSuccessor) {
+    $checked=Join-Path $root 'stock-source-checkout'
+    $maintenance=Join-Path $root 'maintenance'
+    git worktree add --detach $checked $oldHash
+    Native 'Open exact legacy source checkout'
+    $package=Join-Path $root 'managed-setup-package'
+    $packageBundle=Join-Path $package 'bundle'
+    New-Item -ItemType Directory -Path $packageBundle -Force | Out-Null
+    Copy-Item -LiteralPath $setup -Destination $package
+    Copy-Item "$fixture/test-bundle-1.3.1d/*" $packageBundle
+    $hash=(Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
+    python legacy-maintenance/stage.py $checked $maintenance $package $hash
+    Native 'Stage real browser and updater successor on immutable legacy source'
+    Copy-Item -LiteralPath $recoveryBrowser -Destination (Join-Path $maintenance 'christmas.bin')
+    Copy-Item -LiteralPath $stockSetup -Destination (Join-Path $maintenance 'christmas-agent.bin')
+    PinnedAsset $stockTag 'Cargo.lock' '569a3853cab6aa0f7f8c96478012dd5a7e090b00d8dc18a0fe51ef65e5b48cdd' (Join-Path $maintenance 'project/Cargo.lock')
+    Push-Location (Join-Path $maintenance 'project')
+    try {
+      cargo build --locked --release --target x86_64-pc-windows-msvc
+      Native 'Build exact legacy maintenance browser'
+      Copy-Item 'target/x86_64-pc-windows-msvc/release/hwigoat-rust.exe' (Join-Path $maintenance 'prebuilt.exe')
+    } finally { Pop-Location }
+    # The previous exact stock check proved the original key refuses a test signer.
+    # The real maintenance candidate now runs through the reconstructed v1.2.7
+    # transaction with its explicit fixture key only, never through stock trust.
+    Copy-Item "$PSScriptRoot/legacy-maintenance-runtime_test.go.txt" (Join-Path $legacySources 'legacy_maintenance_runtime_test.go')
+    $env:MAINTENANCE_FIXTURE_SOURCE=$maintenance
+    $env:MAINTENANCE_FIXTURE_TEMP=$root
+    Push-Location $legacySources
+    try {
+      go test -count=1 -v -run '^TestMaintenanceSuccessorRuntime$' .
+      Native 'Install and verify real independently fixture-signed legacy maintenance'
+    } finally { Pop-Location }
+    python "$PSScriptRoot/verify-legacy-maintenance-native.py" $checked
+    Native 'Exercise true installed legacy app UI and separately authenticated Setup'
+  }
 } finally { $env:LOCALAPPDATA=$previous }
 exit 0

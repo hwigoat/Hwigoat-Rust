@@ -1,0 +1,72 @@
+//go:build windows
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMaintenanceSuccessorRuntime(t *testing.T) {
+	const v="1.2.8"
+	local:=os.Getenv("LOCALAPPDATA")
+	build:=os.Getenv("MAINTENANCE_FIXTURE_SOURCE")
+	folder:=os.Getenv("MAINTENANCE_FIXTURE_TEMP")
+	if local=="" || build=="" || folder=="" || os.Getenv("RUNNER_TEMP")=="" {t.Fatal("missing disposable Windows fixture")}
+	root:=filepath.Join(local,"HwigoatRustSetup")
+	if recordedVersion(root)!="1.2.7" {t.Fatal("expected exact predecessor first")}
+	if e:=checkIdle(root);e!=nil {t.Fatal(e)}
+	browser:=filepath.Join(local,"Programs","Hwigoat Rust","Hwigoat Rust.exe")
+	prefs:=filepath.Join(local,"HwigoatRust","session.json")
+	read:=func(path string)[]byte{t.Helper();b,e:=os.ReadFile(path);if e!=nil {t.Fatal(e)};return b}
+	old:=read(browser)
+	previousAgent:=filepath.Join(root,"update-agent-1.2.7.exe")
+	previousAgentBefore:=read(previousAgent)
+	profile:=read(prefs)
+	pub,priv,e:=ed25519.GenerateKey(rand.Reader)
+	if e!=nil {t.Fatal(e)}
+	key:=base64.StdEncoding.EncodeToString(pub)
+	desc:=base64.StdEncoding.EncodeToString(ed25519.Sign(priv,[]byte(descriptor())))
+	stock:=filepath.Join(build,"christmas.bin")
+	stockSHA,e:=fileHash(stock)
+	if e!=nil||stockSHA!=shippedExe {t.Fatal("bad immutable recovery browser pin",e)}
+	stage:=filepath.Join(folder,installerName(v))
+	c:=exec.Command("go","build","-trimpath","-ldflags","-X main.updatePublicKey="+key+" -X main.stockHash="+stockSHA+" -X main.nextSignature="+desc,"-o",stage,".")
+	c.Dir=build
+	if b,e:=c.CombinedOutput();e!=nil {t.Fatalf("build real legacy maintenance installer: %v\n%s",e,b)}
+	bin:=read(stage)
+	sum:=sha256.Sum256(bin)
+	metadata:=manifest{Version:v, SHA256:hex.EncodeToString(sum[:]),Size:int64(len(bin)),File:installerName(v)}
+	raw,_:=json.Marshal(metadata)
+	sig:=[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv,raw)))
+	list,_:=json.Marshal([]any{map[string]any{"tag_name":"v"+v,"draft":false,"prerelease":false,"assets":[]map[string]string{{"name":"update.json"},{"name":"update.sig"},{"name":metadata.File}}}})
+	url:=releaseBase+"v"+v+"/"
+	fetch:=func(path string,limit int64)([]byte,error){
+		b,ok:=map[string][]byte{releaseAPI:list,url+"update.json":raw,url+"update.sig":sig,url+metadata.File:bin}[path]
+		if !ok||int64(len(b))>limit{return nil,errors.New("unexpected offline fixture request")}
+		return b,nil
+	}
+	report:=func(phase,ver,msg string){t.Log(phase,ver,msg)}
+	m,e:=prepareUpgrade(root,pub,fetch,report)
+	if e!=nil||m.Version!=v{t.Fatalf("exact source-equivalent preparation refused valid fixture signature: %v",e)}
+	if e:=installUpgrade(root,pub,v,report);e!=nil{
+		t.Logf("candidate installation log: %s",read(filepath.Join(root,"install.log")))
+		t.Fatal(e)
+	}
+	if recordedVersion(root)!=v {t.Fatal("real maintenance installer did not advance its own numeric receipt")}
+	if !bytes.Equal(read(filepath.Join(root,"update-agent-"+v+".exe")),bin){t.Fatal("installed maintenance updater is not the exact signed fixture")}
+	if bytes.Equal(read(browser),old)||!bytes.Equal(read(browser),read(filepath.Join(build,"prebuilt.exe"))){t.Fatal("legacy browser was not genuinely replaced by the rebuilt maintenance browser")}
+	if !bytes.Equal(read(prefs),profile)||!bytes.Equal(read(previousAgent),previousAgentBefore){t.Fatal("legacy profile or original versioned updater changed during maintenance setup")}
+	if strings.TrimSpace(string(read(filepath.Join(root,"next-channel.txt"))))!="stable" {t.Fatal("old stable channel changed")}
+	if _,e:=os.Stat(filepath.Join(local,"HwigoatTheNextUpdater"));!errors.Is(e,os.ErrNotExist){t.Fatal("legacy installer triggered next without a browser choice")}
+}
