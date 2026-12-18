@@ -4,8 +4,9 @@
 html,body{margin:0;background:#171717}
 video{width:100vw;height:100vh;object-fit:contain}
 button{position:fixed;inset:42% 41% auto;height:16vh;background:#e913d3;color:black;border:0}
+#probe{top:68%;background:#66dd42;height:12vh}
 </style>
-<video playsinline preload="auto"></video><button type="button">Play loopback video</button>
+<video playsinline preload="auto"></video><button type="button">Play loopback video</button><button type="button" id="probe">Read playback status</button>
 <script>
 'use strict';
 const v=document.querySelector('video'), b=document.querySelector('button');
@@ -29,6 +30,7 @@ v.addEventListener('enterpictureinpicture',e=>report('pip_enter_event',{
 }));
 v.addEventListener('leavepictureinpicture',()=>report('pip_leave_event'));
 v.src=location.pathname+'/stream';
+document.getElementById('probe').onclick=()=>report('probe',{trusted:navigator.userActivation.isActive});
 b.onclick=async()=>{
  const trusted=navigator.userActivation.isActive;
  if(!graph){

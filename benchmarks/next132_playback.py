@@ -88,13 +88,15 @@ def ordinary_browser(win, exe, directory, url):
             win.message(hwnd, 0x10, 0, 0)
         try:
             assert app.wait(20) == 0, "real browser did not close cleanly"
+            state=json.loads(profile.read_text(encoding="utf-8"))
+            print("RESTORE STATE", [(w["active"], [t.get("title","") for t in w["tabs"]]) for w in state["windows"]], flush=True)
         except sp.TimeoutExpired:
             app.terminate()
             app.wait(5)
             raise
 
 
-def click(win, hwnd):
+def click(win, hwnd, color=0xd313e9):
     u = C.WinDLL("user32")
     cursor = bind(u, "SetCursorPos", W.BOOL, C.c_int, C.c_int)
     mouse = bind(u, "mouse_event", None, W.DWORD, W.DWORD, W.DWORD, W.DWORD, C.c_size_t)
@@ -107,7 +109,7 @@ def click(win, hwnd):
         try:
             x = (rect.right + rect.left) // 2
             point = next(((x, y) for y in range((rect.bottom+rect.top)//2, rect.bottom, 8)
-                          if all(win.pixel(dc, x+dx, y+dy) == 0xd313e9
+                          if all(win.pixel(dc, x+dx, y+dy) == color
                                  for dx, dy in ((0,0),(-3,0),(3,0),(0,-3),(0,3)))), None)
         finally:
             win.release_dc(None, dc)
@@ -117,7 +119,7 @@ def click(win, hwnd):
             mouse(4, 0, 0, 0, 0)
             return
         time.sleep(.18)
-    raise RuntimeError("visible media control not located")
+    raise RuntimeError(f"visible media control not located (owned page, expected pixel {color:06x})")
 
 
 def tab_click(win, hwnd, index):
@@ -222,8 +224,8 @@ def wait_audio_interval(output, meter, pid, name):
 
 
 def restored_sample(q, previous, since, name, output):
-    same=expect(q, lambda r:r.get("type")=="sample" and not r["hidden"] and
-                r["id"]==previous["id"], after=since)
+    same=expect(q, lambda r:r.get("type")=="probe", after=since)
+    assert same["id"]==previous["id"] and not same["hidden"] and same["trusted"], same
     elapsed=same["wall"]-previous["wall"]
     advance=same["clock"]-previous["clock"]
     assert elapsed>=2.5 and .85<=advance/elapsed<=1.15, (name,elapsed,advance)
@@ -275,6 +277,7 @@ def verify_media(win, exe, root, output, stream, meter):
         wait_audio_interval(output,meter,app.pid,"background-audio")
         reenter=time.monotonic()
         tab_click(win,hwnd,0)
+        click(win,hwnd,0x42dd66)
         restored=restored_sample(q,foreground,reenter,"background-audio-clock-and-decode",output)
 
         tab_click(win,hwnd,1)
@@ -288,6 +291,7 @@ def verify_media(win, exe, root, output, stream, meter):
         verify_quiet_pixels(win,hwnd)
         reenter=time.monotonic()
         tab_click(win,hwnd,0)
+        click(win,hwnd,0x42dd66)
         restored_sample(q,restored,reenter,"minimized-audio-clock-and-decode",output)
 
         before = {x["hwnd"] for x in overlay_windows(win, app, hwnd, 260, 146)}
