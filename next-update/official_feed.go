@@ -36,6 +36,7 @@ var (
 type OfficialFeed struct {
 	client *http.Client
 	pinned ed25519.PublicKey
+	controlStore *Installer
 }
 
 // OfficialFeed derives its immutable trust from the same trusted install
@@ -57,7 +58,9 @@ func (i *Installer) OfficialFeed() (*OfficialFeed,error) {
 		DisableCompression: true,
 		// No environment-proxy or cookie/credential substitution for this lane.
 	}
-	return newOfficialFeed(transport, i.key), nil
+	f := newOfficialFeed(transport, i.key)
+	f.controlStore=i
+	return f,nil
 }
 
 // The only transport-injection seam is package-private for offline fixtures.
@@ -87,6 +90,7 @@ func fixedRequest(u *url.URL) bool {
 		const p="/hwigoat/Hwigoat-Rust/releases/download/"
 		tail,found:=strings.CutPrefix(u.Path,p)
 		tag,name,split:=strings.Cut(tail,"/")
+		if tag==controlTag { return found && split && (name==controlFile || name==controlSignature) }
 		_,valid:=version(tag)
 		return found && split && valid && (name==manifestFile || name==signatureFile || name==archiveName(tag))
 	}
@@ -161,6 +165,7 @@ type OfficialOffer struct {
 	feed *OfficialFeed
 	floor string
 	a Accepted
+	control acceptedControl
 }
 
 func (o OfficialOffer) Version() string { return o.a.Version() }
@@ -211,6 +216,18 @@ func (f *OfficialFeed) Discover(ctx context.Context, installed string) (Official
 	if ctx==nil { return OfficialOffer{},false,ErrOfficialFeedUnavailable }
 	ctx,cancel:=context.WithTimeout(ctx,45*time.Second)
 	defer cancel()
+	if f.controlStore!=nil {
+		c,err:=f.currentControl(ctx)
+		if err!=nil { return OfficialOffer{},false,err }
+		if c.p.Action=="pause" { return OfficialOffer{},false,nil }
+		floor,_:=version(installed)
+		target,_:=version(c.p.Target)
+		minimum,_:=version(c.p.MinimumFloor)
+		if !newer(target,floor) || newer(minimum,floor) { return OfficialOffer{},false,nil }
+		a,err:=f.exact(ctx,c.p.Target,installed)
+		if err!=nil { return OfficialOffer{},false,err }
+		return OfficialOffer{feed:f,floor:installed,a:a,control:c},true,nil
+	}
 	raw,present,err:=f.get(ctx,apiRoot+"?per_page=30",releaseListLimit,false)
 	if err!=nil { return OfficialOffer{},false,err }
 	if !present { return OfficialOffer{},false,ErrOfficialFeedUnavailable }
@@ -227,6 +244,7 @@ func (f *OfficialFeed) Discover(ctx context.Context, installed string) (Official
 func (f *OfficialFeed) Download(ctx context.Context, o OfficialOffer) ([]byte,error) {
 	if ctx==nil || o.feed!=f || !o.a.verified { return nil,ErrOfficialOfferChanged }
 	check:=func() error {
+		if err:=f.revalidateControl(ctx,o);err!=nil { return err }
 		a,err:=f.exact(ctx,o.a.Version(),o.floor)
 		if err!=nil { return err }
 		if a.info!=o.a.info { return ErrOfficialOfferChanged }
