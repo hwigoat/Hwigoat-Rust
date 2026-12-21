@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,8 +35,13 @@ func TestManagedAttemptRetryAndPersistentPolicy(t *testing.T) {
 		checked := make(chan struct{})
 		f := newOfficialFeed(network, pinned)
 		start := func(path string) (func() error, error) {
-			if err := fixtureProbe(ctx, want, path); err != nil {
-				return nil, err
+			wantBytes := "MZ-fixture-" + want
+			if want == "1.3.1d" {
+				wantBytes = "MZ-test-only"
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != wantBytes {
+				return nil, errors.New("normal launcher did not start exact expected slot")
 			}
 			return func() error {
 				select {
@@ -76,7 +80,11 @@ func TestManagedAttemptRetryAndPersistentPolicy(t *testing.T) {
 		}
 		ready := func(ctx context.Context, tag, path string) error {
 			probes.Add(1)
-			return fixtureProbe(ctx, tag, path)
+			got, err := os.ReadFile(path)
+			if err != nil || tag != "1.3.1d" || string(got) != "MZ-test-only" {
+				return errors.New("unexpected bytes in isolated readiness probe")
+			}
+			return nil
 		}
 		var got result
 		if mode == "busy" {
@@ -94,7 +102,7 @@ func TestManagedAttemptRetryAndPersistentPolicy(t *testing.T) {
 		wantDownload := map[string]int32{"interrupted": 1, "retry": 1}[mode]
 		wantProbe := map[string]int32{"retry": 1}[mode]
 		if got.err != nil || got.out.Applied != (mode == "retry") || (got.out.UpdateError != nil) != (mode == "interrupted") || downloads.Load() != wantDownload || probes.Load() != wantProbe {
-			t.Fatalf("%s: outcome %+v launcher error %v, downloads %s probes %s", mode, got.out, got.err, strconv.Itoa(int(downloads.Load())), strconv.Itoa(int(probes.Load())))
+			t.Fatalf("%s: outcome %+v launcher error %v, downloads %d probes %d", mode, got.out, got.err, downloads.Load(), probes.Load())
 		}
 		if mode == "retry" {
 			want = "1.3.1d"
