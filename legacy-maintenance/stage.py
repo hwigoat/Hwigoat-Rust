@@ -64,18 +64,33 @@ def main():
     replace(new_browser, '["--optin-next", &std::process::id().to_string(), &request]', '["--setup-managed-next", &std::process::id().to_string(), &request]')
     replace(new_browser, 'format!("1.3.0b_pb {request}")', 'format!("1.3.1d {request}")')
     replace(new_browser, 'const INVITE_VERSION: &str = "1.3.0b_pb";', 'const INVITE_VERSION: &str = "1.3.1d";')
+    # The signed bridge notice itself is explicit confirmation. Go performs
+    # the same parent, close, anchor, mode and independent package checks.
+    old_invite_action = '''                                            if c.action=="invite_try" && NextInvite::available(app) {
+                                                app.panel=true;
+                                                app.panel_page="about";
+                                                app.show();
+                                                let _=app.chrome.focus();
+                                                let _=app.chrome.evaluate_script("openChoice()");
+                                            } else {app.hide_invite();}'''
+    new_invite_action = '''                                            if c.action=="invite_try" && NextInvite::available(app) &&
+                                                startup_agent.is_none() && upgrade.phase!="ready" {
+                                                explicit_beta=true;
+                                                restart_upgrade=Some(id);
+                                            } else {app.hide_invite();}'''
+    replace(new_browser, old_invite_action, new_invite_action)
     replace(new_browser, 'v.trim() == "1.2.7"', 'v.trim() == "1.2.8"')
     replace(new_browser, 'matches!(root.join("next-130b/installed").try_exists(), Ok(false))', 'root.parent().is_some_and(|p| matches!(p.join("HwigoatTheNextUpdater/next-active-v1.json").try_exists(), Ok(false)))')
     ui = work / "project/src/ui.html"
     replace(ui, '휘고트 더 넥스트 1.3.0b 공개 베타</strong>', '휘고트 더 넥스트 1.3.1d 설치</strong>')
     replace(ui, '<button type="button" id="betaChoose" aria-pressed="false">베타로 업데이트</button>', '<button type="button" id="betaChoose" aria-pressed="false">더 넥스트 설치</button>')
-    replace(ui, '자동 업데이트와 별도입니다. 처음 전환할 때 일반 탭과 북마크, 일부 설정을 복사합니다. 다시 선택하면 기존 베타 프로필을 사용합니다. 로그인·쿠키·비밀번호는 이전하지 않습니다.', '현재 브라우저와 데이터를 유지한 채 별도로 설치합니다. 이전 탭과 북마크 가져오기는 새 휘고트에서 직접 선택하세요.')
+    replace(ui, '자동 업데이트와 별도입니다. 처음 전환할 때 일반 탭과 북마크, 일부 설정을 복사합니다. 다시 선택하면 기존 베타 프로필을 사용합니다. 로그인·쿠키·비밀번호는 이전하지 않습니다.', '기존 브라우저와 프로필을 보존합니다. 설치가 끝나면 변경하지 않은 휘고트 바로가기로 더 넥스트를 열 수 있습니다. 이전 데이터 가져오기는 별도 선택입니다.')
     replace(ui, '작성 중인 내용을 먼저 저장하세요. 확인하면 모든 창을 닫고 약 241 MiB를 내려받아 검증 후 다시 엽니다. H.264와 베타 자동 업데이트는 지원하지 않습니다. 설정 또는 시작 메뉴에서 1.2.6으로 돌아갈 수 있습니다. 베타의 변경 내역은 안정판으로 합쳐지지 않습니다. 미서명 앱으로 Windows 경고가 표시될 수 있습니다.', '작성 중인 내용을 먼저 저장하세요. 현재 브라우저를 정상 종료한 뒤 검증된 설치 프로그램을 열고, 그 안에서 업데이트 선택을 확인합니다.')
     replace(ui, '확인하고 베타로 재시작</button>', '확인하고 설치 시작</button>')
     replace(ui, '<span>THE NEXT</span><span>1.3.0b</span>', '<span>THE NEXT</span><span>1.3.1d</span>')
     replace(ui, 'aria-label="베타 안내 닫기"', 'aria-label="더 넥스트 안내 닫기"')
-    replace(ui, '1.3.0b 공개 베타에서 새 테마와 파일 탐색기를 만나보세요. <br>언제든 1.2.6으로 돌아갈 수 있습니다.', '별도 검증된 더 넥스트를 설치하세요. <br>기존 휘고트와 데이터는 그대로 남습니다.')
-    replace(ui, '>베타 체험하기</button>', '>설치 안내 보기</button>')
+    replace(ui, '1.3.0b 공개 베타에서 새 테마와 파일 탐색기를 만나보세요. <br>언제든 1.2.6으로 돌아갈 수 있습니다.', '1.3.1d를 설치하려면 열어둔 작업을 저장하세요. <br>확인하면 이 브라우저가 정상 종료됩니다. 기존 데이터는 보존됩니다.')
+    replace(ui, '>베타 체험하기</button>', '>확인하고 1.3.1d 설치</button>')
     payload = work / "managed_payload"
     payload.mkdir()
     for path in inputs:
