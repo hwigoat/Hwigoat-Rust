@@ -55,16 +55,45 @@ url=f"http://127.0.0.1:{server.server_port}/legacy-window"
 marker={"url":"https://example.org/kept-maintenance","title":"Retained through managed transition"}
 session.write_text(json.dumps({"auto_update":False,"tabs":[{"url":url,"title":"Legacy maintenance fixture"}],"bookmarks":[marker]}),encoding="utf-8")
 assert not (local/"HwigoatTheNextUpdater").exists()
-p=sp.Popen([str(app)],env=dict(os.environ,HWIGOAT_PB_UI_PROBE="1"),cwd=app.parent)
+
+def stock_shortcuts():
+    # Inspect the actual links emitted by the pinned historical Setup. The
+    # test never fabricates, prepoints, or overwrites one of those links.
+    script=r"""
+$ErrorActionPreference='Stop'
+$ws=New-Object -ComObject WScript.Shell
+$links=@(foreach($folder in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Select-Object -Unique) {
+  if (!$folder) {continue}
+  $p=Join-Path $folder 'Hwigoat Rust.lnk'
+  if (![IO.File]::Exists($p)) {continue}
+  $s=$ws.CreateShortcut($p)
+  [PSCustomObject]@{path=$p;target=$s.TargetPath;args=$s.Arguments;working=$s.WorkingDirectory}
+})
+ConvertTo-Json -InputObject $links -Compress
+"""
+    return json.loads(sp.check_output(
+        ["powershell.exe","-NoProfile","-NonInteractive","-Command",script],
+        timeout=20,creationflags=sp.CREATE_NO_WINDOW))
+
+links=stock_shortcuts()
+original=[item for item in links if Path(item["target"]).resolve()==app and
+          not item["args"] and Path(item["working"]).resolve()==app.parent]
+assert original,"No untouched standard shortcut targeted the installed browser"
+print("Verified untouched stock shortcut target and empty launch arguments",flush=True)
+link=Path(original[0]["path"])
+old_win=None
+managed_win=None
+os.environ["HWIGOAT_PB_UI_PROBE"]="1"
 try:
-    w=get(app)
-    assert w[1].pid==p.pid
+    os.startfile(str(link))
+    old_win=get(app)
     until(lambda:any(path=="/legacy-window" for path,ua in hits),"real old WebView2 content")
-    until(lambda:control(w[0],"설치 안내 보기",False),"one-time native maintenance invitation",45)
-    control(w[0],"설치 안내 보기")
-    until(lambda:control(w[0],"확인하고 설치 시작",False),"native legacy setup choice",25)
-    control(w[0],"확인하고 설치 시작")
-    assert p.wait(55)==0,"old browser did not close normally after confirmation"
+    assert stock_shortcuts()==links, "Original links changed before confirmation"
+    until(lambda:control(old_win[0],"확인하고 1.3.1d 설치",False),"one-time native maintenance invitation",45)
+    assert not (local/"HwigoatTheNextUpdater").exists(), "The notice silently installed Next"
+    control(old_win[0],"확인하고 1.3.1d 설치")
+    assert old_win[1].wait(55) in (0,None),"old browser did not close normally after confirmation"
+    old_win=None
     preserved=session.read_bytes()
     archive=until(lambda:next(iter(root.glob(".managed-setup-*/Hwigoat-Next-Setup.exe")),None),"authenticated successor launched exact embedded setup",65)
     dialog(archive,"휘고트 브라우저 설치",7)
@@ -80,12 +109,37 @@ try:
     assert app_hash==digest(app) and agent_hash==digest(agent)
     assert session.read_bytes()==preserved and marker in json.loads(preserved)["bookmarks"]
     assert not (local/"HwigoatTheNext131WebView2"/"session.json").exists()
+    assert (root/"next-shortcut-result.txt").read_text().strip()=="ready"
+    changed={item["path"]:item for item in stock_shortcuts()}
+    assert changed[str(link)]["args"]=="--launch"
+    assert Path(changed[str(link)]["target"]).resolve()==helper.resolve()
+    assert Path(changed[str(link)]["working"]).resolve()==helper.parent.resolve()
+    for item in links:
+        if item not in original:
+            assert changed[item["path"]]==item,"A shortcut that did not match legacy ownership was changed"
+    # Start the same original .lnk via Windows again, not the helper EXE.
+    os.environ.pop("HWIGOAT_PB_UI_PROBE",None)
+    os.startfile(str(link))
+    def visible_managed():
+        for proc in psutil.process_iter(["exe","name"]):
+            exe=proc.info["exe"]
+            if exe and (proc.info["name"] or "").lower()=="hwigoat-rust.exe":
+                path=Path(exe).resolve()
+                if path.is_relative_to(updater):
+                    w=window(path)
+                    if w: return w
+        return None
+    managed_win=until(visible_managed,"same original shortcut opens managed 1.3.1d",75)
+    assert not processes(app), "Original icon launched the legacy browser again"
+    close(managed_win)
+    managed_win=None
+    assert session.read_bytes()==preserved and app_hash==digest(app) and agent_hash==digest(agent)
+    print("PASS: inspected the unchanged historical shortcut before choice; opened signed Next 1.3.1d using that same icon after commit, no legacy profile or executable changes.",flush=True)
     recovery_state()
     print("LOCAL RECOVERY STATE PRESERVED:",recovery_case,flush=True)
     print("PASS: real legacy maintenance browser UI started separately authenticated managed Setup after a normal close; 1.2.8 receipt and profile retained, 1.3.1d verified, default-off, no automatic import.",flush=True)
 finally:
-    if p.poll() is None:
-        w=window(app)
-        if w and w[1].pid==p.pid:
-            close(w)
+    if old_win and old_win[1].is_running(): close(old_win)
+    if managed_win and managed_win[1].is_running(): close(managed_win)
+    os.environ.pop("HWIGOAT_PB_UI_PROBE",None)
     server.shutdown()
