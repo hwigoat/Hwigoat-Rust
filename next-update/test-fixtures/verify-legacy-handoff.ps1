@@ -1,8 +1,9 @@
-param([switch]$ProveSuccessor,[ValidateSet('embedded','present','absent')][string]$LocalRecovery='embedded',[switch]$Census)
+param([switch]$ProveSuccessor,[ValidateSet('embedded','present','absent')][string]$LocalRecovery='embedded',[switch]$Census,[switch]$FixedEntry)
 if ($LocalRecovery -ne 'embedded' -and !$ProveSuccessor) { throw 'A local recovery test must install the actual successor' }
 if ($Census -and (!$ProveSuccessor -or $LocalRecovery -eq 'embedded')) {
   throw 'Census test requires the real no-embed successor; never fall back to the smaller original eligibility list.'
 }
+if ($FixedEntry -and !$Census) {throw 'Fixed entry is tested only through the actual local-only census successor'}
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 function Native([string]$Label) {
@@ -148,7 +149,7 @@ try {
   $pid127=$window.Id
   CloseNormally $window 'post-authentic v1.2.7 iteration'
   $baseline=(Get-FileHash $legacyExe).Hash
-  if ($env:GITHUB_REF_NAME -ceq 'verify/next-131d-normal-shortcut-handoff') {
+  if ($FixedEntry -or $env:GITHUB_REF_NAME -ceq 'verify/next-131d-normal-shortcut-handoff') {
     # Independently exercise the unmodified shipped v1.2.7 selector through
     # its original installer-created shortcut, before introducing the bridge.
     $shell=New-Object -ComObject WScript.Shell
@@ -199,9 +200,25 @@ try {
     $package=Join-Path $root 'managed-setup-package'
     $packageBundle=Join-Path $package 'bundle'
     New-Item -ItemType Directory -Path $packageBundle -Force | Out-Null
-    Copy-Item -LiteralPath $setup -Destination $package
     Copy-Item "$fixture/test-bundle-1.3.1d/*" $packageBundle
-    $hash=(Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
+    $packagedSetup=Join-Path $package 'Hwigoat-Next-Setup.exe'
+    if ($FixedEntry) {
+      $worker=Join-Path $packageBundle 'worker.exe'
+      $dispatcher=Join-Path $packageBundle 'dispatcher.exe'
+      go build -ldflags "-X main.publisherKey=$pub" -o $worker ./next-update/launcher
+      Native 'Build the reviewed fixed-entry worker fixture'
+      $wd=(Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash.ToLowerInvariant()
+      go build -ldflags "-X main.initialWorkerDigest=$wd" -o $dispatcher ./next-update/dispatcher
+      Native 'Build the pinned fixed entry fixture'
+      $dd=(Get-FileHash -LiteralPath $dispatcher -Algorithm SHA256).Hash.ToLowerInvariant()
+      go build -ldflags "-X main.publisherKey=$pub -X main.fixedEntryDigest=$dd -X main.fixedWorkerDigest=$wd" -o $packagedSetup ./next-update/launcher
+      Native 'Build the independently pinned legacy successor managed Setup fixture'
+      $env:MAINTENANCE_FIXED_ENTRY_DIGEST=$dd
+      $env:MAINTENANCE_FIXED_WORKER_DIGEST=$wd
+    } else {
+      Copy-Item -LiteralPath $setup -Destination $packagedSetup
+    }
+    $hash=(Get-FileHash -LiteralPath $packagedSetup).Hash.ToLowerInvariant()
     if ($LocalRecovery -eq 'embedded') {
       python legacy-maintenance/stage.py $checked $maintenance $package $hash
       Native 'Stage historic fixture variant'

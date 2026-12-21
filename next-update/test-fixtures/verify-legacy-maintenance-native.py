@@ -81,6 +81,26 @@ original=[item for item in links if Path(item["target"]).resolve()==app and
 assert original,"No untouched standard shortcut targeted the installed browser"
 print("Verified untouched stock shortcut target and empty launch arguments",flush=True)
 link=Path(original[0]["path"])
+if entry_digest:=os.environ.get("MAINTENANCE_FIXED_ENTRY_DIGEST"):
+    # In the disposable runner, make the second genuine historical shortcut
+    # resemble a user-customized link. The migration must preserve that link.
+    assert len(original)>1, "The negative ownership test needs separate Desktop and Programs links"
+    untouched=original[0]
+    altered=Path(original[1]["path"])
+    command=r'''
+$ErrorActionPreference='Stop'
+$l=(New-Object -ComObject WScript.Shell).CreateShortcut($env:HWIGOAT_TEST_SECOND_LINK)
+$l.Arguments='--owner-specific-fixture'
+$l.Save()
+'''
+    sp.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",command],
+           env=dict(os.environ,HWIGOAT_TEST_SECOND_LINK=str(altered)),check=True,timeout=20,
+           creationflags=sp.CREATE_NO_WINDOW)
+    links=stock_shortcuts()
+    original=[item for item in links if Path(item["target"]).resolve()==app and
+              not item["args"] and Path(item["working"]).resolve()==app.parent]
+    assert untouched in original and any(item["path"]==str(altered) and
+           item["args"]=="--owner-specific-fixture" for item in links)
 old_win=None
 managed_win=None
 os.environ["HWIGOAT_PB_UI_PROBE"]="1"
@@ -102,9 +122,19 @@ try:
     updater=local/"HwigoatTheNextUpdater"
     helpers=list(updater.glob("launcher/*/Hwigoat-Next.exe"))
     assert len(helpers)==1
-    helper=helpers[0]
+    worker=helpers[0]
+    entry_digest=os.environ.get("MAINTENANCE_FIXED_ENTRY_DIGEST")
+    worker_digest=os.environ.get("MAINTENANCE_FIXED_WORKER_DIGEST")
+    assert bool(entry_digest)==bool(worker_digest)
+    if entry_digest:
+        helper=updater/"entry"/"Hwigoat-Next.exe"
+        assert digest(helper)==entry_digest and digest(worker)==worker_digest
+        assert worker.parent.name==worker_digest
+    else:
+        helper=worker
+        assert not (updater/"entry").exists()
     assert sp.check_output([str(helper),"--status"],timeout=15).strip()==b"1.3.1d"
-    assert sp.check_output([str(helper),"--auto-updates"],timeout=15).strip()==b"Automatic updates: off"
+    assert sp.check_output([str(worker),"--auto-updates"],timeout=15).strip()==b"Automatic updates: off"
     assert receipt==(root/"installed-version.txt").read_bytes()
     assert app_hash==digest(app) and agent_hash==digest(agent)
     assert session.read_bytes()==preserved and marker in json.loads(preserved)["bookmarks"]

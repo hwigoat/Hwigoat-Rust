@@ -90,7 +90,11 @@ func stageManaged(root string) (string,error) {
 	defer func(){if !keep { _ = os.RemoveAll(scratch) }}()
 	bundle:=filepath.Join(scratch,"bundle")
 	if err:=os.Mkdir(bundle,0700);err!=nil {return "",err}
-	for _,name:=range []string{managedSetupExe,"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-"+managedTarget+"-Windows-x64.zip"} {
+	names := []string{managedSetupExe, "next-webview2-update.json", "next-webview2-update.sig", "Hwigoat-The-Next-"+managedTarget+"-Windows-x64.zip"}
+	dispatcher, _, err := fixedManagedPayload()
+	if err != nil { return "", err }
+	if len(dispatcher) != 0 { names = append(names, "dispatcher.exe", "worker.exe") }
+	for _, name := range names {
 		b,err:=managedPayload.ReadFile("managed_payload/"+name)
 		if err!=nil{return "",err}
 		dir:=bundle
@@ -145,19 +149,8 @@ func retargetManagedShortcuts(root string) (bool, error) {
 	mode, err := boundedUpdateRead(filepath.Join(root, modeFile), 200)
 	if err != nil || string(mode) != "stable" { return false, errors.New("legacy lane changed during managed Setup") }
 	if err := checkIdle(root); err != nil { return false, err }
-	setup, err := managedPayload.ReadFile("managed_payload/" + managedSetupExe)
+	helper, err := approvedManagedLauncher(filepath.Dir(root))
 	if err != nil { return false, err }
-	digest := sha256.Sum256(setup)
-	hash := hex.EncodeToString(digest[:])
-	local := filepath.Dir(root)
-	updater := filepath.Join(local, "HwigoatTheNextUpdater")
-	dir := filepath.Join(updater, "launcher", hash)
-	helper := filepath.Join(dir, "Hwigoat-Next.exe")
-	for _, p := range []string{local, updater, filepath.Dir(dir), dir} {
-		if err := plain(p, true); err != nil { return false, err }
-	}
-	if err := plain(helper, false); err != nil { return false, err }
-	if err := verifyHash(helper, hash); err != nil { return false, err }
 	// In case install/package changed, identify the exact launcher state again
 	// before editing links, not merely by a success-marker file.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -175,6 +168,56 @@ func retargetManagedShortcuts(root string) (bool, error) {
 	output, err := c.Output()
 	if err != nil { return false, err }
 	return strings.TrimSpace(string(output)) == "ready", nil
+}
+
+func fixedManagedPayload() (dispatcher, worker []byte, err error) {
+	d, de := managedPayload.ReadFile("managed_payload/dispatcher.exe")
+	w, we := managedPayload.ReadFile("managed_payload/worker.exe")
+	if errors.Is(de, os.ErrNotExist) && errors.Is(we, os.ErrNotExist) { return nil, nil, nil }
+	if de != nil || we != nil || len(d) < 2 || len(w) < 2 || len(d) > 32<<20 || len(w) > 32<<20 ||
+		string(d[:2]) != "MZ" || string(w[:2]) != "MZ" || sha256.Sum256(d) == sha256.Sum256(w) {
+		return nil, nil, errors.New("invalid fixed-entry payload family")
+	}
+	return d, w, nil
+}
+
+func approvedManagedLauncher(local string) (string, error) {
+	updater := filepath.Join(local, "HwigoatTheNextUpdater")
+	entryDir := filepath.Join(updater, "entry")
+	entry := filepath.Join(entryDir, "Hwigoat-Next.exe")
+	d, w, err := fixedManagedPayload()
+	if err != nil { return "", err }
+	if len(d) != 0 {
+		dh, wh := sha256.Sum256(d), sha256.Sum256(w)
+		workerDigest := hex.EncodeToString(wh[:])
+		dir := filepath.Join(updater, "launcher", workerDigest)
+		worker := filepath.Join(dir, "Hwigoat-Next.exe")
+		for _, p := range []string{local, updater, entryDir, filepath.Dir(dir), dir} {
+			if err := plain(p, true); err != nil { return "", err }
+		}
+		for _, check := range []struct{path, digest string}{
+			{entry, hex.EncodeToString(dh[:])}, {worker, workerDigest},
+		} {
+			if err := plain(check.path, false); err != nil { return "", err }
+			if err := verifyHash(check.path, check.digest); err != nil { return "", err }
+		}
+		return entry, nil
+	}
+	if _, err := os.Lstat(entryDir); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("legacy package cannot override an existing fixed entry")
+	}
+	setup, err := managedPayload.ReadFile("managed_payload/" + managedSetupExe)
+	if err != nil { return "", err }
+	digest := sha256.Sum256(setup)
+	hash := hex.EncodeToString(digest[:])
+	dir := filepath.Join(updater, "launcher", hash)
+	helper := filepath.Join(dir, "Hwigoat-Next.exe")
+	for _, p := range []string{local, updater, filepath.Dir(dir), dir} {
+		if err := plain(p, true); err != nil { return "", err }
+	}
+	if err := plain(helper, false); err != nil { return "", err }
+	if err := verifyHash(helper, hash); err != nil { return "", err }
+	return helper, nil
 }
 
 const migrateManagedShortcutScript = `

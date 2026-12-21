@@ -39,7 +39,13 @@ def main():
     if work.exists():
         raise RuntimeError("must stage in a new folder")
     inputs = [package / PAYLOAD_NAMES[0], *(package / "bundle" / x for x in PAYLOAD_NAMES[1:])]
-    size_limits = [32 << 20, 8192, 88, 32 << 20]
+    fixed = [package / "bundle" / name for name in ("dispatcher.exe", "worker.exe")]
+    fixed_present = [os.path.lexists(path) for path in fixed]
+    if any(fixed_present):
+        if not all(fixed_present):
+            raise RuntimeError("incomplete fixed-entry reviewed package")
+        inputs.extend(fixed)
+    size_limits = [32 << 20, 8192, 88, 32 << 20] + ([32 << 20] * 2 if all(fixed_present) else [])
     for path, maximum in zip(inputs, size_limits):
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= maximum:
             raise RuntimeError("required bounded managed package asset is missing")
@@ -47,6 +53,14 @@ def main():
         raise RuntimeError('managed Setup differs from the previously audited bytes')
     if inputs[2].stat().st_size != 88:
         raise RuntimeError("unexpected managed signature encoding")
+    if all(fixed_present):
+        setup, dispatcher, worker = (path.read_bytes() for path in (inputs[0], *fixed))
+        dispatch_pin = hashlib.sha256(dispatcher).hexdigest().encode("ascii")
+        worker_pin = hashlib.sha256(worker).hexdigest().encode("ascii")
+        if dispatch_pin == worker_pin or any(asset[:2] != b"MZ" for asset in (dispatcher, worker)):
+            raise RuntimeError("invalid fixed-entry package family")
+        if dispatch_pin not in setup or worker_pin not in setup or worker_pin not in dispatcher:
+            raise RuntimeError("fixed-entry payload differs from reviewed Setup or dispatcher pins")
     env = dict(os.environ)
     # Source preparation only. This does not bypass any running install check.
     # The historical builder's optional CEF artifact is not used to build Go/Rust source.

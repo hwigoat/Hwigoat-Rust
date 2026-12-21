@@ -54,6 +54,22 @@ class PreflightTests(unittest.TestCase):
         self.assertRaises(ValueError,s.archive_body,make("../hwigoat-rust.exe",[]))
         self.assertRaises(ValueError,s.archive_body,make("hwigoat-rust.exe",["second.exe"]))
 
+    def test_fixed_entry_requires_reviewed_pins_and_exact_bundled_bytes(self):
+        publisher = b"reviewed publisher pin"
+        worker = b"worker fixture " + publisher
+        dispatcher = b"dispatcher fixture " + s.digest(worker).encode("ascii")
+        setup = b"setup fixture " + s.digest(dispatcher).encode("ascii") + s.digest(worker).encode("ascii")
+        assets = dict(zip(s.FIXED_PE, (dispatcher, worker)))
+        outer = b"successor fixture " + dispatcher + worker
+        self.assertEqual(s.fixed_executables(assets, setup, outer, publisher),
+                         {"Managed-Dispatcher.exe": dispatcher, "Managed-Worker.exe": worker})
+        for unsafe in ((assets, setup, dispatcher, publisher),
+                       (assets, setup, outer, b"wrong publisher"),
+                       (assets, b"wrong setup pins", outer, publisher),
+                       (dict(zip(s.FIXED_PE, (worker, dispatcher))), setup, outer, publisher),
+                       (dict.fromkeys(s.FIXED_PE, worker), setup, outer, publisher)):
+            self.assertRaises(ValueError, s.fixed_executables, *unsafe)
+
     def test_verification_only_uses_public_known_vector(self):
         # RFC 8032 test 1 (empty message). No signing/test private key.
         public=bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")

@@ -29,6 +29,10 @@ ZIP = f"Hwigoat-The-Next-{MANAGED}-Windows-x64.zip"
 LEGACY = f"Hwigoat_Rust_Setup_v{WIRE}_x64.exe"
 PE_NAMES = ("Managed-Setup.exe", "Managed-Browser.exe", "Legacy-Setup.exe",
             "Legacy-Browser.exe", "Historical-Setup.exe", "Historical-Browser.exe")
+FIXED_PE = {
+    "managed/bundle/dispatcher.exe": "Managed-Dispatcher.exe",
+    "managed/bundle/worker.exe": "Managed-Worker.exe",
+}
 
 
 def require(ok, reason):
@@ -182,8 +186,19 @@ def archive_body(b):
     return leaf
 
 
-def validate(root, snapshot, historical_reference=None):
+def fixed_executables(reviewed, setup, successor, publisher):
+    d = reviewed["managed/bundle/dispatcher.exe"]
+    w = reviewed["managed/bundle/worker.exe"]
+    d_pin, w_pin = digest(d).encode("ascii"), digest(w).encode("ascii")
+    require(d_pin != w_pin and all(x != setup for x in (d, w)), "fixed entry and worker must be distinct binaries")
+    require(d_pin in setup and w_pin in setup and w_pin in d and publisher in w, "reviewed fixed entry or worker has incorrect embedded pins")
+    require(d in successor and w in successor, "legacy successor does not embed exact reviewed fixed entry and worker")
+    return {name: reviewed[path] for path, name in FIXED_PE.items()}
+
+
+def validate(root, snapshot, historical_reference=None, fixed_entry=False):
     local_only = historical_reference is not None
+    require(not fixed_entry or local_only, "fixed-entry delivery requires local-only historical recovery")
     if local_only:
         historical_reference = Path(os.path.abspath(historical_reference))
         require(root not in historical_reference.parents and snapshot not in historical_reference.parents,
@@ -203,6 +218,8 @@ def validate(root, snapshot, historical_reference=None):
         "recovery/Historical-Setup.exe": LIMIT, "recovery/Historical-Browser.exe": LIMIT,
         "review/Legacy-Browser.exe": LIMIT,
     }
+    if fixed_entry:
+        limits.update({path: LIMIT for path in FIXED_PE})
     if local_only:
         del limits["recovery/Historical-Setup.exe"], limits["recovery/Historical-Browser.exe"]
         check_local_inventory(root, set(limits) | {"review/legacy-public-key.b64", "review/windows-reviewed-bytes.json"})
@@ -261,8 +278,10 @@ def validate(root, snapshot, historical_reference=None):
     if local_only:
         # Inspect each final PE plus the raw managed ZIP and its only decoded
         # member. The verified old bytes are never copied into the stage.
-        reject_embedded_stock([*zip(PE_NAMES[:4], final), (ZIP, archive)], (prior_setup, prior_app))
         pes = dict(zip(PE_NAMES[:4], final))
+        if fixed_entry:
+            pes.update(fixed_executables(r, setup, legacy, pk64))
+        reject_embedded_stock([*pes.items(), (ZIP, archive)], (prior_setup, prior_app))
     else:
         prior_setup, prior_app = r["recovery/Historical-Setup.exe"], r["recovery/Historical-Browser.exe"]
         require(digest(prior_setup) == STOCK_SETUP and digest(prior_app) == STOCK_BROWSER, "exact stock rollback pins changed")
@@ -279,6 +298,7 @@ def validate(root, snapshot, historical_reference=None):
             out.write(b)
     return dict(scope="offline signed-stage inspection; not production authorization",
                 layout="local-only" if local_only else "embedded",
+                fixed_entry=fixed_entry,
                 action=p["action"], legacy_wire=WIRE, managed_tag=MANAGED,
                 key_fingerprint=ANCHOR, windows_reviews=ids,
                 executable_sha256={name:digest(b) for name,b in pes.items()})
@@ -306,6 +326,7 @@ def main():
     p = sub.add_parser("stage")
     p.add_argument("stage")
     p.add_argument("snapshot")
+    p.add_argument("--fixed-entry", action="store_true", help="require two reviewed fixed-entry assets and their Windows trust checks")
     p.add_argument("--historical-reference", help="verify local-only delivery with external exact original Windows Setup; never copied or executed")
     local = sub.add_parser("local-recovery")
     local.add_argument("local_app_data")
@@ -322,7 +343,7 @@ def main():
     snapshot = plain_dir(args.snapshot)
     require(stage != snapshot and snapshot not in stage.parents and stage not in snapshot.parents and
             not list(snapshot.iterdir()), "use a separate empty snapshot folder")
-    print(json.dumps(validate(stage, snapshot, args.historical_reference), sort_keys=True))
+    print(json.dumps(validate(stage, snapshot, args.historical_reference, args.fixed_entry), sort_keys=True))
 
 
 if __name__ == "__main__":

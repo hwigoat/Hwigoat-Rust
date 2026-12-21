@@ -6,7 +6,8 @@ param(
   [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$PublisherSubject,
   [Parameter(Mandatory)][uri]$TimestampUrl,
   [switch]$CheckLocalPublisher,
-  [string]$HistoricalReference
+  [string]$HistoricalReference,
+  [switch]$FixedEntry
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -31,6 +32,7 @@ $cache=Join-Path ([IO.Path]::GetTempPath()) ('hwigoat-private-preflight-'+[Guid]
 try {
   $layout=@()
   if ($HistoricalReference) { $layout=@('--historical-reference',$HistoricalReference) }
+  if ($FixedEntry) { $layout+= '--fixed-entry' }
   $result=python "$PSScriptRoot/validate_stage.py" stage $Stage $cache @layout
   if ($LASTEXITCODE -ne 0 -or !$result) { throw 'Offline signed-stage validation blocked.' }
   $evidence=$result | ConvertFrom-Json
