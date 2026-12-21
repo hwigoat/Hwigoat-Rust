@@ -1,3 +1,4 @@
+param([switch]$FixedEntry)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -102,6 +103,12 @@ function Complete-SetupDialog($Action, [int] $Choice, [int] $ShowTimeoutSeconds 
       $Process.Refresh()
       if ($Process.HasExited) { throw "$($Action.Label): exited $($Process.ExitCode) before opening its native dialog" }
       $dialog = [SetupDialogs]::Find([uint32]$Process.Id)
+      if ($FixedEntry -and $dialog -eq [IntPtr]::Zero) {
+        foreach ($child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id)")) {
+          $dialog = [SetupDialogs]::Find([uint32]$child.ProcessId)
+          if ($dialog -ne [IntPtr]::Zero) { break }
+        }
+      }
     } while ($dialog -eq [IntPtr]::Zero -and $watch.Elapsed.TotalSeconds -lt $ShowTimeoutSeconds)
     if ($dialog -eq [IntPtr]::Zero) { throw "$($Action.Label): no native choice within ${ShowTimeoutSeconds}s" }
     if ([SetupDialogs]::DefaultButton($dialog) -ne 7) { throw "$($Action.Label): No was not default" }
@@ -161,6 +168,16 @@ try {
     $helper = Join-Path $work 'hwigoat-next-launcher.exe'
     go build -ldflags "-X main.publisherKey=$pub" -o $helper ./next-update/launcher
     Assert-Native 'Build actual launcher command'
+    if ($FixedEntry) {
+      $workerDigest = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant()
+      $fixedEntryFixture = Join-Path $work 'dispatcher.exe'
+      go build -ldflags "-X main.initialWorkerDigest=$workerDigest" -o $fixedEntryFixture ./next-update/dispatcher
+      Assert-Native 'Build separately pinned offline dispatcher'
+      $entryDigest = (Get-FileHash -LiteralPath $fixedEntryFixture -Algorithm SHA256).Hash.ToLowerInvariant()
+      $fixedSetup = Join-Path $work 'Hwigoat-Next-Fixed-Setup.exe'
+      go build -ldflags "-X main.publisherKey=$pub -X main.fixedEntryDigest=$entryDigest -X main.fixedWorkerDigest=$workerDigest" -o $fixedSetup ./next-update/launcher
+      Assert-Native 'Build fixed-entry Setup with exact embedded pins'
+    }
   } finally { Pop-Location }
 
   $env:LOCALAPPDATA = $cache
@@ -272,6 +289,11 @@ try {
   }
   if ((Get-FileHash -LiteralPath $migrated).Hash -cne $nextHash -or (Get-FileHash -LiteralPath $oldSession).Hash -cne $legacyHash -or (Get-FileHash -LiteralPath $oldReceipt).Hash -cne $receiptHash) { throw 'Unexpected legacy receipt/profile or existing Next profile mutation' }
   Write-Output 'PASS: authentic launcher entry point signed test 1.3.1d, explicit legacy import default No, allowlisted import, repeat rejection and old receipt/profile unchanged.'
+  if ($FixedEntry) {
+    Write-Output 'PASS: fixed native Programs entry, digest-pinned installed worker, preserved opt-in on repeat, tamper refusal.'
+    return
+  }
+
 
   # Unpack and run the exact Setup ZIP entrypoint under a disposable second profile.
   # Programs uses the disposable GitHub-hosted VM's new, specifically owned folder.
@@ -281,7 +303,13 @@ try {
   $extracted = Join-Path $work 'setup-extracted'
   New-Item -ItemType Directory -Path $layout | Out-Null
   Copy-Item -LiteralPath $bundleD -Destination (Join-Path $layout 'bundle') -Recurse
-  Copy-Item -LiteralPath $helper -Destination (Join-Path $layout 'Hwigoat-Next-Setup.exe')
+  $setupSource = $helper
+  if ($FixedEntry) {
+    $setupSource = $fixedSetup
+    Copy-Item -LiteralPath $fixedEntryFixture -Destination (Join-Path $layout 'bundle/dispatcher.exe')
+    Copy-Item -LiteralPath $helper -Destination (Join-Path $layout 'bundle/worker.exe')
+  }
+  Copy-Item -LiteralPath $setupSource -Destination (Join-Path $layout 'Hwigoat-Next-Setup.exe')
   $fixtureZip = Join-Path $work 'Hwigoat-Next-1.3.1d-TEST-ONLY-Setup.zip'
   Compress-Archive -Path (Join-Path $layout '*') -DestinationPath $fixtureZip
   Expand-Archive -LiteralPath $fixtureZip -DestinationPath $extracted
@@ -296,6 +324,14 @@ try {
     $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
     if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
     [IO.File]::WriteAllBytes($testManifest,$originalManifest)
+    if ($FixedEntry) {
+      $badWorker = Join-Path $extracted 'bundle/worker.exe'
+      $workerBytes = [IO.File]::ReadAllBytes($badWorker)
+      [IO.File]::AppendAllText($badWorker,'tampered')
+      $refused = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+      if ($refused.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Foreign packaged worker wrote shortcuts' }
+      [IO.File]::WriteAllBytes($badWorker,$workerBytes)
+    }
     $packed = Start-PackagedDialog 'extracted Setup first-run choice' $setupExe
     Complete-SetupDialog $packed 7 100
     $ws = New-Object -ComObject WScript.Shell
@@ -305,21 +341,60 @@ try {
       'Update settings.lnk'='--update-settings-ui'
       'Import previous data.lnk'='--import-legacy-menu'
       'Version recovery.lnk'='--recovery-ui'
+      'Import CEF beta data.lnk'='--import-cef-standalone-menu'
+      'Import installed CEF beta data.lnk'='--import-cef-installed-menu'
     }
     foreach ($link in $mapping.Keys) {
       $linkPath = Join-Path $apps $link
       if (!(Test-Path -LiteralPath $linkPath)) { throw "Missing Programs link $link" }
       $shortcut = $ws.CreateShortcut($linkPath)
-      if ($shortcut.Arguments -cne $mapping[$link] -or !$shortcut.TargetPath.StartsWith((Join-Path $packageCache 'HwigoatTheNextUpdater\launcher'),[StringComparison]::OrdinalIgnoreCase)) {
+      $correctTarget = $shortcut.TargetPath.StartsWith((Join-Path $packageCache 'HwigoatTheNextUpdater\launcher'),[StringComparison]::OrdinalIgnoreCase)
+      if ($FixedEntry) {
+        $correctTarget = $shortcut.TargetPath -ieq (Join-Path $packageCache 'HwigoatTheNextUpdater\entry\Hwigoat-Next.exe')
+      }
+      if ($shortcut.Arguments -cne $mapping[$link] -or !$correctTarget) {
         throw "Invalid installed target for $link"
       }
       if (!(Test-Path -LiteralPath $shortcut.TargetPath)) { throw "Missing durable helper for $link" }
       $target = $shortcut.TargetPath
     }
-    $zipSetupHash = (Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $zipSetupHash) { throw 'Durable helper changed from Setup executable' }
+    $workerPath = $target
+    $expectedEntry = (Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash
+    if ($FixedEntry) {
+      $expectedEntry = $entryDigest
+      $workerPath = Join-Path $packageCache "HwigoatTheNextUpdater\launcher\$workerDigest\Hwigoat-Next.exe"
+      if ((Get-FileHash -LiteralPath $workerPath -Algorithm SHA256).Hash -ine $workerDigest) { throw 'Installed worker bytes changed' }
+    }
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $expectedEntry) { throw 'Installed entry changed' }
     if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
-    if ((& $target --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
+    if ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
+    if ($FixedEntry) {
+      $invalidArgs = Start-Process -FilePath $target -ArgumentList '--apply-official 1.3.1e' -Wait -PassThru
+      if ($invalidArgs.ExitCode -eq 0) { throw 'Fixed entry accepted a servicing action' }
+      $policyPath = Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
+      & $workerPath --auto-updates required-after-close
+      Assert-Native 'Choose updates in disposable profile'
+      $policyHash = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash
+      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru
+      if ($reinstall.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash) {
+        throw 'Exact same fixed Setup replaced a prior update choice'
+      }
+      & $workerPath --auto-updates off
+      Assert-Native 'Keep real native launch fixture offline'
+      $bytes = [IO.File]::ReadAllBytes($workerPath)
+      try {
+        [IO.File]::AppendAllText($workerPath,'tampered')
+        $invalidWorker = Start-Process -FilePath $target -ArgumentList '--status' -Wait -PassThru
+        if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
+        $refusedRepair = Start-Process -FilePath $setupExe -Wait -PassThru
+        if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
+          throw 'Setup replaced an occupied worker or the fixed entry'
+        }
+      } finally {
+        [IO.File]::WriteAllBytes($workerPath,$bytes)
+      }
+      if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Restored exact fixture worker did not start' }
+    }
     $oldDataDir = Join-Path $packageCache 'HwigoatRust'
     New-Item -ItemType Directory -Path $oldDataDir | Out-Null
     $oldPackProfile = Join-Path $oldDataDir 'session.json'
