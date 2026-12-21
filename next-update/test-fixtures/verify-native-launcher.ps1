@@ -124,6 +124,16 @@ function Complete-SetupDialog($Action, [int] $Choice, [int] $ShowTimeoutSeconds 
   }
 }
 
+function Start-BoundedPackageCheck([string]$Name,[string]$File,[string]$Arguments) {
+  $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+  try {
+    if (!$process.WaitForExit(15000)) { throw "$Name did not exit in 15 seconds" }
+    return $process
+  } finally {
+    if (!$process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 function Expect-Version([string]$Version) {
   $actual = @(& $helper --status)
   Assert-Native 'Read verified active version'
@@ -317,14 +327,14 @@ try {
   $originalManifest = [IO.File]::ReadAllBytes($testManifest)
   try {
     [IO.File]::AppendAllText($testManifest,' ')
-    $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+    $invalidPackage = Start-BoundedPackageCheck 'tampered browser manifest' $setupExe '--setup-package'
     if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
     [IO.File]::WriteAllBytes($testManifest,$originalManifest)
     if ($FixedEntry) {
       $badWorker = Join-Path $extracted 'bundle/worker.exe'
       $workerBytes = [IO.File]::ReadAllBytes($badWorker)
       [IO.File]::AppendAllText($badWorker,'tampered')
-      $refused = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+      $refused = Start-BoundedPackageCheck 'tampered packaged worker' $setupExe '--setup-package'
       if ($refused.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Foreign packaged worker wrote shortcuts' }
       [IO.File]::WriteAllBytes($badWorker,$workerBytes)
     }
@@ -365,13 +375,13 @@ try {
     if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
     if ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
     if ($FixedEntry) {
-      $invalidArgs = Start-Process -FilePath $target -ArgumentList '--apply-official 1.3.1e' -Wait -PassThru
+      $invalidArgs = Start-BoundedPackageCheck 'forbidden dispatcher action' $target '--apply-official 1.3.1e'
       if ($invalidArgs.ExitCode -eq 0) { throw 'Fixed entry accepted a servicing action' }
       $policyPath = Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
       & $workerPath --auto-updates required-after-close
       Assert-Native 'Choose updates in disposable profile'
       $policyHash = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash
-      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru
+      $reinstall = Start-BoundedPackageCheck 'repeat exact Setup' $setupExe '--setup-package'
       if ($reinstall.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash) {
         throw 'Exact same fixed Setup replaced a prior update choice'
       }
@@ -380,9 +390,9 @@ try {
       $bytes = [IO.File]::ReadAllBytes($workerPath)
       try {
         [IO.File]::AppendAllText($workerPath,'tampered')
-        $invalidWorker = Start-Process -FilePath $target -ArgumentList '--status' -Wait -PassThru
+        $invalidWorker = Start-BoundedPackageCheck 'tampered installed worker' $target '--status'
         if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
-        $refusedRepair = Start-Process -FilePath $setupExe -Wait -PassThru
+        $refusedRepair = Start-BoundedPackageCheck 'tampered worker repeat Setup' $setupExe '--setup-package'
         if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
           throw 'Setup replaced an occupied worker or the fixed entry'
         }
@@ -406,7 +416,7 @@ try {
     if ($got.tabs[0].title -cne 'Packaged import fixture' -or $got.history.Count -ne 0 -or (Get-FileHash -LiteralPath $oldPackProfile).Hash -cne $oldPackHash) {
       throw 'Packaged launch entry did not preserve legacy data safely'
     }
-    $again = Start-Process -FilePath $setupExe -Wait -PassThru
+    $again = Start-BoundedPackageCheck 'confirmed repeat Setup' $setupExe '--setup-package'
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
     # Exercise the actual shell shortcut, not just an equivalent CLI invocation.
     Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk')
