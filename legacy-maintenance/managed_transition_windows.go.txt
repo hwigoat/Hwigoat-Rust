@@ -3,13 +3,17 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The legacy signed successor covers these embedded bytes independently of the
@@ -40,8 +44,17 @@ func runManagedTransition(root string) {
 		}
 		os.Exit(1)
 	}
-	if recordedVersion(root)==deploymentID && anchor(root,false)==nil {
-		_ = writeSmall(root,"next-managed-result.txt","setup complete")
+	if recordedVersion(root) == deploymentID && anchor(root, false) == nil {
+		// Setup has already committed and verified the managed slot. A shortcut
+		// failure must not undo that commit or change the old browser/profile.
+		result := "unchanged"
+		if updated, err := retargetManagedShortcuts(root); err != nil {
+			result = "deferred"
+		} else if updated {
+			result = "ready"
+		}
+		_ = writeSmall(root, "next-shortcut-result.txt", result)
+		_ = writeSmall(root, "next-managed-result.txt", "setup complete")
 	}
 }
 
@@ -96,3 +109,94 @@ func provisionManaged(root string) error {
 	if err!=nil || strings.TrimSpace(string(got))!=managedTarget{return errors.New("verified managed installation not confirmed")}
 	return nil
 }
+
+/*
+Retarget only an installer-owned Desktop or Programs "Hwigoat Rust.lnk".
+Do not scan taskbar pins, wrap arbitrary paths, replace the legacy executable,
+touch a profile, or create links where the old installer did not create one.
+*/
+func retargetManagedShortcuts(root string) (bool, error) {
+	old, err := standardPaths(root)
+	if err != nil { return false, err }
+	setup, err := managedPayload.ReadFile("managed_payload/" + managedSetupExe)
+	if err != nil { return false, err }
+	digest := sha256.Sum256(setup)
+	hash := hex.EncodeToString(digest[:])
+	local := filepath.Dir(root)
+	updater := filepath.Join(local, "HwigoatTheNextUpdater")
+	dir := filepath.Join(updater, "launcher", hash)
+	helper := filepath.Join(dir, "Hwigoat-Next.exe")
+	for _, p := range []string{local, updater, filepath.Dir(dir), dir} {
+		if err := plain(p, true); err != nil { return false, err }
+	}
+	if err := plain(helper, false); err != nil { return false, err }
+	if err := verifyHash(helper, hash); err != nil { return false, err }
+	// In case install/package changed, identify the exact launcher state again
+	// before editing links, not merely by a success-marker file.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	status, err := exec.CommandContext(ctx, helper, "--status").Output()
+	if err != nil || strings.TrimSpace(string(status)) != managedTarget {
+		return false, errors.New("verified managed launcher not ready")
+	}
+
+	windows := os.Getenv("SystemRoot")
+	if !filepath.IsAbs(windows) { return false, errors.New("missing Windows system path") }
+	ps := filepath.Join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	c := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", migrateManagedShortcutScript)
+	c.Env = append(os.Environ(), "HWIGOAT_MIGRATION_OLD="+old, "HWIGOAT_MIGRATION_NEW="+helper)
+	output, err := c.Output()
+	if err != nil { return false, err }
+	return strings.TrimSpace(string(output)) == "ready", nil
+}
+
+const migrateManagedShortcutScript = `
+$ErrorActionPreference='Stop'
+$old=$env:HWIGOAT_MIGRATION_OLD
+$helper=$env:HWIGOAT_MIGRATION_NEW
+$ws=New-Object -ComObject WScript.Shell
+function PlainLocalFolder($folder) {
+  if (!$folder -or $folder -notmatch '^[A-Za-z]:\\') { return $false }
+  $full=[IO.Path]::GetFullPath($folder)
+  if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne 'Fixed') {return $false}
+  $item=Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+  while ($item) {
+    if (!(($item.Attributes -band [IO.FileAttributes]::Directory)) -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    if (!$item.Parent) {return $true}
+    $item=$item.Parent
+  }
+  return $false
+}
+function IsOriginal($p) {
+  $file=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+  if (!$file -or ($file.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {return $false}
+  $l=$ws.CreateShortcut($p)
+  return $l.TargetPath -eq $old -and !$l.Arguments -and
+    $l.WorkingDirectory -eq [IO.Path]::GetDirectoryName($old)
+}
+$updated=$false
+foreach($folder in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Select-Object -Unique) {
+  if (!(PlainLocalFolder $folder)) {continue}
+  $p=Join-Path $folder 'Hwigoat Rust.lnk'
+  if (!(IsOriginal $p)) {continue}
+  $temp=Join-Path $folder ([Guid]::NewGuid().ToString('N')+'.lnk')
+  try {
+    $l=$ws.CreateShortcut($temp)
+    $l.TargetPath=$helper
+    $l.Arguments='--launch'
+    $l.WorkingDirectory=[IO.Path]::GetDirectoryName($helper)
+    $l.IconLocation=$old+',0'
+    $l.Description='Hwigoat Browser'
+    $l.Save()
+    $proof=$ws.CreateShortcut($temp)
+    if ($proof.TargetPath -ne $helper -or $proof.Arguments -ne '--launch') {throw 'Shortcut verification failed'}
+    if (!(IsOriginal $p)) {continue}
+    [IO.File]::Replace($temp,$p,[NullString]::Value)
+    $updated=$true
+  } finally {
+    if ([IO.File]::Exists($temp)) {[IO.File]::Delete($temp)}
+  }
+}
+if($updated){'ready'}else{'unchanged'}
+`
