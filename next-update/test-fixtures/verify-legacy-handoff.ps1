@@ -148,6 +148,34 @@ try {
   $pid127=$window.Id
   CloseNormally $window 'post-authentic v1.2.7 iteration'
   $baseline=(Get-FileHash $legacyExe).Hash
+  if ($env:GITHUB_REF_NAME -ceq 'verify/next-131d-normal-shortcut-handoff') {
+    # Independently exercise the unmodified shipped v1.2.7 selector through
+    # its original installer-created shortcut, before introducing the bridge.
+    $shell=New-Object -ComObject WScript.Shell
+    $links=@(foreach($folder in @([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('Desktop')) | Select-Object -Unique) {
+      if (!$folder) {continue}
+      $candidate=Join-Path $folder 'Hwigoat Rust.lnk'
+      if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) {continue}
+      $l=$shell.CreateShortcut($candidate)
+      if ($l.TargetPath -ine $legacyExe -or $l.Arguments -or $l.WorkingDirectory -ine (Split-Path -Parent $legacyExe)) {
+        throw 'Historic shortcut does not match the documented installed selector target'
+      }
+      $candidate
+    })
+    if (!$links.Count) {throw 'No genuine historic shortcut was provisioned'}
+    $hashes=@($links | ForEach-Object {(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash})
+    Start-Process -FilePath $links[0]
+    $stockViaLink=BrowserAt $legacyExe
+    CloseNormally $stockViaLink 'untouched v1.2.7 via original icon'
+    $pid127=$stockViaLink.Id
+    if ((Get-Content $receipt -Raw).Trim() -cne '1.2.7' -or
+        (Get-FileHash -LiteralPath $legacyExe).Hash -cne $baseline -or
+        (Test-Path (Join-Path $local 'HwigoatTheNextUpdater')) -or
+        (Compare-Object $hashes @($links | ForEach-Object {(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash}))) {
+      throw 'Read-only historic shortcut probe changed trusted installed version or links'
+    }
+    Write-Output 'PASS: exact shipped v1.2.7 in its stable lane opened normally from the immutable legacy shortcut, no managed install.'
+  }
   $agent127=Join-Path $legacy 'update-agent-1.2.7.exe'
   if ((Get-FileHash $agent127).Hash.ToLowerInvariant() -cne '492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35') {throw 'Wrong v1.2.7 updater bytes'}
   if (Test-Path $pending) {throw 'Expected cleared authentic pending slot'}
