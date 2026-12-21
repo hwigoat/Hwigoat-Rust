@@ -81,7 +81,8 @@ original=[item for item in links if Path(item["target"]).resolve()==app and
 assert original,"No untouched standard shortcut targeted the installed browser"
 print("Verified untouched stock shortcut target and empty launch arguments",flush=True)
 link=Path(original[0]["path"])
-if entry_digest:=os.environ.get("MAINTENANCE_FIXED_ENTRY_DIGEST"):
+if os.environ.get("MAINTENANCE_FIXED_ENTRY_DIGEST") and (
+        len(original)>1 or os.environ.get("MAINTENANCE_FLEET_NATIVE")!="1"):
     # In the disposable runner, make the second genuine historical shortcut
     # resemble a user-customized link. The migration must preserve that link.
     assert len(original)>1, "The negative ownership test needs separate Desktop and Programs links"

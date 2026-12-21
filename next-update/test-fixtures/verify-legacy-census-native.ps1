@@ -1,4 +1,5 @@
-param([string[]]$Tags=@())
+param([string[]]$Tags=@(),[switch]$FixedEntry,[switch]$ProveManagedUI)
+if ($ProveManagedUI -and !$FixedEntry) {throw 'The extra fleet UI lane requires the actual fixed package'}
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 function Native([string]$Label) { if($LASTEXITCODE -ne 0){ throw "$Label failed ($LASTEXITCODE)" } }
@@ -39,7 +40,21 @@ $setup=Join-Path $fixture 'Hwigoat-Next-Setup.exe'
 $pub=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $browser '1.3.1d' $browser
 Native 'Create ephemeral managed bundle'
 if ($pub -notmatch '^[A-Za-z0-9+/]{43}=$') {throw 'Bad fixture public key'}
-go build -ldflags "-X main.publisherKey=$pub" -o $setup ./next-update/launcher
+if ($FixedEntry) {
+  $worker=Join-Path $fixture 'worker.exe'
+  $dispatcher=Join-Path $fixture 'dispatcher.exe'
+  go build -ldflags "-X main.publisherKey=$pub" -o $worker ./next-update/launcher
+  Native 'Build fixture-only fixed worker'
+  $wd=(Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash.ToLowerInvariant()
+  go build -ldflags "-X main.initialWorkerDigest=$wd" -o $dispatcher ./next-update/dispatcher
+  Native 'Build fixture-only verified fixed entry'
+  $dd=(Get-FileHash -LiteralPath $dispatcher -Algorithm SHA256).Hash.ToLowerInvariant()
+  go build -ldflags "-X main.publisherKey=$pub -X main.fixedEntryDigest=$dd -X main.fixedWorkerDigest=$wd" -o $setup ./next-update/launcher
+  $env:MAINTENANCE_FIXED_ENTRY_DIGEST=$dd
+  $env:MAINTENANCE_FIXED_WORKER_DIGEST=$wd
+} else {
+  go build -ldflags "-X main.publisherKey=$pub" -o $setup ./next-update/launcher
+}
 Native 'Build native Setup fixture'
 $catalog=@{
   'v1.2.7'=@('1.2.7','Hwigoat_Rust_Setup_v1.2.7_x64.exe','492f8ffe64cba26909d09c8fee03fe861b622d4170c935e137b74ef3f5700e35','4c724e4a77cc3ffba58e4e42267acea2fdf2efbe4e63a5bd5869062a8e4169c3','b48a4d0ab11636cf0a862247be318ff94830b9ab2b77db3566cece0290277140','stable')
@@ -101,6 +116,9 @@ $packageBundle=Join-Path $package 'bundle'
 New-Item -ItemType Directory -Path $packageBundle -Force | Out-Null
 Copy-Item -LiteralPath $setup -Destination $package
 Copy-Item "$fixture/test-bundle-1.3.1d/*" $packageBundle
+if ($FixedEntry) {
+  Copy-Item -LiteralPath @($worker,$dispatcher) -Destination $packageBundle
+}
 $hash=(Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
 $maint=Join-Path $root 'early-maintenance'
 $checked=Join-Path $root 'source-checkout'
@@ -190,6 +208,16 @@ try{
   CloseUsed $new
   if ((Get-Content -LiteralPath $session -Raw) -notmatch 'Keep stock bookmark') {throw 'Original bookmark was not preserved after successor launch'}
   Write-Output "CENSUS_FIXTURE_SUCCESS $Tag $expected -> 1.2.8 real browser launch/close, profile preserved"
+  if ($ProveManagedUI) {
+    # Per-cohort isolation, still using exactly its installer-created icon.
+    # Existing recovery-present/absent runs are separate; this fixture does
+    # not claim clean recovery pairs for all installs.
+    $env:MAINTENANCE_RECOVERY_CASE='unmeasured'
+    $env:MAINTENANCE_FLEET_NATIVE='1'
+    python "$PSScriptRoot/verify-legacy-maintenance-native.py" $checked
+    Native "Exercise real $Tag shortcut through approved fixed managed handoff"
+    Write-Output "CENSUS_FIXED_NATIVE_SUCCESS $Tag $expected -> 1.2.8 -> 1.3.1d verified fixed-entry native launch"
+  }
 } finally {
   $env:LOCALAPPDATA=$oldLocal
   $env:APPDATA=$oldRoam
