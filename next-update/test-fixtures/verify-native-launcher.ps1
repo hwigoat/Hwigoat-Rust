@@ -289,10 +289,6 @@ try {
   }
   if ((Get-FileHash -LiteralPath $migrated).Hash -cne $nextHash -or (Get-FileHash -LiteralPath $oldSession).Hash -cne $legacyHash -or (Get-FileHash -LiteralPath $oldReceipt).Hash -cne $receiptHash) { throw 'Unexpected legacy receipt/profile or existing Next profile mutation' }
   Write-Output 'PASS: authentic launcher entry point signed test 1.3.1d, explicit legacy import default No, allowlisted import, repeat rejection and old receipt/profile unchanged.'
-  if ($FixedEntry) {
-    Write-Output 'PASS: fixed native Programs entry, digest-pinned installed worker, preserved opt-in on repeat, tamper refusal.'
-    return
-  }
 
 
   # Unpack and run the exact Setup ZIP entrypoint under a disposable second profile.
@@ -437,6 +433,11 @@ try {
     if (Test-Path -LiteralPath $apps) { Remove-Item -LiteralPath $apps -Recurse -Force }
     $env:LOCALAPPDATA = $cache
   }
+  if ($FixedEntry) {
+    Write-Output 'PASS: fixed native Programs entry, digest-pinned installed worker, preserved opt-in on repeat, tamper refusal.'
+    return
+  }
+
   # Both already published portable instances have no installed helper. This is
   # a deliberate first-time setup, not an update sent back into their binaries.
   function Assert-PortableState([string] $Session, [string] $Tag) {
