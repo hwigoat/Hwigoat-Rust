@@ -20,6 +20,12 @@ import (
 const setupExe = "Hwigoat-Next-Setup.exe"
 const installedExe = "Hwigoat-Next.exe"
 
+// Embedding both pins selects the local fixed-entry setup layout. A partial
+// configuration fails closed. Leaving both unset preserves the historical
+// fixture/legacy handoff path on this verification-only branch.
+var fixedEntryDigest string
+var fixedWorkerDigest string
+
 // Package layout: the setup EXE and a verified three-file bundle/ directory.
 // Never copy a loose browser or other user-provided paths into the slots.
 func installPackage(ctx context.Context, i *update.Installer, root string, k ed25519.PublicKey) error {
@@ -39,6 +45,11 @@ func installPackage(ctx context.Context, i *update.Installer, root string, k ed2
  staged,err:=a.Stage(bytes.NewReader(zip))
  if err!=nil{return err}
  staged.Discard()
+ var helper string
+ if fixedEntryDigest!="" || fixedWorkerDigest!="" {
+  helper,err=update.InstallFixedEntry(root,source,fixedEntryDigest,fixedWorkerDigest)
+  if err!=nil{return err}
+ }
  existing,err:=i.OpenActive()
  if err==nil {
     tag:=existing.Version()
@@ -47,8 +58,10 @@ func installPackage(ctx context.Context, i *update.Installer, root string, k ed2
  } else {
     if err:=installBundle(ctx,i,true,a.Version(),source,k);err!=nil{return err}
  }
- helper,err:=placeLauncher(root,self)
- if err!=nil{return err}
+ if helper=="" {
+  helper,err=placeLauncher(root,self)
+  if err!=nil{return err}
+ }
  if err:=makeLinks(ctx,helper);err!=nil{return err}
  return setupInterface(ctx,i,func()error{return nil})
 }

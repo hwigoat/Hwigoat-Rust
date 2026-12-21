@@ -17,6 +17,7 @@ const (
 	AutomaticRequiredAfterClose AutomaticPolicy = "required-after-close"
 	policyRecord = "next-automatic-policy-v1"
 	policyLock = ".next-automatic-policy-lock"
+	managedAttemptLock = ".next-managed-update-attempt"
 )
 
 func (i *Installer) AutomaticPolicy() (AutomaticPolicy,error) {
@@ -150,9 +151,21 @@ func(i *Installer) runManaged(ctx context.Context,start ManagedStart,probe Probe
 	// A secondary launch may have returned after requesting an additional
 	// window from the existing browser. Its companion/native lease protects
 	// the install; skip without a download in that case.
+	// Arbitrate the whole automatic download/stage/apply attempt separately
+	// from the browser lease. Normal launches need not wait for a download,
+	// but closely spaced closes must not fetch or stage the same ZIP twice.
+	// The OS releases the attempt handle when a departing launcher dies.
+	attempt,err:=takeLock(filepath.Join(i.root,managedAttemptLock),true)
+	if err!=nil { return out,nil }
+	defer attempt.Close()
 	lck,err:=takeLock(filepath.Join(i.root,activationLock),true)
 	if err!=nil { return out,nil }
+	current,stateErr:=i.state()
 	if err:=lck.Close();err!=nil { out.UpdateError=err;return out,nil }
+	if stateErr!=nil { out.UpdateError=stateErr;return out,nil }
+	// A prior updater may have committed after this launch discovered its
+	// offer; never fetch on a stale floor. A later startup checks afresh.
+	if current.Floor!=ready.offer.floor { return out,nil }
 	err=ready.f.applySelected(ctx,i,ready.offer,probe,testStageRoot,i.automaticCommitGuard)
 	if err!=nil { out.UpdateError=err;return out,nil }
 	out.Applied=true

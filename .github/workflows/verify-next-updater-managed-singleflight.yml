@@ -1,0 +1,45 @@
+name: Verify durable managed updater (not a release)
+on:
+  push:
+    branches: [verify/next-updater-managed-singleflight]
+permissions:
+  contents: read
+env:
+  GO111MODULE: 'off'
+  GOPROXY: 'off'
+  GOTOOLCHAIN: local
+jobs:
+  updater:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify signed lane, activation, retry and policy
+        run: go test -count=1 -v ./next-update
+      - name: Repeat managed retry under race detection
+        if: runner.os == 'Linux'
+        run: go test -race -count=6 -run '^TestManagedAttemptRetryAndPersistentPolicy$' ./next-update
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Test the installed launcher, local setup, policy and recovery in Windows
+        run: ./next-update/test-fixtures/verify-native-launcher.ps1
