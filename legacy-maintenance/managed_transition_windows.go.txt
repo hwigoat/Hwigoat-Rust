@@ -34,6 +34,17 @@ func runManagedTransition(root string) {
 		recordedVersion(root)!=deploymentID || anchor(root,false)!=nil {
 		os.Exit(2)
 	}
+	// Hold a separate per-install mutex across the normal close, Setup and
+	// shortcut commit. The Setup/agent gate is intentionally released before
+	// prompting and cannot serve as the handoff-level duplicate guard.
+	release, err := acquireSetupLock(filepath.Join(root, "next-managed-handoff"))
+	if err != nil {
+		os.Exit(2)
+	}
+	defer release()
+	if state, err := boundedUpdateRead(filepath.Join(root, "next-managed-result.txt"), 64); err == nil && string(state) == "setup complete" {
+		os.Exit(2)
+	}
 	if _,err:=io.WriteString(os.Stdout,"OK");err!=nil {os.Exit(2)}
 	out=io.Discard
 	if err:=waitUpgradeParent(os.Args[2]);err!=nil {os.Exit(3)}
@@ -116,8 +127,24 @@ Do not scan taskbar pins, wrap arbitrary paths, replace the legacy executable,
 touch a profile, or create links where the old installer did not create one.
 */
 func retargetManagedShortcuts(root string) (bool, error) {
+	agent, err := acquireSetupLock(filepath.Join(root, "update-agent-lock"))
+	if err != nil { return false, err }
+	defer agent()
+	gate, err := acquireUpgradeGate()
+	if err != nil { return false, err }
+	defer gate()
+	installer, err := acquireSetupLock(root)
+	if err != nil { return false, err }
+	defer installer()
 	old, err := standardPaths(root)
 	if err != nil { return false, err }
+	if recordedVersion(root) != deploymentID || anchor(root, false) != nil ||
+		verifyHash(old, hashBytes(prebuiltBinary)) != nil {
+		return false, errors.New("legacy installation changed during managed Setup")
+	}
+	mode, err := boundedUpdateRead(filepath.Join(root, modeFile), 200)
+	if err != nil || string(mode) != "stable" { return false, errors.New("legacy lane changed during managed Setup") }
+	if err := checkIdle(root); err != nil { return false, err }
 	setup, err := managedPayload.ReadFile("managed_payload/" + managedSetupExe)
 	if err != nil { return false, err }
 	digest := sha256.Sum256(setup)
