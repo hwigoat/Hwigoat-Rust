@@ -22,24 +22,38 @@ user32.PostMessageW.restype = w.BOOL
 
 
 def close_visible(pid):
-    deadline = time.monotonic() + 8
+    user32.GetWindow.argtypes = [w.HWND, w.UINT]
+    user32.GetWindow.restype = w.HWND
+    user32.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    deadline = time.monotonic() + 12
+    windows = []
     while time.monotonic() < deadline:
         candidates = []
+        windows.clear()
 
         @callback
         def take(hwnd, _):
-            owner = w.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-            if owner.value == pid and user32.IsWindowVisible(hwnd):
-                candidates.append(hwnd)
+            owner_pid = w.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+            if owner_pid.value == pid:
+                title = ctypes.create_unicode_buffer(256)
+                kind = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, title, len(title))
+                user32.GetClassNameW(hwnd, kind, len(kind))
+                owner = user32.GetWindow(hwnd, 4)  # GW_OWNER
+                visible = bool(user32.IsWindowVisible(hwnd))
+                windows.append((hex(hwnd), title.value, kind.value, owner, visible))
+                if visible and not owner and title.value == "Hwigoat The Next":
+                    candidates.append(hwnd)
             return 1
 
-        user32.EnumWindows(take, 0)
+        assert user32.EnumWindows(take, 0), "could not enumerate fixture windows"
         if len(candidates) == 1:
             assert user32.PostMessageW(candidates[0], 0x10, 0, 0), f"cannot close exact browser child {pid}"
             return
         time.sleep(0.1)
-    raise RuntimeError(f"missing unique visible window from fixture PID {pid}")
+    raise RuntimeError(f"missing exact visible fixture browser window from PID {pid}: {windows!r}")
 
 
 def one_flow(caller, args, expected):
