@@ -78,13 +78,11 @@ impl Ticket {
         // Use only the built-in offline WebView2 smoke document. The caller
         // owns the trusted probes root and cleans the new challenge directory
         // after the process and its WebView2 helpers have exited.
-        for name in [
-            "HWIGOAT_SMOKE_MEDIA_DIR", "HWIGOAT_SMOKE_FUTURE", "HWIGOAT_LAUNCH_MARK",
-            "HWIGOAT_130_TEST_PROFILE", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
-            "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_CHANNEL_SEARCH_KIND",
-            "WEBVIEW2_RELEASE_CHANNELS",
-        ] {
+        let remove: Vec<_> = std::env::vars_os().map(|(name, _)| name).filter(|name| {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            upper.starts_with("HWIGOAT_") || upper.starts_with("WEBVIEW2_")
+        }).collect();
+        for name in remove {
             std::env::remove_var(name);
         }
         std::env::set_var("HWIGOAT_SMOKE_FILE", scratch.join("ready.marker"));
