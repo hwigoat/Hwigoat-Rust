@@ -5,6 +5,7 @@ edition = "2021"
 [features]
 next-webview2 = []
 next-public-beta132 = ["next-webview2"]
+next-managed-beta132 = ["next-public-beta132"]
 
 [dependencies]
 hwigoat-browser-core = { path = "../browser-core" }

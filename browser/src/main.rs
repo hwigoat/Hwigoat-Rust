@@ -9,6 +9,8 @@ use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 #[cfg(feature = "next-webview2")]
 mod beta_metadata;
+#[cfg(feature = "next-managed-beta132")]
+mod beta_probe;
 mod native_chrome;
 mod future_files;
 mod future_workspace;
@@ -605,8 +607,17 @@ fn update_status()->String{
     update_root().and_then(|p|fs::read_to_string(p.join("update-status.txt")).ok()).map(|s|s.chars().take(300).collect()).unwrap_or_else(||"No update status yet.".into())
 }
 fn release_build()->bool {!NEXT_WEBVIEW2&&!cef_ota_preview()&&option_env!("HWIGOAT_130_INPLACE")==Some("1")}
-fn set_app_identity(){let name=if BETA132{"Hwigoat.TheNext.132PublicBeta"}else if NEXT_WEBVIEW2{"Hwigoat.TheNext.131WebView2"}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}}
-fn main(){std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
+const BETA132_APP_ID: &str = "Hwigoat.TheNext.132PublicBeta";
+fn set_app_identity()->bool{let name=if BETA132{BETA132_APP_ID}else if NEXT_WEBVIEW2{"Hwigoat.TheNext.131WebView2"}else if release_build(){"Hwigoat.Rust.Browser"}else if cef_ota_preview(){"Hwigoat.Rust.130CefUpdatePreview"}else{"Hwigoat.Rust.130Preview"};let id:Vec<u16>=name.encode_utf16().chain(Some(0)).collect();let hr=unsafe{SetCurrentProcessExplicitAppUserModelID(id.as_ptr())};if hr<0{trace(&format!("AppUserModelID HRESULT {hr:#x}"));}hr>=0}
+fn main(){
+    // A headless readiness request must never show a dialog or use another profile\'s error log.
+    #[cfg(feature = "next-managed-beta132")]
+    if beta_probe::requested() {
+        std::panic::set_hook(Box::new(|_| {}));
+        if run().is_err(){std::process::exit(1);}
+        return;
+    }
+    std::panic::set_hook(Box::new(|info|{trace(&format!("PANIC: {info}"));let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),format!("{info}"));}));if let Err(e)=run(){let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);let msg=format!("Hwigoat Rust could not start: {e}");trace(&msg);let _=fs::write(base.join(if cef_ota_preview(){"HwigoatRust130CefUpdatePreview-error.log"}else{"HwigoatRust-error.log"}),&msg);if std::env::var_os("HWIGOAT_SMOKE_FILE").is_none(){show_error(&msg);}std::process::exit(1);}}
 #[link(name="user32")] extern "system" {fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,kind:u32)->i32;}
 fn show_error(msg:&str){let text:Vec<u16>=msg.encode_utf16().chain(Some(0)).collect();let title:Vec<u16>="Hwigoat Rust".encode_utf16().chain(Some(0)).collect();unsafe{MessageBoxW(0,text.as_ptr(),title.as_ptr(),0x10);}}
 #[link(name="kernel32")] extern "system" {fn CreateMutexW(attributes:*mut std::ffi::c_void,owner:i32,name:*const u16)->isize;fn GetLastError()->u32;fn CloseHandle(handle:isize)->i32;}
@@ -631,9 +642,21 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         video_engine::launch(&url,false)?;
         return Ok(());
     }
-    if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){run_single()}else{run_multi()}
+    #[cfg(feature = "next-managed-beta132")]
+    if beta_probe::requested() {
+        let ticket = beta_probe::Ticket::take()?;
+        ticket.prepare_smoke()?;
+        return run_single(Some(ticket));
+    }
+    if std::env::var_os("HWIGOAT_SMOKE_FILE").is_some(){
+        #[cfg(feature = "next-managed-beta132")]
+        return run_single(None);
+        #[cfg(not(feature = "next-managed-beta132"))]
+        return run_single();
+    }
+    run_multi()
 }
-fn run_single()->Result<(),Box<dyn std::error::Error>> {
+fn run_single(#[cfg(feature = "next-managed-beta132")] mut readiness: Option<beta_probe::Ticket>)->Result<(),Box<dyn std::error::Error>> {
     let smoke=std::env::var_os("HWIGOAT_SMOKE_FILE").map(PathBuf::from);
     let launch_mark=if smoke.is_none(){std::env::var_os("HWIGOAT_LAUNCH_MARK").filter(|s|!s.is_empty()).map(PathBuf::from)}else{None};
     trace(concat!("Starting Rust application ", env!("CARGO_PKG_VERSION")));
@@ -642,7 +665,9 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let instance=lock_instance(&base)?;
     let path=base.join("session.json");
     let saved:Saved=load_session(&path)?;
-    set_app_identity();
+    let _identity_ready=set_app_identity();
+    #[cfg(feature = "next-managed-beta132")]
+    if readiness.is_some() && !_identity_ready {return Err("Managed beta AppUserModelID failed".into());}
     let ev=EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy=ScopedProxy{inner:ev.create_proxy(),id:0};
     let app_icon=Icon::from_rgba(include_bytes!("app.rgba").to_vec(),64,64)?;
@@ -804,7 +829,13 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                 trace(&format!("Runtime process IDs: UI={ui_pid:?}, content={page_pid:?}"));
                 if ui_pid.is_none()||ui_pid!=page_pid{trace("WARNING: shared runtime not confirmed; UI and content rendering passed");}else{trace("Shared runtime verified");}
                 trace("All required smoke checks passed");
-                if fs::write(m,concat!("UI IPC and content DOM verified\nversion=",env!("CARGO_PKG_VERSION"),"\n")).is_ok(){*flow=ControlFlow::Exit;return;}
+                if fs::write(m,concat!("UI IPC and content DOM verified\nversion=",env!("CARGO_PKG_VERSION"),"\n")).is_ok(){
+                    #[cfg(feature = "next-managed-beta132")]
+                    if let Some(ticket)=readiness.take(){
+                        if ticket.report(BETA132_APP_ID, app.window.hwnd() as usize).is_err(){std::process::exit(6);}
+                    }
+                    *flow=ControlFlow::Exit;return;
+                }
                 trace("Could not write success marker");std::process::exit(2);
             }
             if Instant::now()>=next_probe {

@@ -1,0 +1,38 @@
+name: 1.3.2 managed beta readiness native gate (no release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-native-readiness]
+    paths: ['.github/workflows/v132-beta-readiness.yml','browser/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Compile the isolated managed beta feature
+        run: |
+          cargo test --locked --features next-managed-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Managed beta tests failed' }
+          cargo build --locked --release --features next-managed-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Windows beta build failed' }
+      - name: Pass a bounded inherited IPC handle into the real beta now
+        run: |
+          python -u tests/windows_beta132_readiness.py target/release/hwigoat-rust.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native beta readiness probe failed' }
+      - name: Verify ordinary launch is not converted into a managed probe
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-managed-beta-portable-test'
+          ./tools/package-beta132.ps1 -Executable target/release/hwigoat-rust.exe -OutDirectory $out
+          python -u tests/windows_beta132_package.py (Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip') (Join-Path $out 'evidence/validation.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Ordinary beta startup failed' }
