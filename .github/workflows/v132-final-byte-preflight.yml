@@ -1,0 +1,76 @@
+name: 1.3.2 unified Windows preflight (no signing or release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-final-byte-preflight]
+    paths: ['.github/workflows/v132-final-byte-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build and test WebView2 candidate without Servo
+        working-directory: browser
+        run: |
+          cargo test --locked --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Unit or regression tests failed' }
+          cargo build --locked --release --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Release candidate build failed' }
+      - name: Verify Future Glass and isolate package bytes
+        env:
+          HWIGOAT_SMOKE_FUTURE: '1'
+        run: |
+          Push-Location browser
+          try {
+            ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.2-beta
+            if ($LASTEXITCODE -ne 0) { throw 'Future Glass smoke failed' }
+          } finally {
+            Pop-Location
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          Get-Content -LiteralPath (Join-Path $out 'evidence/package.txt')
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          python ./browser/tests/windows_beta132_package.py $zip (Join-Path $out 'evidence/validation.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Portable ZIP smoke failed' }
+      - name: Use pinned media fixture encoder
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $file -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $file
+          if ($LASTEXITCODE -ne 0) { throw 'Media fixture encoder failed' }
+      - name: Verify playback and PiP on EXE extracted from the same ZIP
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          $extract = Join-Path $out 'verify-media-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $exe = Join-Path $extract 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $expected = ((Get-Content -LiteralPath (Join-Path $extract 'SHA256SUMS.txt')) -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $expected) {
+            throw 'Unexpected payload hash before media test'
+          }
+          $dest = Join-Path $out 'evidence/media'
+          $meter = Join-Path $env:RUNNER_TEMP 'unused-audio-meter.exe'
+          python -u benchmarks/next132_playback.py $exe $dest media $meter
+          if ($LASTEXITCODE -ne 0) { throw 'Portable ZIP media verification failed' }
+      - name: Upload text evidence only, never unsigned binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-beta132-unified-text-evidence
+          path: |
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/*.txt
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/media/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
