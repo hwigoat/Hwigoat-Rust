@@ -1,0 +1,106 @@
+"""Operate only the documented, exact fixture children on the CI desktop."""
+import ctypes
+import ctypes.wintypes as w
+from pathlib import Path
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+user32 = ctypes.windll.user32
+callback = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+user32.EnumWindows.argtypes = [callback, w.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+user32.IsWindowVisible.argtypes = [w.HWND]
+user32.IsWindowVisible.restype = w.BOOL
+user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+user32.PostMessageW.restype = w.BOOL
+
+
+def close_visible(pid):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        candidates = []
+
+        @callback
+        def take(hwnd, _):
+            owner = w.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and user32.IsWindowVisible(hwnd):
+                candidates.append(hwnd)
+            return 1
+
+        user32.EnumWindows(take, 0)
+        if len(candidates) == 1:
+            assert user32.PostMessageW(candidates[0], 0x10, 0, 0), f"cannot close exact browser child {pid}"
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"missing unique visible window from fixture PID {pid}")
+
+
+def one_flow(caller, args, expected):
+    p = subprocess.Popen([str(caller), "--session-fixture", "--opt-in", *map(str, args)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    lines = queue.Queue()
+
+    def read():
+        for line in p.stdout:
+            lines.put(line.rstrip("\r\n"))
+        lines.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    seen = []
+    deadline = time.monotonic() + 145
+    try:
+        for target in expected:
+            while True:
+                line = lines.get(timeout=max(1, deadline-time.monotonic()))
+                assert line is not None, (target, seen)
+                print(line, flush=True)
+                if line.startswith(("BETA_READY ", "STABLE_READY ")):
+                    assert not line.startswith("BETA_READY ") or target == "BETA_READY", (target, line)
+                    assert not line.startswith("STABLE_READY ") or target == "STABLE_READY", (target, line)
+                if line.split(" ", 1)[0] == target:
+                    seen.append(line)
+                    if target.endswith("_READY"):
+                        close_visible(int(line.split(" ")[1]))
+                    break
+        assert p.wait(timeout=10) == 0, (p.returncode, seen)
+    finally:
+        if p.poll() is None:
+            # Killing the local test controller itself should only be needed
+            # when the Windows fixture is broken or has already timed out.
+            try:
+                p.wait(timeout=48)  # bounded owned-child cleanup first
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=8)
+
+
+def main(caller, zip_path, manifest, signature, stable):
+    exact = [zip_path, manifest, signature, stable]
+    no = subprocess.run([str(caller), "--session-fixture", *map(str, exact)],
+                        capture_output=True, text=True, timeout=10)
+    assert no.returncode != 0 and "explicit --opt-in" in no.stderr, no
+    one_flow(caller, exact, ["BETA_READY", "BETA_CLOSED", "STABLE_READY", "RETURN_OK"])
+    with tempfile.TemporaryDirectory(prefix="Hwigoat fixture mutations ") as temp:
+        root = Path(temp)
+        altered = root / "invalid.zip"
+        shutil.copyfile(zip_path, altered)
+        with altered.open("ab") as f:
+            f.write(b"X")
+        one_flow(caller, [altered, manifest, signature, stable], ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"])
+        broken_sig = root / "invalid.sig"
+        raw = bytearray(signature.read_bytes())
+        raw[0] ^= 1
+        broken_sig.write_bytes(raw)
+        one_flow(caller, [zip_path, manifest, broken_sig, stable], ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"])
+    print("opt-in, signed beta launch, graceful stable return, and prelaunch rejection with safe stable fallback verified")
+
+
+if __name__ == "__main__":
+    main(*(Path(p).resolve(strict=True) for p in sys.argv[1:]))

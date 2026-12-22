@@ -36,6 +36,17 @@ const (
 var fixtureDigest string
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--session-fixture" {
+		if len(os.Args) != 7 || os.Args[2] != "--opt-in" {
+			fmt.Fprintln(os.Stderr, "an explicit --opt-in and the exact isolated fixture bundle are required")
+			os.Exit(2)
+		}
+		if err := runSessionFixture(os.Args[3], os.Args[4], os.Args[5], os.Args[6]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 2 {
 		fmt.Fprintln(os.Stderr, "exactly one fixture executable is required")
 		os.Exit(2)
@@ -47,10 +58,14 @@ func main() {
 }
 
 func stagePinned(root, path string) (string, *os.File, error) {
-	if filepath.Base(path) != exeName || len(fixtureDigest) != 64 || strings.ToLower(fixtureDigest) != fixtureDigest {
+	return stagePinnedAs(root, path, fixtureDigest)
+}
+
+func stagePinnedAs(root, path, digest string) (string, *os.File, error) {
+	if filepath.Base(path) != exeName || len(digest) != 64 || strings.ToLower(digest) != digest {
 		return "", nil, errors.New("expected exact fixture file name and immutable SHA-256 pin")
 	}
-	if _, err := hex.DecodeString(fixtureDigest); err != nil {
+	if _, err := hex.DecodeString(digest); err != nil {
 		return "", nil, errors.New("invalid fixture hash pin")
 	}
 	in, err := os.Open(path)
@@ -94,7 +109,7 @@ func stagePinned(root, path string) (string, *os.File, error) {
 	}
 	sum := sha256.New()
 	if count, err := io.Copy(sum, io.LimitReader(f, maxPayload+1)); err != nil || count != n ||
-		hex.EncodeToString(sum.Sum(nil)) != fixtureDigest {
+		hex.EncodeToString(sum.Sum(nil)) != digest {
 		return reject(errors.New("fixture digest mismatch before launch"))
 	}
 	p, err := pe.NewFile(f)
