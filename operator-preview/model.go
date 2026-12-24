@@ -81,6 +81,7 @@ type plan struct{
 type state struct{
 	Head string `json:"head_sha256"`
 	Maintenance *maintenance `json:"maintenance,omitempty"`
+	MaintenanceSequence uint64 `json:"maintenance_sequence,omitempty"`
 	LastAt int64 `json:"last_at_unix"`
 	Delegate *grant `json:"delegate,omitempty"`
 	LatestSequence uint64 `json:"latest_sequence"`
@@ -230,9 +231,11 @@ func applyAction(s *state,e event,owner ed25519.PublicKey)error{
 			v.Scope!="hwigoat-browser-public-beta"||v.MinimumTag!=p.Draft.Tag||v.Effective<e.At||v.Effective-e.At>24*3600||
 			v.Expires<=v.Effective||v.Expires-v.Effective>24*3600{return bad}
 		s.Maintenance=v
+		s.MaintenanceSequence=a.Sequence
 	case "clear-maintenance":
 		if a!=(action{Kind:a.Kind})||s.Maintenance==nil{return bad}
 		s.Maintenance=nil
+		s.MaintenanceSequence=0
 	default:return bad
 	}
 	return nil

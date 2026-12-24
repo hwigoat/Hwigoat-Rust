@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const usage = "owner-preview init | show OWNER_KEY LEDGER | prepare OWNER_KEY LEDGER owner|dot ACTION_JSON | sign-bytes EVENT_JSON | append OWNER_KEY LEDGER EVENT_JSON SIGNATURE | export OWNER_KEY LEDGER SEQUENCE"
+const usage = "owner-preview init | show OWNER_KEY LEDGER | dashboard OWNER_KEY LEDGER | prepare OWNER_KEY LEDGER owner|dot ACTION_JSON | sign-bytes EVENT_JSON | append OWNER_KEY LEDGER EVENT_JSON SIGNATURE | export OWNER_KEY LEDGER SEQUENCE"
 const maxLedger=512<<10
 
 func file(path string,max int64)([]byte,error){
@@ -59,7 +59,7 @@ func run(args []string,w io.Writer,now int64)error{
 		_,err=w.Write(out)
 		return err
 	}
-	if args[0]!="show"&&args[0]!="prepare"&&args[0]!="append"&&args[0]!="export"{return errors.New(usage)}
+	if args[0]!="show"&&args[0]!="dashboard"&&args[0]!="prepare"&&args[0]!="append"&&args[0]!="export"{return errors.New(usage)}
 	if len(args)<3{return errors.New(usage)}
 	kb,err:=file(args[1],128)
 	if err!=nil{return err}
@@ -71,6 +71,9 @@ func run(args []string,w io.Writer,now int64)error{
 	if err!=nil{return err}
 	if s.LastAt>now+30{return errors.New("operator ledger timestamp is in the future")}
 	switch args[0] {
+	case "dashboard":
+		if len(args)!=3{return errors.New(usage)}
+		return renderDashboard(w,s,now,len(l.Events))
 	case "show":
 		if len(args)!=3{return errors.New(usage)}
 		return writeJSON(w,struct{
@@ -126,7 +129,7 @@ func access(s *state,now int64)string{
 }
 func maintenancePreview(s *state,now int64)string{
 	p:=s.Plans[s.ActiveSequence]
-	if s.Maintenance==nil||p==nil||p.Phase!="staged"||p.Draft.Tag!=s.Maintenance.MinimumTag{return "inactive"}
+	if s.Maintenance==nil||p==nil||p.Phase!="staged"||p.Draft.Tag!=s.Maintenance.MinimumTag||s.ActiveSequence!=s.MaintenanceSequence{return "inactive"}
 	if now<s.Maintenance.Effective{return "scheduled; preview only"}
 	if now>=s.Maintenance.Expires{return "expired; preview only"}
 	return "active preview: gate new app launches, notify running app and allow safe close; no OS, remote process or application action performed"

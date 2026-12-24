@@ -129,6 +129,11 @@ func TestNativeOwnerWorkflow(t *testing.T){
 	policy.Scope="hwigoat-browser-public-beta"
 	update("owner",ownerKey,action{Kind:"maintenance",Sequence:2,Maintenance:&policy})
 	if status:=call(true,"show",publicKey,l);!strings.Contains(string(status),"scheduled; preview only"){t.Fatal("scheduled preview missing")}
+	html:=call(true,"dashboard",publicKey,l)
+	for _,label:=range []string{"앱 점검·종료 정책","기기 관리 · PC 종료","disabled","1.3.2_pb","scheduled; preview only"}{
+		if !bytes.Contains(html,[]byte(label)){t.Fatalf("dashboard missing %q",label)}
+	}
+	if bytes.Contains(html,[]byte("<script"))||bytes.Contains(html,[]byte("<form")){t.Fatal("dashboard has an active surface")}
 	update("owner",ownerKey,action{Kind:"clear-maintenance"})
 	b,err:=os.ReadFile(l)
 	if err!=nil{t.Fatal(err)}
