@@ -96,15 +96,19 @@ func decideAppPolicy(p AppMaintenancePolicy,current string,now int64)(AppMainten
 // local updater consent allows networking. The owner key is supplied by the
 // compiled launcher, not a URL or user-controlled config.
 func(i *Installer) AppMaintenance(ctx context.Context,owner ed25519.PublicKey,current string, now time.Time)(AppMaintenanceDecision,error){
- if i==nil||len(owner)!=ed25519.PublicKeySize{return AppMaintenanceDecision{},errors.New("no app policy authority")}
+ return i.appMaintenanceWithFeed(ctx,owner,current,now,func()(*OfficialFeed,error){return i.OfficialFeed()})
+}
+func(i *Installer) appMaintenanceWithFeed(ctx context.Context,owner ed25519.PublicKey,current string,now time.Time,makeFeed func()(*OfficialFeed,error))(AppMaintenanceDecision,error){
+ if i==nil||ctx==nil||len(owner)!=ed25519.PublicKeySize||makeFeed==nil{return AppMaintenanceDecision{},errors.New("no app policy authority")}
  if e:=checkRoot(i.root);e!=nil{return AppMaintenanceDecision{},e}
  var incoming []byte
  consent,e:=i.AutomaticPolicy()
  if e==nil&&consent==AutomaticRequiredAfterClose{
   request,cancel:=context.WithTimeout(ctx,4*time.Second)
   defer cancel()
-  if feed,err:=i.OfficialFeed();err==nil{incoming,_,_=feed.get(request,appPolicyURL,8192,false)}
+  if feed,err:=makeFeed();err==nil{incoming,_,_=feed.get(request,appPolicyURL,8192,false)}
  }
+ if c,e:=i.AutomaticPolicy();e!=nil||c!=AutomaticRequiredAfterClose{incoming=nil}
  return i.acceptAppPolicy(owner,current,now.Unix(),incoming)
 }
 func(i *Installer) acceptAppPolicy(owner ed25519.PublicKey,current string,now int64,incoming []byte)(AppMaintenanceDecision,error){
