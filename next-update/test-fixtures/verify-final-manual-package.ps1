@@ -235,7 +235,10 @@ try {
         [IO.File]::AppendAllText($workerPath,'tampered')
         $invalidWorker = Run-ExactCommand 'reject tampered installed worker' $target '--status'
         if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
-        $refusedRepair = Run-ExactCommand 'repeat Setup without policy prompt' $setupExe '' 60
+        # The default double-click path reports expected install rejection in a modal.
+        # Explicit --setup-package exercises the same authenticated installer without
+        # blocking this negative test on the user-facing error acknowledgement.
+        $refusedRepair = Run-ExactCommand 'refuse occupied modified worker on repair' $setupExe '--setup-package' 60
         if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
           throw 'Setup replaced an occupied worker or the fixed entry'
         }
