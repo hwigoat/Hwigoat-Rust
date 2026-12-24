@@ -1,0 +1,222 @@
+param()
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$false
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') {throw 'Disposable hosted Windows fixture only'}
+$work=Join-Path $env:RUNNER_TEMP ('standalone-updater-test-'+[Guid]::NewGuid().ToString('n'))
+$package=Join-Path $work 'package'
+$local=Join-Path $work 'localappdata'
+[void](New-Item -ItemType Directory -Path @($package,$local))
+$oldLocal=$env:LOCALAPPDATA
+$programs=Join-Path ([Environment]::GetFolderPath('Programs')) 'Hwigoat Updater'
+if(Test-Path -LiteralPath $programs){throw 'Refuse existing updater Programs fixture link'}
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class SetupDialogs {
+  private delegate bool Callback(IntPtr hwnd, IntPtr param);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(Callback cb, IntPtr param);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder s, int max);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+  [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  public static IntPtr Find(uint pid) {
+    IntPtr result=IntPtr.Zero;
+    EnumWindows((h, p) => {
+      uint owner;
+      GetWindowThreadProcessId(h, out owner);
+      if (owner==pid && IsWindowVisible(h)) {
+        var cls = new StringBuilder(32);
+        if (GetClassName(h, cls, cls.Capacity)>0 && cls.ToString()=="#32770") {
+          result=h; return false;
+        }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return result;
+  }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int max);
+  public static IntPtr FindCEF(uint pid) {
+    IntPtr result=IntPtr.Zero;
+    EnumWindows((h,p) => {
+      uint owner;
+      GetWindowThreadProcessId(h,out owner);
+      if (owner==pid && IsWindowVisible(h)) {
+        var cls=new StringBuilder(64);
+        var title=new StringBuilder(512);
+        if (GetClassName(h,cls,cls.Capacity)>0 && GetWindowText(h,title,title.Capacity)>0 &&
+            cls.ToString().StartsWith("Chrome_WidgetWin",StringComparison.Ordinal) &&
+            title.ToString().IndexOf("Hwigoat",StringComparison.OrdinalIgnoreCase)>=0) {
+          result=h; return false;
+        }
+      }
+      return true;
+    },IntPtr.Zero);
+    return result;
+  }
+  public static bool CloseCEF(IntPtr hwnd, uint pid) {
+    uint owner;
+    return GetWindowThreadProcessId(hwnd,out owner)!=0 && owner==pid && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
+  }
+  public static int DefaultButton(IntPtr hwnd) {
+    long got=SendMessage(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    return ((got >> 16) & 0xffff)==0x534b ? (int)(got & 0xffff) : -1;
+  }
+  public static bool Reply(IntPtr hwnd, int id) {
+    return PostMessage(hwnd, 0x0111, (IntPtr)id, GetDlgItem(hwnd,id));
+  }
+}
+'@
+
+
+function Native([string]$label){if($LASTEXITCODE){throw "$label failed: $LASTEXITCODE"}}
+function Wait-Dialog($proc,[int]$seconds=20,[switch]$Children) {
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ do {
+  $proc.Refresh()
+  if($proc.HasExited){throw "Exited before dialog: $($proc.ExitCode)"}
+  $dialog=[SetupDialogs]::Find([uint32]$proc.Id)
+  if($Children -and $dialog -eq [IntPtr]::Zero) {
+   foreach($child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($proc.Id)")) {
+    $dialog=[SetupDialogs]::Find([uint32]$child.ProcessId)
+    if($dialog -ne [IntPtr]::Zero){break}
+   }
+  }
+  if($dialog -ne [IntPtr]::Zero){return $dialog}
+  Start-Sleep -Milliseconds 100
+ }while($watch.Elapsed.TotalSeconds -lt $seconds)
+ throw 'Native dialog missing'
+}
+function Run-Bounded([string]$label,[string]$path,[string]$args,[int]$max=35) {
+ Write-Host "Start $label"
+ $log=Join-Path $work ([Guid]::NewGuid().ToString('n'))
+ $p=Start-Process -FilePath $path -ArgumentList $args -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+ try{
+  if(!$p.WaitForExit($max*1000)){throw "$label timed out"}
+  $out=(Get-Content -LiteralPath "$log.out" -Raw)
+  $err=(Get-Content -LiteralPath "$log.err" -Raw)
+  if($out){Write-Host $out};if($err){Write-Host $err}
+  return [pscustomobject]@{ExitCode=$p.ExitCode;Output=("$out").Trim()}
+ }finally{if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
+}
+try {
+ $input=Resolve-Path 'fixture-inputs/hwigoat-rust.exe'
+ if ((Get-FileHash -LiteralPath $input -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Wrong isolated compatible test runtime'}
+ Copy-Item -LiteralPath $input -Destination (Join-Path $work 'hwigoat-rust.exe')
+ $runtime=Join-Path $work 'hwigoat-rust.exe'
+ $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $runtime '1.3.1d' $runtime
+ Native 'Generate disposable product fixture key'
+ if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid fixture product key'}
+ $env:HWIGOAT_POLICY_FIXTURE_ROOT=$work
+ @'
+import base64,json,os,time
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+p=Path(os.environ["HWIGOAT_POLICY_FIXTURE_ROOT"])
+sk=Ed25519PrivateKey.generate()
+pub=base64.b64encode(sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()
+(p/"owner-public.txt").write_text(pub,encoding="ascii")
+now=int(time.time())
+for n,mode in [(1,"maintenance"),(2,"resume")]:
+ body={"Scope":"hwigoat-browser-stable-win64","Sequence":n,"Issued":now,"Effective":now,"Expires":now+3600,"Mode":mode,"MinimumVersion":"","Grant":None}
+ raw=json.dumps(body,separators=(",",":")).encode()
+ sig=base64.b64encode(sk.sign(b"Hwigoat stable application maintenance policy v1\x00"+raw)).decode()
+ (p/(mode+".json")).write_text(json.dumps({"Policy":body,"Signature":sig},separators=(",",":")),encoding="ascii")
+'@ | python -
+ Native 'Generate disposable owner policy fixture'
+ Remove-Item Env:HWIGOAT_POLICY_FIXTURE_ROOT
+ $owner=(Get-Content -LiteralPath (Join-Path $work 'owner-public.txt') -Raw)
+ if($owner -ceq $product){throw 'Product and owner fixture keys must be distinct'}
+ $bundle=Join-Path $package 'bundle'
+ [void](New-Item -ItemType Directory -Path $bundle)
+ $worker=Join-Path $bundle 'worker.exe'
+ $dispatcher=Join-Path $bundle 'dispatcher.exe'
+ $setup=Join-Path $package 'Hwigoat-Updater-Setup.exe'
+ go build -ldflags "-X main.publisherKey=$product -X main.ownerPolicyKey=$owner" -o $worker ./next-update/launcher
+ Native 'Build fixture worker with distinct owner and product keys'
+ $wd=(Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash.ToLowerInvariant()
+ go build -ldflags "-X main.initialWorkerDigest=$wd" -o $dispatcher ./next-update/dispatcher
+ Native 'Build fixture dispatcher'
+ $dd=(Get-FileHash -LiteralPath $dispatcher -Algorithm SHA256).Hash.ToLowerInvariant()
+ go build -ldflags "-X main.entryDigest=$dd -X main.workerDigest=$wd" -o $setup ./next-update/updater_setup
+ Native 'Build actual standalone updater setup'
+ $env:LOCALAPPDATA=$local
+ $legacy=Join-Path $local 'HwigoatRustSetup'
+ [void](New-Item -ItemType Directory -Path $legacy)
+ $sentinel=Join-Path $legacy 'installed-version.txt'
+ [IO.File]::WriteAllText($sentinel,'legacy-not-managed')
+ $legacyHash=(Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+ $root=Join-Path $local 'HwigoatTheNextUpdater'
+ # Native user declines: no install and no shortcut.
+ $p=Start-Process -FilePath $setup -PassThru
+ $h=Wait-Dialog $p
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Standalone decline did not complete normally'}
+ if((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $programs)){throw 'Decline unexpectedly installed anything'}
+ # Native user explicitly agrees, then acknowledges result modal.
+ $p=Start-Process -FilePath $setup -PassThru
+ $h=Wait-Dialog $p
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Standalone installer consent failed'}
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ do{
+  Start-Sleep -Milliseconds 100
+  $ok=[SetupDialogs]::Find([uint32]$p.Id)
+  if($ok -ne [IntPtr]::Zero -and $ok -ne $h){break}
+ }while($watch.Elapsed.TotalSeconds -lt 30)
+ if($ok -eq [IntPtr]::Zero -or $ok -eq $h -or ![SetupDialogs]::Reply($ok,1) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Standalone install completion failed'}
+ $entry=Join-Path $root 'entry\Hwigoat-Next.exe'
+ $installedWorker=Join-Path $root "launcher\$wd\Hwigoat-Next.exe"
+ if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $dd -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd){throw 'Installed companion pins differ'}
+ $link=Join-Path $programs 'Hwigoat Updater.lnk'
+ $ws=New-Object -ComObject WScript.Shell
+ $l=$ws.CreateShortcut($link)
+ if($l.TargetPath -ine $entry -or $l.Arguments -cne '--updater-status-ui'){throw 'Wrong standalone updater status entry'}
+ $status=Run-Bounded 'unmanaged companion status' $entry '--updater-status'
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or $status.Output -notmatch '실시간 연결 미확인'){throw 'Companion falsely asserted enrollment/connection'}
+ $p=Start-Process -FilePath $link -PassThru
+ $h=Wait-Dialog $p 20 -Children
+ if(![SetupDialogs]::Reply($h,1) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
+ if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Standalone install touched legacy data'}
+ # Exact repair rejects an occupied modified worker; never overwrites it.
+ $orig=[IO.File]::ReadAllBytes($installedWorker)
+ try{
+  [IO.File]::AppendAllText($installedWorker,'tampered')
+  $refused=Run-Bounded 'refuse foreign occupied companion' $setup '--install-updater-only'
+  if($refused.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ieq $wd){throw 'Tampered occupied worker was replaced'}
+ }finally{[IO.File]::WriteAllBytes($installedWorker,$orig)}
+ $repair=Run-Bounded 'exact standalone repair' $setup '--install-updater-only'
+ if($repair.ExitCode -ne 0){throw 'Exact standalone repair failed'}
+ # Separate explicit compatible-app enrollment; never performed by standalone Setup.
+ $dBundle=Join-Path $work 'test-bundle-1.3.1d'
+ $enroll=Run-Bounded 'explicit authenticated fixture managed app enrollment' $installedWorker "--install 1.3.1d `"$dBundle`"" 100
+ if($enroll.ExitCode -ne 0){throw 'Compatible managed app fixture did not enroll'}
+ $status=Run-Bounded 'enrolled companion status' $entry '--updater-status'
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw 'Companion did not recognize authenticated app'}
+ # Fixture-only cached receipts exercise the actual installed launcher's
+ # signed launch gate. The fixed-feed/consent acceptance is exercised in Go tests.
+ $receipt=Join-Path $root 'next-app-maintenance-receipt-v1'
+ Copy-Item -LiteralPath (Join-Path $work 'maintenance.json') -Destination $receipt
+ $blocked=Run-Bounded 'valid cached signed owner maintenance blocks only app launch' $entry '--launch'
+ if($blocked.ExitCode -eq 0){throw 'Signed maintenance did not block compatible app launch'}
+ Copy-Item -LiteralPath (Join-Path $work 'resume.json') -Destination $receipt -Force
+ $launch=Start-Process -FilePath $entry -ArgumentList '--launch' -PassThru
+ $browser=$null
+ try {
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  do{
+   Start-Sleep -Milliseconds 250
+   $browser=Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0} | Select-Object -First 1
+  }while(!$browser -and $watch.Elapsed.TotalSeconds -lt 35)
+  if(!$browser){throw 'Signed fixture resume failed to launch enrolled app'}
+  if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$launch.WaitForExit(15000) -or $launch.ExitCode -ne 0){throw 'Enrolled app did not close normally'}
+ }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
+ if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Compatible fixture changed unmanaged legacy data'}
+ Write-Host 'PASS standalone consent, exact companion install/status shortcut, unmanaged data unchanged, explicit signed app enrollment, native cached signed maintenance/resume and normal app close. Fixture only; no live feed or release.'
+}finally{
+ $env:LOCALAPPDATA=$oldLocal
+ if(Test-Path -LiteralPath $programs){Remove-Item -LiteralPath $programs -Force -Recurse}
+ # Only disposable runner owns these temp files. WebView2 may release
+ # renderer profile locks asynchronously; the hosted VM reclaims them.
+}
