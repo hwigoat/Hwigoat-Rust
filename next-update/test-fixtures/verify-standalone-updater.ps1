@@ -67,6 +67,16 @@ public static class SetupDialogs {
   public static bool Reply(IntPtr hwnd, int id) {
     return PostMessage(hwnd, 0x0111, (IntPtr)id, GetDlgItem(hwnd,id));
   }
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr h, Callback cb, IntPtr p);
+  public static string DialogText(IntPtr hwnd) {
+    var text=new StringBuilder();
+    EnumChildWindows(hwnd,(h,p)=>{var s=new StringBuilder(4096); if(GetWindowText(h,s,s.Capacity)>0)text.AppendLine(s.ToString()); return true;},IntPtr.Zero);
+    return text.ToString();
+  }
+  public static bool ClickActualButton(IntPtr hwnd,int id){
+    IntPtr button=GetDlgItem(hwnd,id);
+    return button!=IntPtr.Zero && PostMessage(button,0x00F5,IntPtr.Zero,IntPtr.Zero);
+  }
 }
 '@
 
@@ -169,8 +179,11 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
   if($ok -ne [IntPtr]::Zero -and [SetupDialogs]::DefaultButton($ok) -eq 1){break}
  }while($watch.Elapsed.TotalSeconds -lt 30)
  if(!$p.HasExited){
-   if($ok -eq [IntPtr]::Zero -or [SetupDialogs]::DefaultButton($ok) -ne 1 -or ![SetupDialogs]::Reply($ok,1)){throw 'Standalone result dialog missing'}
-   if(!$p.WaitForExit(10000)){throw 'Standalone process did not terminate after result acknowledgement'}
+   if($ok -eq [IntPtr]::Zero -or [SetupDialogs]::DefaultButton($ok) -ne 1){throw 'Standalone result dialog missing'}
+   $visible=[SetupDialogs]::DialogText($ok)
+   Write-Host "Observed standalone result dialog: $visible"
+   if(![SetupDialogs]::ClickActualButton($ok,1)){throw 'Could not click actual native OK button'}
+   if(!$p.WaitForExit(15000)){throw 'Standalone process did not terminate after actual result button acknowledgement'}
  }
  Get-Content -LiteralPath (Join-Path $work 'setup.out'),(Join-Path $work 'setup.err') | Write-Host
  if($p.ExitCode -ne 0){throw "Standalone install failed: exit=$($p.ExitCode)"}
@@ -186,7 +199,7 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or $status.Output -notmatch '실시간 연결 미확인'){throw 'Companion falsely asserted enrollment/connection'}
  $p=Start-Process -FilePath $link -PassThru
  $h=Wait-Dialog $p 20 -Children
- if(![SetupDialogs]::Reply($h,1) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
+ if(![SetupDialogs]::ClickActualButton($h,1) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Standalone install touched legacy data'}
  # Exact repair rejects an occupied modified worker; never overwrites it.
  $orig=[IO.File]::ReadAllBytes($installedWorker)
