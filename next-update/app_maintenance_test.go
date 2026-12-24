@@ -1,5 +1,5 @@
 package nextupdate
-import("crypto/ed25519";"crypto/rand";"encoding/base64";"encoding/json";"net/url";"testing";"time")
+import("bytes";"context";"net/http";"crypto/ed25519";"crypto/rand";"encoding/base64";"encoding/json";"net/url";"testing";"time")
 func TestAppMaintenanceBoundaries(t *testing.T){
  _,i:=legacyInstallerFixture(t)
  pub,priv,_:=ed25519.GenerateKey(rand.Reader)
@@ -39,4 +39,43 @@ func TestAppMaintenanceBoundaries(t *testing.T){
  for _,s:=range []string{appPolicyURL,appPolicyURL+"?evil=1",appPolicyURL+"/x","https://example.com/next-app-maintenance.json"}{
   u,e:=url.Parse(s);if e!=nil||fixedRequest(u)!=(s==appPolicyURL){t.Fatal("URL boundary",s)}
  }
+}
+
+func TestActualAppPolicyFeedAndConsent(t *testing.T){
+ _,i:=legacyInstallerFixture(t)
+ owner,key,_:=ed25519.GenerateKey(rand.Reader)
+ now:=time.Now()
+ p:=AppMaintenancePolicy{appPolicyScope,1,now.Unix()-5,now.Unix()-1,now.Unix()+100,"maintenance","",nil}
+ bytesFor:=func()[]byte{
+  body,_:=PreviewAppMaintenanceBytes(p)
+  out,e:=BuildAppMaintenanceEnvelope(p,base64.StdEncoding.EncodeToString(ed25519.Sign(key,body)),owner)
+  if e!=nil{t.Fatal(e)}
+  return out
+ }
+ body:=bytesFor()
+ hits:=0
+ makeFeed:=func()(*OfficialFeed,error){
+  return newOfficialFeed(transportFunc(func(r *http.Request)(*http.Response,error){
+   hits++
+   if r.URL.String()!=appPolicyURL||r.Method!="GET"{t.Fatal("unexpected policy request",r.URL)}
+   return response(r,200,bytes.Clone(body)),nil
+  }),pinned),nil
+ }
+ check:=func(want bool){
+   t.Helper();d,e:=i.appMaintenanceWithFeed(context.Background(),owner,"1.3.1c",now,makeFeed)
+   if e!=nil||d.BlockLaunch!=want{t.Fatalf("decision %+v err %v",d,e)}
+ }
+ check(false)
+ if hits!=0{t.Fatal("default offline not respected")}
+ if e:=i.SetAutomaticPolicy(AutomaticRequiredAfterClose);e!=nil{t.Fatal(e)}
+ check(true)
+ if hits!=1{t.Fatal("fixed endpoint not requested")}
+ p.Sequence=2;p.Mode="resume";body=bytesFor()
+ check(false)
+ if hits!=2{t.Fatal("resume not requested")}
+ p.Sequence=1;p.Mode="maintenance";body=bytesFor()
+ check(false)
+ if e:=i.SetAutomaticPolicy(AutomaticOff);e!=nil{t.Fatal(e)}
+ check(false)
+ if hits!=3{t.Fatal("networking continued after opt-out")}
 }
