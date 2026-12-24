@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	nextupdate "../next-update"
 )
 
 const usage = "owner-preview init | show OWNER_KEY LEDGER | dashboard OWNER_KEY LEDGER | prepare OWNER_KEY LEDGER owner|dot ACTION_JSON | sign-bytes EVENT_JSON | append OWNER_KEY LEDGER EVENT_JSON SIGNATURE | export OWNER_KEY LEDGER SEQUENCE"
@@ -50,6 +51,33 @@ func run(args []string,w io.Writer,now int64)error{
 		var id [16]byte
 		if _,err:=rand.Read(id[:]);err!=nil{return err}
 		return writeJSON(w,ledger{Workspace:hex.EncodeToString(id[:]),Events:[]envelope{}})
+	case "maintenance-grant-bytes":
+		if len(args)!=2{return errors.New("maintenance-grant-bytes GRANT_JSON")}
+		var g nextupdate.AppMaintenanceGrant
+		if err:=decode(args[1],8192,&g);err!=nil{return err}
+		b,err:=nextupdate.PreviewAppGrantBytes(g)
+		if err!=nil{return err}
+		_,err=w.Write(b);return err
+	case "maintenance-policy-bytes":
+		if len(args)!=2{return errors.New("maintenance-policy-bytes POLICY_JSON")}
+		var p nextupdate.AppMaintenancePolicy
+		if err:=decode(args[1],8192,&p);err!=nil{return err}
+		b,err:=nextupdate.PreviewAppMaintenanceBytes(p)
+		if err!=nil{return err}
+		_,err=w.Write(b);return err
+	case "maintenance-envelope":
+		if len(args)!=4{return errors.New("maintenance-envelope OWNER_KEY POLICY_JSON SIGNATURE")}
+		kb,err:=file(args[1],128)
+		if err!=nil{return err}
+		owner,err:=keyFrom(strings.TrimSpace(string(kb)))
+		if err!=nil{return err}
+		var p nextupdate.AppMaintenancePolicy
+		if err=decode(args[2],8192,&p);err!=nil{return err}
+		sig,err:=file(args[3],128)
+		if err!=nil{return err}
+		b,err:=nextupdate.BuildAppMaintenanceEnvelope(p,strings.TrimSpace(string(sig)),owner)
+		if err!=nil{return err}
+		_,err=w.Write(b);return err
 	case "sign-bytes":
 		if len(args)!=2{return errors.New(usage)}
 		var e event

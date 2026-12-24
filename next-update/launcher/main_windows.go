@@ -337,6 +337,26 @@ func checkLaunchMaintenance(ctx context.Context,i *update.Installer)error{
  return errors.New("휘고트 브라우저 점검 또는 필수 업데이트 중입니다. 기존 데이터는 변경하지 않았습니다. 잠시 후 다시 실행해 주세요.")
 }
 
+// Running browser stays in control of its own normal close lifecycle. Never
+// send OS shutdown, force-close, kill, or target any other process.
+func watchAppMaintenance(ctx context.Context,i *update.Installer,owner ed25519.PublicKey){
+	ticker:=time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for{
+		select{
+		case <-ctx.Done():return
+		case <-ticker.C:
+			l,err:=i.OpenActive()
+			if err!=nil{continue}
+			current:=l.Version()
+			_ = l.Close()
+			d,err:=i.AppMaintenance(ctx,owner,current,time.Now())
+			if err!=nil||!d.AskSafeClose||ctx.Err()!=nil{continue}
+			_,_ = showDialog("휘고트 브라우저 점검","점검 또는 필수 업데이트가 요청되었습니다. 작업과 다운로드를 안전하게 저장한 뒤 브라우저를 닫아 주세요. 강제 종료하지 않습니다.",msgOK|iconInformation)
+			return
+		}
+	}
+}
 func run(args []string) error {
 	if len(args) == 0 {
 		args = []string{"--launch"}
@@ -445,7 +465,11 @@ func run(args []string) error {
 			cmd:=exec.Command(path,"--next-managed-launch")
 			cmd.Env=processEnv("")
 			if err:=cmd.Start();err!=nil{return nil,err}
-			return cmd.Wait,nil
+			waitCtx,cancelWait:=context.WithCancel(ctx)
+			if owner:=maintenanceAuthority();owner!=nil{
+				go watchAppMaintenance(waitCtx,i,owner)
+			}
+			return func()error{defer cancelWait();return cmd.Wait()},nil
 		},probe)
 		if out.UpdateError!=nil{
 			fmt.Fprintf(os.Stderr,"No automatic update applied: %v\n",out.UpdateError)

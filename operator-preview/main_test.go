@@ -139,4 +139,15 @@ func TestNativeOwnerWorkflow(t *testing.T){
 	if err!=nil{t.Fatal(err)}
 	tampered:=put("tampered.json",bytes.Replace(b,[]byte(`"percent": 15`),[]byte(`"percent": 90`),1))
 	call(false,"show",publicKey,tampered)
+	now:=time.Now()
+	policyGrant:=nextupdate.AppMaintenanceGrant{Scope:"hwigoat-browser-stable-win64",OperatorKey:base64.StdEncoding.EncodeToString(op),FirstSequence:1,LastSequence:2,Expires:now.Unix()+500}
+	rawGrant:=call(true,"maintenance-grant-bytes",putJSON("mg.json",policyGrant))
+	policyGrant.Signature=base64.StdEncoding.EncodeToString(ed25519.Sign(ownerKey,rawGrant))
+	exact:=nextupdate.AppMaintenancePolicy{Scope:policyGrant.Scope,Sequence:1,Issued:now.Unix(),Effective:now.Unix(),Expires:now.Unix()+200,Mode:"required-update",MinimumVersion:"1.3.1d",Grant:&policyGrant}
+	pfile:=putJSON("mp.json",exact)
+	msg:=call(true,"maintenance-policy-bytes",pfile)
+	sigFile:=put("mp.sig",[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(opKey,msg))))
+	record:=call(true,"maintenance-envelope",publicKey,pfile,sigFile)
+	if d,err:=nextupdate.VerifyAppMaintenancePreview(record,owner,"1.3.1c",now);err!=nil||!d.BlockLaunch||!d.RequireUpdate{t.Fatal("operator record not consumable by client",err)}
+	call(false,"maintenance-envelope",publicKey,pfile,put("bad.sig",[]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(betaKey,msg)))))
 }

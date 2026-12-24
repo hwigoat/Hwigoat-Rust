@@ -138,5 +138,25 @@ func(i *Installer) acceptAppPolicy(owner ed25519.PublicKey,current string,now in
 // PreviewAppMaintenanceBytes emits the canonical unsigned payload for the
 // offline owner console. No signing, publishing, URL, or process action.
 func PreviewAppMaintenanceBytes(p AppMaintenancePolicy)([]byte,error){
- return json.Marshal(p)
+ raw,err:=json.Marshal(p)
+ if err!=nil{return nil,err}
+ return append([]byte(appPolicyDomain),raw...),nil
+}
+// Prepare delegated grant signing payload. Scope sequence and expiry remain narrow.
+func PreviewAppGrantBytes(g AppMaintenanceGrant)([]byte,error){
+ if g.Signature!="" {return nil,errors.New("grant preparation expects no signature")}
+ b,err:=json.Marshal(grantBody{g.Scope,g.OperatorKey,g.FirstSequence,g.LastSequence,g.Expires})
+ if err!=nil{return nil,err}
+ return append([]byte(appGrantDomain),b...),nil
+}
+func BuildAppMaintenanceEnvelope(p AppMaintenancePolicy,signature string,owner ed25519.PublicKey)([]byte,error){
+ raw,err:=json.Marshal(appEnvelope{p,signature})
+ if err!=nil{return nil,err}
+ if _,err=verifyAppEnvelope(raw,owner);err!=nil{return nil,err}
+ return raw,nil
+}
+func VerifyAppMaintenancePreview(raw []byte,owner ed25519.PublicKey,installed string,at time.Time)(AppMaintenanceDecision,error){
+ env,err:=verifyAppEnvelope(raw,owner)
+ if err!=nil{return AppMaintenanceDecision{},err}
+ return decideAppPolicy(env.Policy,installed,at.Unix())
 }
