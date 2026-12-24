@@ -46,7 +46,9 @@ func setup() error {
  clean:=[]string{}
  for _,v:=range os.Environ(){if !strings.HasPrefix(strings.ToUpper(v),"HWIGOAT_STANDALONE_TARGET="){clean=append(clean,v)}}
  cmd.Env=append(clean,"HWIGOAT_STANDALONE_TARGET="+target)
- return cmd.Run()
+ out,e:=cmd.CombinedOutput()
+ if e!=nil{return fmt.Errorf("could not create the updater-only status link: %w: %s",e,strings.TrimSpace(string(out)))}
+ return nil
 }
 
 const shortcutScript = `
