@@ -305,6 +305,8 @@ var ownerPolicyKey string // Separate fixed owner-policy public trust; empty is 
 func maintenanceAuthority() ed25519.PublicKey {
  k,err:=base64.StdEncoding.Strict().DecodeString(ownerPolicyKey)
  if err!=nil||len(k)!=ed25519.PublicKeySize||base64.StdEncoding.EncodeToString(k)!=ownerPolicyKey{return nil}
+ product,e:=trustedKey()
+ if e!=nil||bytes.Equal(k,product){return nil} // never authorize maintenance with product signing key
  return ed25519.PublicKey(k)
 }
 func checkLaunchMaintenance(ctx context.Context,i *update.Installer)error{
