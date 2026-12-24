@@ -335,6 +335,7 @@ try {
     $mapping = [ordered]@{
       'Hwigoat Browser.lnk'='--launch'
       'Update settings.lnk'='--update-settings-ui'
+      '퍼블릭 베타 설정.lnk'='--beta-settings-ui'
       'Import previous data.lnk'='--import-legacy-menu'
       'Version recovery.lnk'='--recovery-ui'
       'Import CEF beta data.lnk'='--import-cef-standalone-menu'
@@ -408,6 +409,33 @@ try {
     }
     $again = Start-Process -FilePath $setupExe -Wait -PassThru
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
+    $betaStore=Join-Path $packageCache 'HwigoatTheNextBetaUpdater'
+    $betaChoice=Join-Path $betaStore 'beta-consent-v1.json'
+    $betaLink=Join-Path $apps '퍼블릭 베타 설정.lnk'
+    $stableLedger=Join-Path $packageCache 'HwigoatTheNextUpdater/next-active-v1.json'
+    $stablePolicy=Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
+    $stableLedgerHash=(Get-FileHash -LiteralPath $stableLedger).Hash
+    $stablePolicyHash=(Get-FileHash -LiteralPath $stablePolicy).Hash
+    if (Test-Path -LiteralPath $betaChoice) { throw 'Setup silently created beta consent' }
+    $beta=Start-PackagedDialog 'separate native public beta settings opt-in' $betaLink
+    Complete-SetupDialog $beta 6
+    $storedBeta=Get-Content -LiteralPath $betaChoice -Raw | ConvertFrom-Json
+    if (!$storedBeta.enabled) { throw 'Native Yes did not persist beta choice' }
+    $betaHash=(Get-FileHash -LiteralPath $betaChoice).Hash
+    $freshLog=Join-Path $work 'beta-settings-repeat-setup.log'
+    $fresh=Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -PassThru -RedirectStandardError $freshLog
+    if (!$fresh.WaitForExit(45000)) {
+      Stop-Process -Id $fresh.Id -Force -ErrorAction SilentlyContinue
+      throw 'Repeat Setup stayed open while checking beta consent persistence'
+    }
+    if ($fresh.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $betaChoice).Hash -cne $betaHash) {
+      Get-Content -LiteralPath $freshLog
+      throw 'Repeat Setup modified the existing beta choice or exited unsuccessfully'
+    }
+    if ((Get-FileHash -LiteralPath $stableLedger).Hash -cne $stableLedgerHash -or
+        (Get-FileHash -LiteralPath $stablePolicy).Hash -cne $stablePolicyHash) {
+      throw 'Beta choice changed the stable policy or active ledger'
+    }
     # Exercise the actual shell shortcut, not just an equivalent CLI invocation.
     Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk')
     $packedBrowser = $null
