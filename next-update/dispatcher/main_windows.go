@@ -21,7 +21,7 @@ func knownEntry(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "--launch", "--update-settings-ui", "--import-legacy-menu",
+	case "--launch", "--update-settings-ui", "--beta-settings-ui", "--import-legacy-menu",
 		"--import-cef-standalone-menu", "--import-cef-installed-menu", "--recovery-ui", "--status":
 		return true
 	default:

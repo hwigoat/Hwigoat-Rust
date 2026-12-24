@@ -425,6 +425,11 @@ try {
       }
       $updateChoice = Start-PackagedDialog 'packaged updates settings choice' (Join-Path $apps 'Update settings.lnk')
       Complete-SetupDialog $updateChoice 7
+      $beta=Start-PackagedDialog 'separate native public beta choice revoke' $betaLink
+      Complete-SetupDialog $beta 7
+      if ((Get-Content -LiteralPath $betaChoice -Raw | ConvertFrom-Json).enabled) { throw 'Native No did not revoke beta choice' }
+      if ((Get-FileHash -LiteralPath $stableLedger).Hash -cne $stableLedgerHash) { throw 'Beta revoke changed active stable version' }
+      Write-Output 'PASS: real Start menu beta setting default No; Yes persisted across Setup, normal icon remained stable, No revoked separately.'
     } finally {
       if ($packedBrowser -and !$packedBrowser.HasExited) { Stop-Process -Id $packedBrowser.Id -Force }
     }

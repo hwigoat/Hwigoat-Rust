@@ -352,6 +352,13 @@ func run(args []string) error {
 			return popupErr
 		}
 		return nil
+	case len(args)==1 && args[0]=="--beta-settings-ui":
+		if err:=chooseBetaConsent(i,cache);err!=nil{
+			_,popupErr:=showDialog(titleBeta,"베타 설정을 저장하지 못했습니다. 정식판은 변경하지 않았습니다.",msgOK|iconInformation)
+			if popupErr!=nil{return popupErr}
+			return err
+		}
+		return nil
 	case len(args)==1 && args[0]=="--update-settings-ui":
 		l,err:=i.OpenActive()
 		if err!=nil{return err}

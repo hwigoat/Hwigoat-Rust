@@ -115,6 +115,7 @@ $ws=New-Object -ComObject WScript.Shell
 foreach ($entry in @(
  @{ Name='Hwigoat Browser.lnk'; Flags='--launch' },
  @{ Name='Update settings.lnk'; Flags='--update-settings-ui' },
+ @{ Name='퍼블릭 베타 설정.lnk'; Flags='--beta-settings-ui' },
  @{ Name='Import previous data.lnk'; Flags='--import-legacy-menu' },
  @{ Name='Import CEF beta data.lnk'; Flags='--import-cef-standalone-menu' },
  @{ Name='Import installed CEF beta data.lnk'; Flags='--import-cef-installed-menu' },
