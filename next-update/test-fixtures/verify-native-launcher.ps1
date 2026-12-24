@@ -25,7 +25,7 @@ public static class SetupDialogs {
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder s, int max);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-  [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
   [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
   public static IntPtr Find(uint pid) {
@@ -67,7 +67,9 @@ public static class SetupDialogs {
     return GetWindowThreadProcessId(hwnd,out owner)!=0 && owner==pid && PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);
   }
   public static int DefaultButton(IntPtr hwnd) {
-    long got=SendMessage(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64();
+    IntPtr reply;
+    if (SendMessageTimeout(hwnd, 0x400, IntPtr.Zero, IntPtr.Zero, 0x0002, 3000, out reply)==IntPtr.Zero) return -1;
+    long got=reply.ToInt64();
     return ((got >> 16) & 0xffff)==0x534b ? (int)(got & 0xffff) : -1;
   }
   public static bool Reply(IntPtr hwnd, int id) {
@@ -75,6 +77,23 @@ public static class SetupDialogs {
   }
 }
 '@
+
+function Start-BoundedFixture([string]$Executable,[string]$Arguments,[string]$Label) {
+  Write-Host "Starting bounded fixture: $Label"
+  $log = Join-Path $work ([Guid]::NewGuid().ToString('n'))
+  $opts=@{FilePath=$Executable;PassThru=$true;RedirectStandardError="$log.err";RedirectStandardOutput="$log.out"}
+  if ($Arguments) { $opts.ArgumentList=$Arguments }
+  $child = Start-Process @opts
+  try {
+    if (!$child.WaitForExit(90000)) {
+      throw "$Label did not terminate within 90 seconds"
+    }
+  } finally {
+    if (!$child.HasExited) { Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue }
+    foreach ($f in @("$log.out","$log.err")) { if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f | Write-Host } }
+  }
+  return $child
+}
 
 function Start-SetupDialog([string] $Label,[string] $Arguments) {
   $log = Join-Path $work ([Guid]::NewGuid().ToString('n'))
@@ -317,14 +336,14 @@ try {
   $originalManifest = [IO.File]::ReadAllBytes($testManifest)
   try {
     [IO.File]::AppendAllText($testManifest,' ')
-    $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+    $invalidPackage = Start-BoundedFixture $setupExe '--setup-package' 'invalidPackage'
     if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
     [IO.File]::WriteAllBytes($testManifest,$originalManifest)
     if ($FixedEntry) {
       $badWorker = Join-Path $extracted 'bundle/worker.exe'
       $workerBytes = [IO.File]::ReadAllBytes($badWorker)
       [IO.File]::AppendAllText($badWorker,'tampered')
-      $refused = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+      $refused = Start-BoundedFixture $setupExe '--setup-package' 'refused'
       if ($refused.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Foreign packaged worker wrote shortcuts' }
       [IO.File]::WriteAllBytes($badWorker,$workerBytes)
     }
@@ -366,13 +385,13 @@ try {
     if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
     if ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
     if ($FixedEntry) {
-      $invalidArgs = Start-Process -FilePath $target -ArgumentList '--apply-official 1.3.1e' -Wait -PassThru
+      $invalidArgs = Start-BoundedFixture $target '--apply-official 1.3.1e' 'invalidArgs'
       if ($invalidArgs.ExitCode -eq 0) { throw 'Fixed entry accepted a servicing action' }
       $policyPath = Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
       & $workerPath --auto-updates required-after-close
       Assert-Native 'Choose updates in disposable profile'
       $policyHash = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash
-      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru
+      $reinstall = Start-BoundedFixture $setupExe '' 'reinstall'
       if ($reinstall.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash) {
         throw 'Exact same fixed Setup replaced a prior update choice'
       }
@@ -381,9 +400,9 @@ try {
       $bytes = [IO.File]::ReadAllBytes($workerPath)
       try {
         [IO.File]::AppendAllText($workerPath,'tampered')
-        $invalidWorker = Start-Process -FilePath $target -ArgumentList '--status' -Wait -PassThru
+        $invalidWorker = Start-BoundedFixture $target '--status' 'invalidWorker'
         if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
-        $refusedRepair = Start-Process -FilePath $setupExe -Wait -PassThru
+        $refusedRepair = Start-BoundedFixture $setupExe '' 'refusedRepair'
         if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
           throw 'Setup replaced an occupied worker or the fixed entry'
         }
@@ -407,7 +426,7 @@ try {
     if ($got.tabs[0].title -cne 'Packaged import fixture' -or $got.history.Count -ne 0 -or (Get-FileHash -LiteralPath $oldPackProfile).Hash -cne $oldPackHash) {
       throw 'Packaged launch entry did not preserve legacy data safely'
     }
-    $again = Start-Process -FilePath $setupExe -Wait -PassThru
+    $again = Start-BoundedFixture $setupExe '' 'again'
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
     $betaStore=Join-Path $packageCache 'HwigoatTheNextBetaUpdater'
     $betaChoice=Join-Path $betaStore 'beta-consent-v1.json'
@@ -665,7 +684,7 @@ try {
         throw "CEF profile migration lost supported data or imported excluded data for $tag"
       }
       $snapshot=(Get-FileHash -LiteralPath $newSession).Hash
-      $again=Start-Process -FilePath $ceflink.TargetPath -ArgumentList '--import-cef-standalone-ui' -PassThru -Wait
+      $again = Start-BoundedFixture $ceflink.TargetPath '--import-cef-standalone-ui' 'again'
       if ($again.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $newSession).Hash -cne $snapshot -or
           (Get-FileHash -LiteralPath $original).Hash -cne $before -or (Get-FileHash -LiteralPath $exe).Hash -cne $exeHash) {
         throw "Existing Next or standalone CEF profile changed on repeat for $tag"
@@ -701,13 +720,13 @@ try {
     if ($lnk.Arguments -cne '--import-cef-installed-menu') { throw 'Missing distinct installed CEF action' }
     $helperInstalled=$lnk.TargetPath
     $target=Join-Path $local 'HwigoatTheNext131WebView2'
-    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    $bad = Start-BoundedFixture $helperInstalled '--import-cef-installed-ui' 'bad'
     if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Missing installed profile did not fail closed' }
     $wrong=Join-Path $local 'HwigoatRust-Cef-1.3.0-PublicBeta'
     New-Item -ItemType Directory -Path $wrong | Out-Null
     '{"tabs":[{"url":"https://example.com/not-the-installed-profile","title":"Unsupported path"}]}' |
       Set-Content -LiteralPath (Join-Path $wrong 'browser.json') -Encoding utf8NoBOM
-    $bad=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    $bad = Start-BoundedFixture $helperInstalled '--import-cef-installed-ui' 'bad'
     if ($bad.ExitCode -eq 0 -or (Test-Path -LiteralPath $target)) { throw 'Standalone source was accepted by nested-only route' }
 
     New-Item -ItemType Directory -Path $existing -Force | Out-Null
@@ -771,7 +790,7 @@ try {
         $next.history.Count -ne 0 -or $next.auto_update -ne $false -or $next.light -ne $true -or $next.memory_saver -ne $false) {
       throw 'Unsupported data was imported or selected installed CEF data was lost'
     }
-    $repeat=Start-Process -FilePath $helperInstalled -ArgumentList '--import-cef-installed-ui' -PassThru -Wait
+    $repeat = Start-BoundedFixture $helperInstalled '--import-cef-installed-ui' 'repeat'
     if ($repeat.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $result).Hash -cne $snapshot) { throw 'Installed CEF import mutated existing Next profile' }
     foreach ($path in $fixed) { if ((Get-FileHash -LiteralPath $path).Hash -cne $before[$path]) { throw "Installed CEF or stable artifacts changed: $path" } }
     Write-Output 'PASS exact stock 0b natively launched inside reconstructed v1.2.7-managed tree; genuine signed bridge inputs and exact retained CEF archive verified; nested-only, No/Yes and no overwrite; stable and CEF source hashes unchanged.'
