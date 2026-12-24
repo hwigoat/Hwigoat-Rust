@@ -402,7 +402,8 @@ try {
         [IO.File]::AppendAllText($workerPath,'tampered')
         $invalidWorker = Start-BoundedFixture $target '--status' 'invalidWorker'
         if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
-        $refusedRepair = Start-BoundedFixture $setupExe '' 'refusedRepair'
+        # Use the exact same package validation path without its blocking error-report dialog.
+        $refusedRepair = Start-BoundedFixture $setupExe '--setup-package' 'refusedRepair'
         if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
           throw 'Setup replaced an occupied worker or the fixed entry'
         }
