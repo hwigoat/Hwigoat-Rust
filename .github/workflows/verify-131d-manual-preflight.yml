@@ -1,0 +1,50 @@
+name: 1.3.1d manual package gate (NO RELEASE)
+on:
+  push:
+    branches: [verify/131d-manual-preflight]
+    paths:
+      - .github/workflows/verify-131d-manual-preflight.yml
+      - legacy-maintenance/preflight/validate_manual.py
+      - legacy-maintenance/preflight/verify-manual.ps1
+      - legacy-maintenance/preflight/test_manual.py
+permissions:
+  contents: read
+jobs:
+  verify-manual-gate:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate exact manual package without private credentials
+        shell: pwsh
+        run: |
+          python -m pip install cryptography
+          if ($LASTEXITCODE) {throw 'Dependency install failed'}
+          python -m unittest discover -s legacy-maintenance/preflight -p test_manual.py -v
+          if ($LASTEXITCODE) {throw 'Manual package shape/verification tests failed'}
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'legacy-maintenance/preflight/verify-manual.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) {throw ($errors | Out-String)}
+      - name: Prove actual manual gate rejects missing stage and wrong identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $root=Join-Path $env:RUNNER_TEMP 'manual-empty-stage'
+          [void](New-Item -ItemType Directory $root)
+          $absent=Join-Path $env:RUNNER_TEMP 'manual-nonexistent-public.b64'
+          $gate=(Resolve-Path 'legacy-maintenance/preflight/verify-manual.ps1').Path
+          $args0=@('-NoProfile','-NonInteractive','-File',$gate,'-Package',$root,'-PublicKey',$absent,
+            '-PublisherSubject','CN=Unused fixture','-PublisherThumbprint','0000000000000000000000000000000000000000')
+          $out=& pwsh @args0 -TimestampUrl 'http://timestamp.invalid/' 2>&1
+          if (!$LASTEXITCODE -or (($out | Out-String) -notmatch 'configured HTTPS RFC 3161')) {throw 'Unexpected timestamp gate result'}
+          $out=& pwsh @args0 -TimestampUrl 'https://timestamp.invalid/' 2>&1
+          if (!$LASTEXITCODE -or (($out | Out-String) -notmatch 'Offline manual stage validation blocked')) {throw 'Unexpected missing input gate result'}
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count) {throw 'Gate modified fixture package'}
+          Write-Host 'PASS no-secret actual manual gate rejects invalid timestamp/missing trust inputs without modifying package'
+          exit 0
