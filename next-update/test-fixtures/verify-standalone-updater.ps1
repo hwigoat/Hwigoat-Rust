@@ -89,10 +89,10 @@ function Wait-Dialog($proc,[int]$seconds=20,[switch]$Children) {
  }while($watch.Elapsed.TotalSeconds -lt $seconds)
  throw 'Native dialog missing'
 }
-function Run-Bounded([string]$label,[string]$path,[string]$args,[int]$max=35) {
+function Run-Bounded([string]$label,[string]$path,[string]$argumentsText,[int]$max=35) {
  Write-Host "Start $label"
  $log=Join-Path $work ([Guid]::NewGuid().ToString('n'))
- $p=Start-Process -FilePath $path -ArgumentList $args -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+ $p=Start-Process -FilePath $path -ArgumentList $argumentsText -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
  try{
   if(!$p.WaitForExit($max*1000)){throw "$label timed out"}
   $out=(Get-Content -LiteralPath "$log.out" -Raw)
@@ -156,16 +156,25 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Standalone decline did not complete normally'}
  if((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $programs)){throw 'Decline unexpectedly installed anything'}
  # Native user explicitly agrees, then acknowledges result modal.
- $p=Start-Process -FilePath $setup -PassThru
+ $p=Start-Process -FilePath $setup -PassThru -RedirectStandardOutput (Join-Path $work 'setup.out') -RedirectStandardError (Join-Path $work 'setup.err')
  $h=Wait-Dialog $p
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Standalone installer consent failed'}
+ Write-Host 'Standalone explicit Yes selected'
  $watch=[Diagnostics.Stopwatch]::StartNew()
  do{
   Start-Sleep -Milliseconds 100
+  $p.Refresh()
+  if($p.HasExited){break}
   $ok=[SetupDialogs]::Find([uint32]$p.Id)
-  if($ok -ne [IntPtr]::Zero -and $ok -ne $h){break}
+  if($ok -ne [IntPtr]::Zero -and [SetupDialogs]::DefaultButton($ok) -eq 1){break}
  }while($watch.Elapsed.TotalSeconds -lt 30)
- if($ok -eq [IntPtr]::Zero -or $ok -eq $h -or ![SetupDialogs]::Reply($ok,1) -or !$p.WaitForExit(10000) -or $p.ExitCode -ne 0){throw 'Standalone install completion failed'}
+ if(!$p.HasExited){
+   if($ok -eq [IntPtr]::Zero -or [SetupDialogs]::DefaultButton($ok) -ne 1 -or ![SetupDialogs]::Reply($ok,1)){throw 'Standalone result dialog missing'}
+   if(!$p.WaitForExit(10000)){throw 'Standalone process did not terminate after result acknowledgement'}
+ }
+ Get-Content -LiteralPath (Join-Path $work 'setup.out'),(Join-Path $work 'setup.err') | Write-Host
+ if($p.ExitCode -ne 0){throw "Standalone install failed: exit=$($p.ExitCode)"}
+ Write-Host 'Standalone result acknowledged and install exited normally'
  $entry=Join-Path $root 'entry\Hwigoat-Next.exe'
  $installedWorker=Join-Path $root "launcher\$wd\Hwigoat-Next.exe"
  if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $dd -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd){throw 'Installed companion pins differ'}
