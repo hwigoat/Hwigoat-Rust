@@ -1,0 +1,48 @@
+name: 1.3.1d exact manual native repair diagnostic (NO SIGNING OR RELEASE)
+on:
+  push:
+    branches: [verify/131d-manual-native-exact]
+    paths:
+      - .github/workflows/verify-131d-manual-native-exact.yml
+      - next-update/test-fixtures/verify-final-manual-package.ps1
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-native:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: PENDING-NATIVE-131d-manual-only-NOT-RELEASABLE
+          run-id: 51544218383
+          github-token: ${{ github.token }}
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Authenticate exact pre-existing bytes; no signer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install cryptography
+          if($LASTEXITCODE){throw 'Dependency install failed'}
+          $zip=(Resolve-Path 'candidate/Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip').Path
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine 'e769743ef198aac6b523b1480ca47facbe2dedb70fb05854bc238bff7c3cf7ae') {throw 'Wrong immutable signed candidate'}
+          python legacy-maintenance/preflight/validate-manual-once-131d.py $zip
+          if($LASTEXITCODE){throw 'Candidate cryptographic verification failed'}
+      - name: Run bounded exact final native Setup and durable policy repair
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=(Resolve-Path 'candidate/Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip').Path
+          ./next-update/test-fixtures/verify-final-manual-package.ps1 -Zip $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine 'e769743ef198aac6b523b1480ca47facbe2dedb70fb05854bc238bff7c3cf7ae') {throw 'Native tested candidate changed'}
+          Write-Host 'PASS immutable exact original candidate; no signing or release'
+          exit 0
