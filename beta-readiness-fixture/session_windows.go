@@ -3,6 +3,7 @@
 package main
 
 import (
+	"./consent"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -102,7 +103,7 @@ func openSignedBeta(bundle, manifest, signature string) ([]byte, error) {
 	return payload, nil
 }
 
-func runSessionFixture(bundle, manifest, signature, stableSource string) error {
+func runSessionFixture(bundle, manifest, signature, stableSource string, store *consent.Store) error {
 	root, err := os.MkdirTemp("", "hwigoat-beta132-session-")
 	if err != nil { return err }
 	defer os.RemoveAll(root)
@@ -149,6 +150,12 @@ func runSessionFixture(bundle, manifest, signature, stableSource string) error {
 	defer server.Close()
 
 	startBeta := func() error {
+		var start func(func()error)error
+		if store!=nil{
+			grant,err:=store.Snapshot()
+			if err!=nil{return err}
+			start=func(launch func()error)error{return store.Start(grant,launch)}
+		}
 		data, err := openSignedBeta(bundle, manifest, signature)
 		if err != nil { return err }
 		inDir := filepath.Join(root, "beta-input")
@@ -161,7 +168,7 @@ func runSessionFixture(bundle, manifest, signature, stableSource string) error {
 		if err != nil { return err }
 		defer handle.Close()
 		if err := verifyProbe(beta); err != nil { return err }
-		return normalFixture(beta, betaData, betaProfile, "BETA", "http://"+listener.Addr().String()+"/beta", visited["/beta"])
+		return normalFixture(beta, betaData, betaProfile, "BETA", "http://"+listener.Addr().String()+"/beta", visited["/beta"], start)
 	}
 	if err := startBeta(); err != nil {
 		fmt.Printf("BETA_REFUSED %v\n", err)
@@ -169,13 +176,13 @@ func runSessionFixture(bundle, manifest, signature, stableSource string) error {
 		fmt.Println("BETA_CLOSED")
 	}
 	if err := unchanged(); err != nil { return err }
-	if err := normalFixture(stable, stableData, stableProfile, "STABLE", "http://"+listener.Addr().String()+"/stable", visited["/stable"]); err != nil { return err }
+	if err := normalFixture(stable, stableData, stableProfile, "STABLE", "http://"+listener.Addr().String()+"/stable", visited["/stable"], nil); err != nil { return err }
 	if err := unchanged(); err != nil { return err }
 	fmt.Println("RETURN_OK stable settings and ledger unchanged")
 	return nil
 }
 
-func normalFixture(exe, data, profile, label, localPage string, visited <-chan struct{}) error {
+func normalFixture(exe, data, profile, label, localPage string, visited <-chan struct{}, start func(func()error)error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	p := filepath.Join(data, profile)
@@ -191,7 +198,9 @@ func normalFixture(exe, data, profile, label, localPage string, visited <-chan s
 	ready := filepath.Join(data, "app.ready")
 	c := exec.CommandContext(ctx, exe)
 	c.Dir, c.Env = filepath.Dir(exe), append(cleanEnv(data), "HWIGOAT_LAUNCH_MARK="+ready)
-	if err := c.Start(); err != nil { return err }
+	var begin error
+	if start!=nil{begin=start(c.Start)}else{begin=c.Start()}
+	if begin!=nil{return begin}
 	exit := make(chan error, 1)
 	go func(){ exit <- c.Wait() }()
 	waited := false

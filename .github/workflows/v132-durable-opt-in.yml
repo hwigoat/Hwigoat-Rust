@@ -1,0 +1,61 @@
+name: 1.3.2 durable managed consent and native beta session (no release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-durable-opt-in]
+    paths: ['.github/workflows/v132-durable-opt-in.yml','beta-readiness-fixture/**']
+permissions:
+  contents: read
+jobs:
+  session:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GO111MODULE: 'off'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 074c17cfe8d642c1c9878403b8f81cd0711a460c
+          path: stable-fixture
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build the isolated beta and exact stable browser source
+        run: |
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-build'
+          cargo build --manifest-path browser/Cargo.toml --locked --release --features next-managed-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Managed beta build failed' }
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'hwigoat-stable-build'
+          cargo build --manifest-path stable-fixture/browser/Cargo.toml --locked --release --features next-webview2
+          if ($LASTEXITCODE -ne 0) { throw 'Exact 1.3.1d stable fixture build failed' }
+      - name: Seal an ephemeral signed beta and compile the isolated supervisor
+        run: |
+          $beta = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-build/release/hwigoat-rust.exe'
+          $stable = Join-Path $env:RUNNER_TEMP 'hwigoat-stable-build/release/hwigoat-rust.exe'
+          $bundle = Join-Path $env:RUNNER_TEMP 'hwigoat-signed-beta-session'
+          New-Item -ItemType Directory -Path $bundle | Out-Null
+          $env:HWIGOAT_FIXTURE_SEAL_INPUT = $beta
+          $env:HWIGOAT_FIXTURE_SEAL_OUTPUT = $bundle
+          go test -count=1 -tags hwigoat_beta_fixture ./beta-readiness-fixture/...
+          if ($LASTEXITCODE -ne 0) { throw 'Protocol and ephemeral sealing failed' }
+          $public = Get-Content -LiteralPath (Join-Path $bundle 'public.txt') -Raw
+          $betaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $beta).Hash.ToLowerInvariant()
+          $stableHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stable).Hash.ToLowerInvariant()
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-session-fixture.exe'
+          go build -trimpath -tags hwigoat_beta_fixture -ldflags "-X main.fixtureDigest=$betaHash -X main.fixtureStableDigest=$stableHash -X main.fixtureSessionKey=$public" -o $out ./beta-readiness-fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned beta session supervisor failed' }
+      - name: Native opt-in launch, close and stable fallback without stable state changes
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'hwigoat-signed-beta-session'
+          $caller = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-session-fixture.exe'
+          $stable = Join-Path $env:RUNNER_TEMP 'hwigoat-stable-build/release/hwigoat-rust.exe'
+          python -u ./beta-readiness-fixture/windows_session.py $caller (Join-Path $bundle 'beta.zip') (Join-Path $bundle 'receipt.json') (Join-Path $bundle 'receipt.sig') $stable
+          if ($LASTEXITCODE -ne 0) { throw 'Native isolated beta session regression failed' }

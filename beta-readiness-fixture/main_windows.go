@@ -5,6 +5,7 @@
 package main
 
 import (
+	"./consent"
 	"bufio"
 	"context"
 	"crypto/rand"
@@ -36,12 +37,16 @@ const (
 var fixtureDigest string
 
 func main() {
+	if len(os.Args)>1 && (os.Args[1]=="--beta-consent" || os.Args[1]=="--managed-session-fixture") {
+		if err:=managedCommand(os.Args[1:]);err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1)}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--session-fixture" {
 		if len(os.Args) != 7 || os.Args[2] != "--opt-in" {
 			fmt.Fprintln(os.Stderr, "an explicit --opt-in and the exact isolated fixture bundle are required")
 			os.Exit(2)
 		}
-		if err := runSessionFixture(os.Args[3], os.Args[4], os.Args[5], os.Args[6]); err != nil {
+		if err := runSessionFixture(os.Args[3], os.Args[4], os.Args[5], os.Args[6], nil); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -281,4 +286,19 @@ func ownedHiddenWindow(hwnd uintptr, pid uint32) bool {
 	thread, _, _ := owner.Call(hwnd, uintptr(unsafe.Pointer(&target)))
 	shown, _, _ := visible.Call(hwnd)
 	return thread != 0 && target == pid && shown == 0
+}
+
+func managedCommand(args []string)error{
+	s,err:=consent.Open(os.Getenv("LOCALAPPDATA"))
+	if err!=nil{return err}
+	switch args[0]{
+	case "--beta-consent":
+		if len(args)!=2{return errors.New("choose on or off explicitly")}
+		switch args[1]{case "on":return s.Set(true);case "off":return s.Set(false)}
+		return errors.New("choose on or off explicitly")
+	case "--managed-session-fixture":
+		if len(args)!=5{return errors.New("exact signed beta fixture and stable reference required")}
+		return runSessionFixture(args[1],args[2],args[3],args[4],s)
+	}
+	return errors.New("unknown managed command")
 }

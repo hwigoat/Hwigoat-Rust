@@ -1,4 +1,5 @@
 """Operate only the documented, exact fixture children on the CI desktop."""
+import os
 import ctypes
 import ctypes.wintypes as w
 from pathlib import Path
@@ -56,8 +57,9 @@ def close_visible(pid):
     raise RuntimeError(f"missing exact visible fixture browser window from PID {pid}: {windows!r}")
 
 
-def one_flow(caller, args, expected):
-    p = subprocess.Popen([str(caller), "--session-fixture", "--opt-in", *map(str, args)],
+def one_flow(caller, args, expected, env=None):
+    mode = ["--managed-session-fixture"] if env else ["--session-fixture", "--opt-in"]
+    p = subprocess.Popen([str(caller), *mode, *map(str, args)], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines = queue.Queue()
 
@@ -114,6 +116,25 @@ def main(caller, zip_path, manifest, signature, stable):
         broken_sig.write_bytes(raw)
         one_flow(caller, [zip_path, manifest, broken_sig, stable], ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"])
     print("opt-in, signed beta launch, graceful stable return, and prelaunch rejection with safe stable fallback verified")
+
+    with tempfile.TemporaryDirectory(prefix="Hwigoat managed consent ") as temp:
+        root = Path(temp)
+        consent_root = root / "HwigoatTheNextBetaUpdater"
+        consent_root.mkdir()
+        env = dict(os.environ, LOCALAPPDATA=str(root))
+        stable_root = root / "HwigoatTheNextUpdater"
+        stable_root.mkdir()
+        canary = stable_root / "next-active-v1.json"
+        canary.write_bytes(b"stable-pointer-untouched")
+        one_flow(caller, exact, ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"], env=env)
+        subprocess.run([str(caller), "--beta-consent", "on"], env=env, check=True, timeout=10)
+        one_flow(caller, exact, ["BETA_READY", "BETA_CLOSED", "STABLE_READY", "RETURN_OK"], env=env)
+        subprocess.run([str(caller), "--beta-consent", "off"], env=env, check=True, timeout=10)
+        one_flow(caller, exact, ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"], env=env)
+        (consent_root / "beta-consent-v1.json").write_bytes(b'{"enabled":true}')
+        one_flow(caller, exact, ["BETA_REFUSED", "STABLE_READY", "RETURN_OK"], env=env)
+        assert canary.read_bytes() == b"stable-pointer-untouched"
+    print("managed choice persisted across processes, missing/revoked/corrupt consent failed closed")
 
 
 if __name__ == "__main__":
