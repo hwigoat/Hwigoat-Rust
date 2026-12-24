@@ -23,6 +23,11 @@ foreach ($job in $jobs) {
       throw "Missing or unexpected output: $($job.Name)."
     }
     $trace = Join-Path $root 'browser.log'
+    if ($env:HWIGOAT_SMOKE_REPORT) {
+      $receipt = Join-Path $root 'browser.report.json'
+      if (!(Test-Path -LiteralPath $receipt)) { throw 'Synthetic approved report fixture was not captured' }
+      Copy-Item -LiteralPath $receipt -Destination (Join-Path $logs "$($job.Name).report.json")
+    }
     if ($job.Native -and !(Select-String -Path $trace -SimpleMatch 'Native controls and populated tab strip verified' -Quiet)){
       throw 'Native toolbar was not proven.'
     }

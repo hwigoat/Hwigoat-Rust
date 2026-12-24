@@ -19,6 +19,9 @@ pub struct Review {
     body: String,
 }
 
+impl Review {
+    pub fn draft_text(&self)->String{format!("{}\n\n{}",self.title,self.body)}
+}
 fn valid_version(s:&str)->bool {
     // Exactly the compiled product display version; no path or prose.
     if s.len()>32 || !s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'.'|b'a'..=b'z'|b'_')) {return false;}

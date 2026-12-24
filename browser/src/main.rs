@@ -735,9 +735,18 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             },
 
             Event::UserEvent(Msg::ReportSmoke(result)) if report_smoke=>{
-                if result=="true"&&!report_probe_done{
-                    report_probe_done=true;
-                    trace("Bug report native review, exact typed fingerprint, and explicit draft approval controls verified");
+                if !report_probe_done{
+                    let expected=reporting::review(RELEASE_DISPLAY,r#"{"component":"updater","error_code":"FILE_INTEGRITY_FAILURE"}"#).map(|r|r.draft_text());
+                    let actual=serde_json::from_str::<String>(&result).ok();
+                    if actual.is_some()&&actual==expected{
+                        if let Some(ref marker)=smoke{
+                            let receipt=serde_json::json!({"kind":"synthetic-ui-fixture","approved_fixture":true,"draft":actual.unwrap()}).to_string();
+                            if fs::OpenOptions::new().write(true).create_new(true).open(marker.with_extension("report.json")).and_then(|mut f|f.write_all(receipt.as_bytes())).is_ok(){
+                                report_probe_done=true;
+                                trace("Bug report native review, exact typed fingerprint, and explicit draft approval controls verified");
+                            }
+                        }
+                    }
                 }
             },
             Event::UserEvent(Msg::Command(s))=>{
@@ -852,7 +861,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                 next_probe=Instant::now()+Duration::from_secs(1);
                 if report_smoke&&report_started&&!report_probe_done {
                     let p=app.proxy.clone();
-                    let _=app.chrome.evaluate_script_with_callback("(()=>{const d=document.getElementById('reportDraft'),a=document.getElementById('reportApprove'),c=document.getElementById('reportCopy'),o=document.getElementById('reportOpen');if(!d||d.hidden||!d.value.includes('hwigoat:v1:1.3.1d:windows-x64:updater:FILE_INTEGRITY_FAILURE')||a.checked||!c.disabled||!o.disabled)return false;a.checked=true;a.dispatchEvent(new Event('change'));const enabled=!c.disabled&&!o.disabled;a.checked=false;a.dispatchEvent(new Event('change'));return enabled&&c.disabled&&o.disabled})()",move |r|{let _=p.send_event(Msg::ReportSmoke(r));});
+                    let _=app.chrome.evaluate_script_with_callback("(()=>{const d=document.getElementById('reportDraft'),a=document.getElementById('reportApprove'),c=document.getElementById('reportCopy'),o=document.getElementById('reportOpen');if(!d||d.hidden||!d.value.includes('hwigoat:v1:1.3.1d:windows-x64:updater:FILE_INTEGRITY_FAILURE')||a.checked||!c.disabled||!o.disabled)return false;a.checked=true;a.dispatchEvent(new Event('change'));const enabled=!c.disabled&&!o.disabled;a.checked=false;a.dispatchEvent(new Event('change'));return enabled&&c.disabled&&o.disabled?d.value:''})()",move |r|{let _=p.send_event(Msg::ReportSmoke(r));});
                 }
                 if !ui_ok {
                     let p=app.proxy.clone();
