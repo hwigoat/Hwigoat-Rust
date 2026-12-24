@@ -1,0 +1,83 @@
+name: 1.3.1d pre-sign Windows inputs (NO RELEASE)
+on:
+  push:
+    branches: [verify/131d-pre-sign-stage-inputs]
+    paths:
+      - .github/workflows/verify-131d-pre-sign-stage-inputs.yml
+permissions:
+  contents: read
+jobs:
+  prepare-inputs:
+    name: Compile exact candidate browser and worker for publisher handoff
+    runs-on: windows-latest
+    timeout-minutes: 28
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: 'local'
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+      EXACT_SOURCE_COMMIT: '074c17cfe8d642c1c9878403b8f81cd0711a460c'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify pinned source and deployed public anchor (no private key)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code $env:EXACT_SOURCE_COMMIT HEAD -- . ':(exclude).github/workflows/verify-131d-pre-sign-stage-inputs.yml'
+          if ($LASTEXITCODE) { throw 'Candidate source differs from the reviewed fleet commit' }
+          $key = $env:UPDATE_PUBLIC_KEY
+          if ($key -cnotmatch '^[A-Za-z0-9+/]{43}=$') { throw 'Expected canonical public update key' }
+          $pub = [Convert]::FromBase64String($key)
+          if ($pub.Length -ne 32 -or [Convert]::ToBase64String($pub) -cne $key) { throw 'Invalid public key encoding' }
+          $fp=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pub)).ToLowerInvariant()
+          if ($fp -cne '3e91ad3eb28e20a9328cd6ec6ef3b784dbdf0d20647e88452c16c7954cdd073e') { throw 'Wrong deployed public trust anchor' }
+          Write-Host "Verified exact pre-sign source and deployed public trust anchor: $fp"
+      - name: Build browser and worker first, without signing or distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'unsigned-signing-inputs'
+          [void](New-Item -ItemType Directory -Path $out)
+          Push-Location browser
+          try {
+            cargo build --locked --release --features next-webview2
+            if ($LASTEXITCODE) { throw 'Candidate browser compilation failed' }
+            Copy-Item -LiteralPath 'target/release/hwigoat-rust.exe' -Destination $out
+          } finally { Pop-Location }
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.publisherKey=$env:UPDATE_PUBLIC_KEY" -o (Join-Path $out 'worker.exe') ./next-update/launcher
+          if ($LASTEXITCODE) { throw 'Pinned publisher worker compilation failed' }
+          $owned=@('hwigoat-rust.exe','worker.exe')
+          $inventory=[ordered]@{source_commit=$env:EXACT_SOURCE_COMMIT; workflow_commit=$env:GITHUB_SHA; auth='UNSIGNED-PRE-SIGN-INPUTS-NOT-A-RELEASE'; sha256=[ordered]@{}}
+          foreach ($name in $owned) {
+            $p=Join-Path $out $name
+            $f=Get-Item -LiteralPath $p
+            if (!$f.Length -or $f.Length -gt 32MB) { throw 'First-stage PE is missing or over size limit' }
+            if ((Get-AuthenticodeSignature -LiteralPath $p).Status -ne 'NotSigned') { throw 'Unexpected input signing state' }
+            if ([System.Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($p),0,2) -cne 'MZ') { throw 'Unexpected non-PE input' }
+            $inventory.sha256[$name]=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          if (![System.Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $out 'worker.exe'))).Contains($env:UPDATE_PUBLIC_KEY)) { throw 'Worker does not contain exact expected publisher anchor' }
+          $inventory | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'UNSIGNED-INVENTORY.json') -Encoding utf8NoBOM
+          @'
+          UNSIGNED FIRST-STAGE SIGNING INPUTS ONLY.
+          Not an installer, update bundle, or release asset. Do not distribute or execute as an update.
+          On the authorized Windows publisher signer, sign these owned inputs before hashing.
+          Build dispatcher with the SIGNED worker digest, sign dispatcher, then build and sign Setup
+          with those exact signed worker/dispatcher digests. Managed and legacy manifests must use
+          the authorized signer and exact final bytes. Rehearse the complete final package through
+          the official native Windows preflight and original legacy shortcut before live rollout.
+          '@ | Set-Content -LiteralPath (Join-Path $out 'READ-FIRST.txt') -Encoding utf8NoBOM
+          $inventory | ConvertTo-Json -Depth 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UNSIGNED-131d-first-stage-signing-inputs-NOT-FOR-DISTRIBUTION
+          path: unsigned-signing-inputs/
+          if-no-files-found: error
+          retention-days: 3
