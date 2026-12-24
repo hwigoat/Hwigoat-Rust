@@ -190,15 +190,20 @@ try {
       $invalidArgs = Start-Process -FilePath $target -ArgumentList '--apply-official 1.3.1e' -Wait -PassThru
       if ($invalidArgs.ExitCode -eq 0) { throw 'Fixed entry accepted a servicing action' }
       $policyPath = Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
-      & $workerPath --auto-updates required-after-close
-      Assert-Native 'Choose updates in disposable profile'
+      $policyChange=Start-Process -FilePath $workerPath -ArgumentList '--auto-updates required-after-close' -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'policy-before.log') -RedirectStandardError (Join-Path $work 'policy-before.err')
+      if ($policyChange.ExitCode -ne 0 -or ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close')) {throw 'Explicit policy choice must persist before repair'}
       $policyHash = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash
-      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru
-      if ($reinstall.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash) {
+      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'repair.log') -RedirectStandardError (Join-Path $work 'repair.err')
+      if ($reinstall.ExitCode -ne 0) {
+        Get-Content -LiteralPath (Join-Path $work 'repair.log'),(Join-Path $work 'repair.err') | Write-Output
+        throw "Exact same fixed Setup repair exit=$($reinstall.ExitCode)"
+      }
+      if ((Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash -or
+          ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close')) {
         throw 'Exact same fixed Setup replaced a prior update choice'
       }
-      & $workerPath --auto-updates off
-      Assert-Native 'Keep real native launch fixture offline'
+      $off=Start-Process -FilePath $workerPath -ArgumentList '--auto-updates off' -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'policy-off.log') -RedirectStandardError (Join-Path $work 'policy-off.err')
+      if ($off.ExitCode -ne 0 -or ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off')) {throw 'Could not keep real native launch fixture offline'}
       $bytes = [IO.File]::ReadAllBytes($workerPath)
       try {
         [IO.File]::AppendAllText($workerPath,'tampered')
