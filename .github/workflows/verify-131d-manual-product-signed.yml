@@ -73,6 +73,12 @@ jobs:
           if ($LASTEXITCODE -or !$proof) {throw 'Final manual package inspection failed'}
           $proof | Set-Content -LiteralPath 'candidate/Manual-candidate-evidence.json' -Encoding utf8NoBOM
           $proof
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PENDING-NATIVE-131d-manual-only-NOT-RELEASABLE
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 3
       - name: Rehearse exact final manual Setup and existing profile/updater from real shortcut
         shell: pwsh
         run: |
