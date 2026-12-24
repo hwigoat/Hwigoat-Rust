@@ -122,6 +122,33 @@ function Complete-SetupDialog($Action, [int] $Choice, [int] $ShowTimeoutSeconds 
   }
 }
 
+
+function Run-ExactCommand([string]$Label,[string]$Path,[string]$Arguments='',[int]$TimeoutSec=30) {
+  Write-Host "Starting bounded command: $Label"
+  $log=Join-Path $work ([Guid]::NewGuid().ToString('n'))
+  $parameters=@{FilePath=$Path;PassThru=$true;RedirectStandardOutput="$log.out";RedirectStandardError="$log.err"}
+  if ($Arguments) {$parameters.ArgumentList=$Arguments}
+  $p=Start-Process @parameters
+  try {
+    if (!$p.WaitForExit($TimeoutSec*1000)) {
+      throw "Timed out waiting for the exact process: $Label"
+    }
+    $out=if(Test-Path -LiteralPath "$log.out"){[IO.File]::ReadAllText("$log.out").Trim()}else{''}
+    $err=if(Test-Path -LiteralPath "$log.err"){[IO.File]::ReadAllText("$log.err").Trim()}else{''}
+    Write-Host "Completed command: $Label, exit=$($p.ExitCode)"
+    if($out){Write-Host $out}
+    if($err){Write-Host $err}
+    return [pscustomobject]@{ExitCode=$p.ExitCode;Output=$out}
+  } finally {
+    if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+  }
+}
+function Exact-CliOutput([string]$Label,[string]$Path,[string]$Arguments) {
+    $r=Run-ExactCommand $Label $Path $Arguments
+    if($r.ExitCode -ne 0){throw "$Label failed with exit=$($r.ExitCode)"}
+    return $r.Output
+}
+
 try {
   # Unpack and run the exact Setup ZIP entrypoint under a disposable second profile.
   # Programs uses the disposable GitHub-hosted VM's new, specifically owned folder.
@@ -139,14 +166,14 @@ try {
   $originalManifest = [IO.File]::ReadAllBytes($testManifest)
   try {
     [IO.File]::AppendAllText($testManifest,' ')
-    $invalidPackage = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+    $invalidPackage = Run-ExactCommand 'reject tampered package' $setupExe '--setup-package' 45
     if ($invalidPackage.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Tampered Setup attempted to create links' }
     [IO.File]::WriteAllBytes($testManifest,$originalManifest)
     if ($FixedEntry) {
       $badWorker = Join-Path $extracted 'bundle/worker.exe'
       $workerBytes = [IO.File]::ReadAllBytes($badWorker)
       [IO.File]::AppendAllText($badWorker,'tampered')
-      $refused = Start-Process -FilePath $setupExe -ArgumentList '--setup-package' -Wait -PassThru
+      $refused = Run-ExactCommand 'reject tampered package' $setupExe '--setup-package' 45
       if ($refused.ExitCode -eq 0 -or (Test-Path -LiteralPath $apps)) { throw 'Foreign packaged worker wrote shortcuts' }
       [IO.File]::WriteAllBytes($badWorker,$workerBytes)
     }
@@ -184,39 +211,38 @@ try {
       if ((Get-FileHash -LiteralPath $workerPath -Algorithm SHA256).Hash -ine $workerDigest) { throw 'Installed worker bytes changed' }
     }
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $expectedEntry) { throw 'Installed entry changed' }
-    if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
-    if ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
+    if ((Exact-CliOutput 'installed fixed entry status' $target '--status') -cne '1.3.1d') { throw 'Installed verified browser is not 1.3.1d' }
+    if ((Exact-CliOutput 'read durable update choice' $workerPath '--auto-updates') -cne 'Automatic updates: off') { throw 'Packaged duplicate must remain opt-in' }
     if ($FixedEntry) {
-      $invalidArgs = Start-Process -FilePath $target -ArgumentList '--apply-official 1.3.1e' -Wait -PassThru
+      $invalidArgs = Run-ExactCommand 'reject servicing through fixed entry' $target '--apply-official 1.3.1e'
       if ($invalidArgs.ExitCode -eq 0) { throw 'Fixed entry accepted a servicing action' }
       $policyPath = Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
-      $policyChange=Start-Process -FilePath $workerPath -ArgumentList '--auto-updates required-after-close' -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'policy-before.log') -RedirectStandardError (Join-Path $work 'policy-before.err')
-      if ($policyChange.ExitCode -ne 0 -or ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close')) {throw 'Explicit policy choice must persist before repair'}
+      $policyChange=Run-ExactCommand 'enable update choice' $workerPath '--auto-updates required-after-close'
+      if ($policyChange.ExitCode -ne 0 -or ((Exact-CliOutput 'read durable update choice' $workerPath '--auto-updates') -cne 'Automatic updates: required-after-close')) {throw 'Explicit policy choice must persist before repair'}
       $policyHash = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash
-      $reinstall = Start-Process -FilePath $setupExe -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'repair.log') -RedirectStandardError (Join-Path $work 'repair.err')
+      $reinstall = Run-ExactCommand 'exact Setup repeat repair' $setupExe '' 75
       if ($reinstall.ExitCode -ne 0) {
-        Get-Content -LiteralPath (Join-Path $work 'repair.log'),(Join-Path $work 'repair.err') | Write-Output
         throw "Exact same fixed Setup repair exit=$($reinstall.ExitCode)"
       }
       if ((Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash -cne $policyHash -or
-          ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: required-after-close')) {
+          ((Exact-CliOutput 'read durable update choice' $workerPath '--auto-updates') -cne 'Automatic updates: required-after-close')) {
         throw 'Exact same fixed Setup replaced a prior update choice'
       }
-      $off=Start-Process -FilePath $workerPath -ArgumentList '--auto-updates off' -Wait -PassThru -RedirectStandardOutput (Join-Path $work 'policy-off.log') -RedirectStandardError (Join-Path $work 'policy-off.err')
-      if ($off.ExitCode -ne 0 -or ((& $workerPath --auto-updates | Out-String).Trim() -cne 'Automatic updates: off')) {throw 'Could not keep real native launch fixture offline'}
+      $off=Run-ExactCommand 'disable updates before browser launch fixture' $workerPath '--auto-updates off'
+      if ($off.ExitCode -ne 0 -or ((Exact-CliOutput 'read durable update choice' $workerPath '--auto-updates') -cne 'Automatic updates: off')) {throw 'Could not keep real native launch fixture offline'}
       $bytes = [IO.File]::ReadAllBytes($workerPath)
       try {
         [IO.File]::AppendAllText($workerPath,'tampered')
-        $invalidWorker = Start-Process -FilePath $target -ArgumentList '--status' -Wait -PassThru
+        $invalidWorker = Run-ExactCommand 'reject tampered installed worker' $target '--status'
         if ($invalidWorker.ExitCode -eq 0) { throw 'Fixed entry executed modified installed worker' }
-        $refusedRepair = Start-Process -FilePath $setupExe -Wait -PassThru
+        $refusedRepair = Run-ExactCommand 'repeat Setup without policy prompt' $setupExe '' 60
         if ($refusedRepair.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $entryDigest) {
           throw 'Setup replaced an occupied worker or the fixed entry'
         }
       } finally {
         [IO.File]::WriteAllBytes($workerPath,$bytes)
       }
-      if ((& $target --status | Out-String).Trim() -cne '1.3.1d') { throw 'Restored exact packaged worker did not start' }
+      if ((Exact-CliOutput 'installed fixed entry status' $target '--status') -cne '1.3.1d') { throw 'Restored exact packaged worker did not start' }
     }
     $oldDataDir = Join-Path $packageCache 'HwigoatRust'
     New-Item -ItemType Directory -Path $oldDataDir | Out-Null
@@ -233,7 +259,7 @@ try {
     if ($got.tabs[0].title -cne 'Packaged import fixture' -or $got.history.Count -ne 0 -or (Get-FileHash -LiteralPath $oldPackProfile).Hash -cne $oldPackHash) {
       throw 'Packaged launch entry did not preserve legacy data safely'
     }
-    $again = Start-Process -FilePath $setupExe -Wait -PassThru
+    $again = Run-ExactCommand 'repeat Setup without policy prompt' $setupExe '' 60
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
     # Exercise the actual shell shortcut, not just an equivalent CLI invocation.
     Start-Process -FilePath (Join-Path $apps 'Hwigoat Browser.lnk')
