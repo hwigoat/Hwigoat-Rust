@@ -73,6 +73,7 @@ public static class SetupDialogs {
     EnumChildWindows(hwnd,(h,p)=>{var s=new StringBuilder(4096); if(GetWindowText(h,s,s.Capacity)>0)text.AppendLine(s.ToString()); return true;},IntPtr.Zero);
     return text.ToString();
   }
+  public static bool CloseInformation(IntPtr hwnd){return PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);}
   public static bool ClickActualButton(IntPtr hwnd,int id){
     IntPtr button=GetDlgItem(hwnd,id);
     return button!=IntPtr.Zero && PostMessage(button,0x00F5,IntPtr.Zero,IntPtr.Zero);
@@ -182,7 +183,8 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
    if($ok -eq [IntPtr]::Zero -or [SetupDialogs]::DefaultButton($ok) -ne 1){throw 'Standalone result dialog missing'}
    $visible=[SetupDialogs]::DialogText($ok)
    Write-Host "Observed standalone result dialog: $visible"
-   if(![SetupDialogs]::ClickActualButton($ok,1)){throw 'Could not click actual native OK button'}
+   if($visible -notmatch '업데이터를 설치했습니다'){throw "Unexpected installer result: $visible"}
+   if(![SetupDialogs]::CloseInformation($ok)){throw 'Could not close actual success information dialog'}
    if(!$p.WaitForExit(15000)){throw 'Standalone process did not terminate after actual result button acknowledgement'}
  }
  Get-Content -LiteralPath (Join-Path $work 'setup.out'),(Join-Path $work 'setup.err') | Write-Host
@@ -199,7 +201,9 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or $status.Output -notmatch '실시간 연결 미확인'){throw 'Companion falsely asserted enrollment/connection'}
  $p=Start-Process -FilePath $link -PassThru
  $h=Wait-Dialog $p 20 -Children
- if(![SetupDialogs]::ClickActualButton($h,1) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
+ $visible=[SetupDialogs]::DialogText($h)
+ if($visible -notmatch '관리되는 브라우저 없음'){throw "Unexpected actual shortcut status: $visible"}
+ if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Standalone install touched legacy data'}
  # Exact repair rejects an occupied modified worker; never overwrites it.
  $orig=[IO.File]::ReadAllBytes($installedWorker)
