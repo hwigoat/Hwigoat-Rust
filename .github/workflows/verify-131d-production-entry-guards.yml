@@ -74,3 +74,5 @@ jobs:
           if (@(Get-ChildItem -LiteralPath $stage -Force).Count) {
             throw 'Preflight changed its empty fixture stage'
           }
+          Write-Host 'Verified no stage mutation or leftover preflight snapshot'
+          exit 0
