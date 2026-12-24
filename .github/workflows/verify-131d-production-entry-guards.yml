@@ -1,0 +1,67 @@
+name: 1.3.1d Windows preflight entry guards (no signing or release)
+on:
+  push:
+    branches: [verify/131d-production-entry-guards]
+    paths:
+      - .github/workflows/verify-131d-production-entry-guards.yml
+      - legacy-maintenance/preflight/**
+      - windows-security/verify-authenticode.ps1
+permissions:
+  contents: read
+jobs:
+  no-signer-preflight:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate fixed-entry fixtures without production credentials
+        shell: pwsh
+        run: |
+          python -m pip install cryptography
+          if ($LASTEXITCODE) { throw 'Could not install fixture validation dependency' }
+          python -m unittest discover -s legacy-maintenance/preflight -v
+          if ($LASTEXITCODE) { throw 'Fixed-entry fixture tests failed' }
+      - name: Rehearse the real preflight PowerShell entry point and confirm rejection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:NO_COLOR = '1'
+          $gate = (Resolve-Path 'legacy-maintenance/preflight/verify-release.ps1').Path
+          $stage = Join-Path $env:RUNNER_TEMP 'hwigoat-empty-release-stage'
+          $reference = Join-Path $env:RUNNER_TEMP 'hwigoat-missing-historical-reference.exe'
+          if (Test-Path -LiteralPath $reference) { throw 'Missing reference fixture must be absent' }
+          [void](New-Item -ItemType Directory -Path $stage)
+          $before = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'hwigoat-private-preflight-*').FullName
+          $common = @('-NoProfile', '-NonInteractive', '-File', $gate, '-FixedEntry',
+            '-Stage', $stage, '-HistoricalReference', $reference,
+            '-PublisherSubject', 'CN=Unused fixture identity')
+          function Expect-Rejection([string]$Label, [string]$Pattern, [string[]]$Arguments) {
+            $output = & pwsh @Arguments 2>&1
+            $code = $LASTEXITCODE
+            if (!$code -or (($output | Out-String) -notmatch $Pattern)) {
+              throw "Preflight did not reject the expected boundary: $Label; exit=$code"
+            }
+            Write-Host "Verified rejection: $Label"
+          }
+          $absentPublisher = '0000000000000000000000000000000000000000'
+          if (Test-Path -LiteralPath "Cert:\CurrentUser\My\$absentPublisher") {
+            throw 'Missing publisher fixture must be absent'
+          }
+          $identity = @('-PublisherThumbprint', $absentPublisher)
+          Expect-Rejection -Label 'non-HTTPS timestamp endpoint' -Pattern 'configured HTTPS RFC 3161' -Arguments ($common + $identity + @('-TimestampUrl','http://timestamp.invalid/'))
+          Expect-Rejection -Label 'publisher identity with malformed thumbprint' -Pattern 'PublisherThumbprint' -Arguments ($common + @('-PublisherThumbprint','not-a-thumbprint','-TimestampUrl','https://timestamp.invalid/'))
+          Expect-Rejection -Label 'approved identity not provisioned' -Pattern '0000000000000000000000000000000000000000' -Arguments ($common + $identity + @('-TimestampUrl','https://timestamp.invalid/','-CheckLocalPublisher'))
+          Expect-Rejection -Label 'no final signed stage or recognized historical reference' -Pattern 'Offline signed-stage validation blocked' -Arguments ($common + $identity + @('-TimestampUrl','https://timestamp.invalid/'))
+          $after = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'hwigoat-private-preflight-*').FullName
+          if (@($after | Where-Object { $_ -and $_ -notin $before }).Count) {
+            throw 'Rejected preflight left its temporary byte snapshot'
+          }
+          if (@(Get-ChildItem -LiteralPath $stage -Force).Count) {
+            throw 'Preflight changed its empty fixture stage'
+          }
