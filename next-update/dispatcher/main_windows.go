@@ -22,7 +22,7 @@ func knownEntry(args []string) bool {
 	}
 	switch args[0] {
 	case "--launch", "--update-settings-ui", "--beta-settings-ui", "--import-legacy-menu",
-		"--import-cef-standalone-menu", "--import-cef-installed-menu", "--recovery-ui", "--status":
+		"--import-cef-standalone-menu", "--import-cef-installed-menu", "--recovery-ui", "--status", "--updater-status", "--updater-status-ui":
 		return true
 	default:
 		return false
