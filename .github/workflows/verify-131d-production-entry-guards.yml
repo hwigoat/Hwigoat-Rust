@@ -24,8 +24,13 @@ jobs:
         run: |
           python -m pip install cryptography
           if ($LASTEXITCODE) { throw 'Could not install fixture validation dependency' }
-          python -m unittest discover -s legacy-maintenance/preflight -v
+          python -m unittest discover -s legacy-maintenance/preflight -p test_validate_stage.py -v
           if ($LASTEXITCODE) { throw 'Fixed-entry fixture tests failed' }
+          $stock = Join-Path $env:RUNNER_TEMP 'verified-historical-reference.exe'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $stock
+          if ($LASTEXITCODE) { throw 'Could not fetch pinned historical test reference' }
+          python legacy-maintenance/preflight/test_local_layout.py $stock
+          if ($LASTEXITCODE) { throw 'No-embed fixture validation failed' }
       - name: Rehearse the real preflight PowerShell entry point and confirm rejection
         shell: pwsh
         run: |
@@ -58,6 +63,10 @@ jobs:
           Expect-Rejection -Label 'publisher identity with malformed thumbprint' -Pattern 'PublisherThumbprint' -Arguments ($common + @('-PublisherThumbprint','not-a-thumbprint','-TimestampUrl','https://timestamp.invalid/'))
           Expect-Rejection -Label 'approved identity not provisioned' -Pattern '0000000000000000000000000000000000000000' -Arguments ($common + $identity + @('-TimestampUrl','https://timestamp.invalid/','-CheckLocalPublisher'))
           Expect-Rejection -Label 'no final signed stage or recognized historical reference' -Pattern 'Offline signed-stage validation blocked' -Arguments ($common + $identity + @('-TimestampUrl','https://timestamp.invalid/'))
+          $stock = Join-Path $env:RUNNER_TEMP 'verified-historical-reference.exe'
+          $withStock = @('-NoProfile','-NonInteractive','-File',$gate,'-FixedEntry','-Stage',$stage,
+            '-HistoricalReference',$stock,'-PublisherSubject','CN=Unused fixture identity')
+          Expect-Rejection -Label 'no signed assets with the exact historical reference present' -Pattern 'Offline signed-stage validation blocked' -Arguments ($withStock + $identity + @('-TimestampUrl','https://timestamp.invalid/'))
           $after = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'hwigoat-private-preflight-*').FullName
           if (@($after | Where-Object { $_ -and $_ -notin $before }).Count) {
             throw 'Rejected preflight left its temporary byte snapshot'
