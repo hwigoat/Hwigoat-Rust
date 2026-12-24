@@ -30,9 +30,11 @@ func TestActualReportEntry(t *testing.T){
  body:=call(true,"draft",f,h,"approve-reviewed")
  for _,s:=range secrets{for _,b:=range [][]byte{output,html,body}{if bytes.Contains(b,[]byte(s)){t.Fatal("private data leaked",s)}}}
  if !bytes.Contains(body,[]byte("awaiting-user-submission")){t.Fatal("misleading submission state")}
+ triageMeta:=call(true,"owner-triage",f)
+ if !bytes.Contains(triageMeta,[]byte("not-submitted"))||!bytes.Contains(triageMeta,[]byte("hwigoat:v1:1.3.1d:windows-x64:updater:FILE_INTEGRITY_FAILURE")){t.Fatal("owner triage receipt/fingerprint incorrect")}
  tampered:=r;tampered.DiagnosticEvents=append(tampered.DiagnosticEvents,"private-token")
  call(false,"review",js("tampered.json",tampered))
- tampered=r;tampered.ErrorCode="APP_LAUNCH_BLOCKED";tampered.Category,tampered.Priority=triage(tampered.ErrorCode)
+ tampered=r;tampered.ErrorCode="APP_LAUNCH_BLOCKED";tampered.Category,tampered.Priority=triage(tampered.ErrorCode);tampered.Fingerprint=group(tampered.Version,tampered.Platform,tampered.Component,tampered.ErrorCode)
  call(false,"draft",js("changed.json",tampered),h,"approve-reviewed")
  raw.Version="1.3.1d;token";call(false,"prepare",js("bad-version.json",raw))
  raw.Version="1.3.1d";raw.Platform="user-private";call(false,"prepare",js("bad-platform.json",raw))

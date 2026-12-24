@@ -5,6 +5,7 @@ use tao::{dpi::{LogicalSize,LogicalPosition}, event::{Event,WindowEvent}, event_
 use wry::{WebViewExtWindows,WebView,WebContext,Rect};
 use tao::platform::windows::{WindowBuilderExtWindows,WindowExtWindows};
 mod features_122;
+mod reporting;
 use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 #[cfg(feature = "next-webview2")]
@@ -39,7 +40,7 @@ fn trace(s:&str) {
 fn test_origin(s:&str)->bool {matches!(s,"hwigoat-test://localhost/"|"https://hwigoat-test.localhost/"|"hwigoat-test://localhost"|"https://hwigoat-test.localhost")}
 
 #[derive(Deserialize)] struct Command {action:String, #[serde(default)] value:String, #[serde(default)] id:u64}
-#[derive(Debug)] enum Msg {Command(String),FutureCommand(u64,String),FutureFiles(u64),FutureSmoke(String),Noop,Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
+#[derive(Debug)] enum Msg {Command(String),FutureCommand(u64,String),FutureFiles(u64),FutureSmoke(String),ReportSmoke(String),Noop,Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
 #[derive(Clone)] struct ScopedProxy{inner:EventLoopProxy<Msg>,id:u64}
 impl ScopedProxy{
     fn send_event(&self,msg:Msg)->Result<(),()>{
@@ -387,6 +388,29 @@ fn toggle_tab_audio(&mut self,id:u64){
     // Do not select, load, navigate or write the session to toggle a tab.
 }
 fn command(&mut self,c:Command){
+    if c.action=="report_review" {
+        if self.panel&&self.panel_page=="about"{
+            let version=if NEXT_WEBVIEW2{RELEASE_DISPLAY}else{env!("CARGO_PKG_VERSION")};
+            let result=reporting::review(version,&c.value);
+            if let Ok(json)=serde_json::to_string(&result){
+                let _=self.chrome.evaluate_script(&format!("window.renderBugReport?.({json})"));
+            }
+        }
+        return;
+    }
+    if c.action=="report_open_issue" {
+        if self.panel&&self.panel_page=="about" {
+            let version=if NEXT_WEBVIEW2{RELEASE_DISPLAY}else{env!("CARGO_PKG_VERSION")};
+            if reporting::review(version,&c.value).is_some(){
+                // Fixed public issue composer only, no query/body, credential,
+                // or automatic submit. The user copies their approved draft.
+                self.notice=if open_external("https://github.com/hwigoat/Hwigoat-Rust/issues/new"){"공개 이슈 작성 화면을 열었습니다. 보고는 직접 제출해 주세요.".into()}else{"기본 브라우저에서 오류 보고 화면을 열지 못했습니다.".into()};
+                self.sync();
+            }
+        }
+        return;
+    }
+
     if c.action=="future_enter"{self.open_future();return;}
     if self.future_active()&&matches!(c.action.as_str(),"focus_address"|"open_tabs"){
         self.future_action(&c);return;
@@ -678,6 +702,9 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let mut media_ok=!smoke_media;
     let future_smoke=smoke.is_some()&&NEXT_WEBVIEW2&&std::env::var_os("HWIGOAT_SMOKE_FUTURE").is_some();
     let mut future_probe_done=false;
+    let report_smoke=smoke.is_some()&&NEXT_WEBVIEW2&&std::env::var_os("HWIGOAT_SMOKE_REPORT").is_some();
+    let mut report_started=false;
+    let mut report_probe_done=false;
     let mut future_probing=false;
     let mut launch_reported=false;
     let mut next_probe=Instant::now();
@@ -707,6 +734,12 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                 future_probing=false;
             },
 
+            Event::UserEvent(Msg::ReportSmoke(result)) if report_smoke=>{
+                if result=="true"&&!report_probe_done{
+                    report_probe_done=true;
+                    trace("Bug report native review, exact typed fingerprint, and explicit draft approval controls verified");
+                }
+            },
             Event::UserEvent(Msg::Command(s))=>{
                 if let Ok(c)=serde_json::from_str::<Command>(&s){
                     if c.action=="ready" {
@@ -714,6 +747,8 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                         ready=true;
                         let _=app.chrome.evaluate_script("window.__hwigoatReadyAck=true");
                         app.invalidate_ui();if !started {started=true;app.show();} else {app.sync();}
+                    } else if report_smoke&&started&&c.action=="report_review" {
+                        app.command(c);
                     } else if started && smoke.is_none(){
                         match c.action.as_str(){
                             "window_close"=>{app.exit_clean(false,smoke.is_none());*flow=ControlFlow::Exit;return;},
@@ -799,7 +834,11 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if ready&&ui_ok&&content_ok&&media_ok && (!future_smoke||future_probe_done) && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
+            if report_smoke&&ready&&ui_ok&&content_ok&&!report_probe_done&&!report_started {
+                app.panel=true;app.panel_page="about";app.sync();report_started=true;
+                let _=app.chrome.evaluate_script("document.getElementById('reportComponent').value='updater';document.getElementById('reportCode').value='FILE_INTEGRITY_FAILURE';document.getElementById('reportReview').click()");
+            }
+            if ready&&ui_ok&&content_ok&&media_ok && (!future_smoke||future_probe_done) && (!report_smoke||report_probe_done) && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
                 if app.native.is_some(){trace("Native controls and populated tab strip verified");}
                 let ui_pid=browser_pid(&app.chrome);
                 let page_pid=app.tabs.get(app.active).and_then(|t|t.view.as_ref()).and_then(browser_pid);
@@ -811,6 +850,10 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             }
             if Instant::now()>=next_probe {
                 next_probe=Instant::now()+Duration::from_secs(1);
+                if report_smoke&&report_started&&!report_probe_done {
+                    let p=app.proxy.clone();
+                    let _=app.chrome.evaluate_script_with_callback("(()=>{const d=document.getElementById('reportDraft'),a=document.getElementById('reportApprove'),c=document.getElementById('reportCopy'),o=document.getElementById('reportOpen');if(!d||d.hidden||!d.value.includes('hwigoat:v1:1.3.1d:windows-x64:updater:FILE_INTEGRITY_FAILURE')||a.checked||!c.disabled||!o.disabled)return false;a.checked=true;a.dispatchEvent(new Event('change'));const enabled=!c.disabled&&!o.disabled;a.checked=false;a.dispatchEvent(new Event('change'));return enabled&&c.disabled&&o.disabled})()",move |r|{let _=p.send_event(Msg::ReportSmoke(r));});
+                }
                 if !ui_ok {
                     let p=app.proxy.clone();
                     let tab_check=if app.native.is_some(){"document.getElementById('tabs')"}else{"document.querySelector('#tabs .tab')"};

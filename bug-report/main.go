@@ -47,6 +47,7 @@ type report struct {
  Status string
  Category string
  Priority string
+ Fingerprint string
 }
 func codeAllowed(s string)bool{_,ok:=codes[s];return ok}
 func fieldsValid(v,platform,component,code string)bool{
@@ -84,11 +85,12 @@ func redacted(x input)[]string{
 func prepare(x input)(report,error){
  if !fieldsValid(x.Version,x.Platform,x.Component,x.ErrorCode)||len(x.DiagnosticExcerpt)>4096{return report{},errors.New("Invalid report fields")}
  c,p:=triage(x.ErrorCode)
- return report{revision,x.Version,x.Platform,x.Component,x.ErrorCode,redacted(x),"awaiting-user-submission",c,p},nil
+ return report{revision,x.Version,x.Platform,x.Component,x.ErrorCode,redacted(x),"awaiting-user-submission",c,p,group(x.Version,x.Platform,x.Component,x.ErrorCode)},nil
 }
+func group(v,p,c,e string)string{return "hwigoat:v1:"+v+":"+p+":"+c+":"+e}
 func validated(r report)bool{
  if r.Schema!=revision||r.Status!="awaiting-user-submission"||!fieldsValid(r.Version,r.Platform,r.Component,r.ErrorCode)||len(r.DiagnosticEvents)>5||r.DiagnosticEvents==nil{return false}
- c,p:=triage(r.ErrorCode);if r.Category!=c||r.Priority!=p{return false}
+ c,p:=triage(r.ErrorCode);if r.Category!=c||r.Priority!=p||r.Fingerprint!=group(r.Version,r.Platform,r.Component,r.ErrorCode){return false}
  seen:=map[string]bool{}
  for _,e:=range r.DiagnosticEvents{if !codeAllowed(e)||seen[e]{return false};seen[e]=true}
  return true
@@ -128,12 +130,12 @@ var page=template.Must(template.New("review").Parse(`<!doctype html><html lang="
 <section><h2>공유할 내용</h2><dl><dt>버전</dt><dd>{{.Report.Version}}</dd><dt>플랫폼</dt><dd>{{.Report.Platform}}</dd><dt>구성 요소</dt><dd>{{.Report.Component}}</dd><dt>오류</dt><dd>{{.Description}} ({{.Report.ErrorCode}})</dd><dt>진단 이벤트</dt><dd>{{range .Report.DiagnosticEvents}}{{.}}<br>{{else}}포함하지 않음{{end}}</dd></dl></section>
 <section><h2>개인정보 및 처리</h2><p>원본 로그, URL, 방문기록, 채팅, 토큰, 계정·개인 파일 정보는 보내지 않습니다. 추가 설명은 이 시제품이 자동으로 포함하지 않습니다.</p><p>분류: {{.Report.Category}} · 우선순위: {{.Report.Priority}}<br>상태: 사용자 직접 제출 대기</p></section>
 <section><h2>검토 확인</h2><p>내용을 확인한 뒤 공유하려면 아래 확인값으로 오류 보고 초안을 내보낼 수 있습니다. 초안 내보내기는 전송이나 공개 게시가 아닙니다.</p><code>{{.Hash}}</code></section></body></html>`))
-type draft struct{Title string;Body string;Status string}
+type draft struct{Title string;Body string;Status string;Fingerprint string}
 func issue(r report,approved string)(draft,error){
  h,e:=digest(r);if e!=nil||h!=approved{return draft{},errors.New("review digest differs; please review this exact report first")}
  title:="[HWIGOAT "+r.Version+"] "+r.ErrorCode
- body:=fmt.Sprintf("버전: %s\n플랫폼: %s\n구성 요소: %s\n오류: %s\n진단 이벤트: %s\n\n자동 분류: %s / %s\n\n원본 로그 및 개인 정보는 포함하지 않았습니다.\n검토한 오류 보고 초안이며 아직 제출하지 않았습니다.",r.Version,r.Platform,r.Component,r.ErrorCode,strings.Join(r.DiagnosticEvents,", "),r.Category,r.Priority)
- return draft{title,body,r.Status},nil
+ body:=fmt.Sprintf("버전: %s\n플랫폼: %s\n구성 요소: %s\n오류: %s\n진단 이벤트: %s\n중복 분류 키: %s\n\n자동 분류: %s / %s\n\n원본 로그 및 개인 정보는 포함하지 않았습니다.\n검토한 오류 보고 초안이며 아직 제출하지 않았습니다.",r.Version,r.Platform,r.Component,r.ErrorCode,strings.Join(r.DiagnosticEvents,", "),r.Fingerprint,r.Category,r.Priority)
+ return draft{title,body,r.Status,r.Fingerprint},nil
 }
 func run(args []string,w io.Writer)error{
  if len(args)==0{return errors.New("bug-report prepare INPUT_JSON | review REPORT_JSON | draft REPORT_JSON REVIEW_DIGEST approve-reviewed")}
@@ -148,6 +150,18 @@ func run(args []string,w io.Writer)error{
   r,e:=loadReport(args[1]);if e!=nil{return e}
   h,e:=digest(r);if e!=nil{return e}
   return page.Execute(w,reviewView{r,h,codes[r.ErrorCode]})
+ case "owner-triage":
+  if len(args)!=2{return errors.New("owner-triage REPORT_JSON")}
+  r,e:=loadReport(args[1]);if e!=nil{return e}
+  return json.NewEncoder(w).Encode(struct{
+    Fingerprint string
+    Stage string
+    Category string
+    Priority string
+    Receipt string
+    NextStep string
+    SuggestedWorkflow []string
+  }{r.Fingerprint,r.Status,r.Category,r.Priority,"not-submitted","obtain an authenticated receipt after explicit user submission",[]string{"received","deduplicate","triage","reproduce","fix-in-review","verified-test","owner-approved-release","closed"}})
  case "draft":
   if len(args)!=4||args[3]!="approve-reviewed"{return errors.New("explicit review approval and matching digest required")}
   r,e:=loadReport(args[1]);if e!=nil{return e}
