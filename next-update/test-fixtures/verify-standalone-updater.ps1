@@ -120,25 +120,12 @@ try {
  $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $runtime '1.3.1d' $runtime
  Native 'Generate disposable product fixture key'
  if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid fixture product key'}
- $env:HWIGOAT_POLICY_FIXTURE_ROOT=$work
- @'
-import base64,json,os,time
-from pathlib import Path
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
-p=Path(os.environ["HWIGOAT_POLICY_FIXTURE_ROOT"])
-sk=Ed25519PrivateKey.generate()
-pub=base64.b64encode(sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()
-(p/"owner-public.txt").write_text(pub,encoding="ascii")
-now=int(time.time())
-for n,mode in [(1,"maintenance"),(2,"resume")]:
- body={"Scope":"hwigoat-browser-stable-win64","Sequence":n,"Issued":now,"Effective":now,"Expires":now+3600,"Mode":mode,"MinimumVersion":"","Grant":None}
- raw=json.dumps(body,separators=(",",":")).encode()
- sig=base64.b64encode(sk.sign(b"Hwigoat stable application maintenance policy v1\x00"+raw)).decode()
- (p/(mode+".json")).write_text(json.dumps({"Policy":body,"Signature":sig},separators=(",",":")),encoding="ascii")
-'@ | python -
- Native 'Generate disposable owner policy fixture'
- Remove-Item Env:HWIGOAT_POLICY_FIXTURE_ROOT
+ $challenge=$env:GITHUB_RUN_ID
+ $challengePath=$env:HWIGOAT_DOT_CHALLENGE_DIR
+ if(!$challenge -or !$challengePath){throw 'Missing explicit Dot challenge fixture'}
+ foreach($name in @('owner-public.txt','maintenance.json','resume.json')){
+  Copy-Item -LiteralPath (Join-Path $challengePath $name) -Destination (Join-Path $work $name)
+ }
  $owner=(Get-Content -LiteralPath (Join-Path $work 'owner-public.txt') -Raw)
  if($owner -ceq $product){throw 'Product and owner fixture keys must be distinct'}
  $bundle=Join-Path $package 'bundle'
@@ -226,6 +213,9 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  Copy-Item -LiteralPath (Join-Path $work 'maintenance.json') -Destination $receipt
  $blocked=Run-Bounded 'valid cached signed owner maintenance blocks only app launch' $entry '--launch'
  if($blocked.ExitCode -eq 0){throw 'Signed maintenance did not block compatible app launch'}
+ $p1=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).Policy
+ if($p1.Sequence -ne [long]$challenge){throw 'Wrong signed maintenance challenge'}
+ Write-Host ("DOT_CHALLENGE=$challenge actual_installed_gate=blocked sequence=$($p1.Sequence) receipt_sha256="+(Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash.ToLowerInvariant())
  Copy-Item -LiteralPath (Join-Path $work 'resume.json') -Destination $receipt -Force
  $launch=Start-Process -FilePath $entry -ArgumentList '--launch' -PassThru
  $browser=$null
@@ -238,6 +228,9 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
   if(!$browser){throw 'Signed fixture resume failed to launch enrolled app'}
   if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$launch.WaitForExit(15000) -or $launch.ExitCode -ne 0){throw 'Enrolled app did not close normally'}
  }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
+ $p2=(Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).Policy
+ if($p2.Sequence -ne ([long]$challenge+1)){throw 'Wrong signed resume challenge'}
+ Write-Host ("DOT_CHALLENGE=$challenge actual_installed_gate=resumed sequence=$($p2.Sequence) receipt_sha256="+(Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash.ToLowerInvariant())
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Compatible fixture changed unmanaged legacy data'}
  Write-Host 'PASS standalone consent, exact companion install/status shortcut, unmanaged data unchanged, explicit signed app enrollment, native cached signed maintenance/resume and normal app close. Fixture only; no live feed or release.'
 }finally{
