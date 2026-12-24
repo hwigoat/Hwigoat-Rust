@@ -1,0 +1,93 @@
+name: 1.3.1d exact manual package with product signature (no publication)
+on:
+  push:
+    branches: [verify/131d-manual-product-signed]
+    paths:
+      - .github/workflows/verify-131d-manual-product-signed.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  manual-candidate:
+    if: github.repository == 'hwigoat/Hwigoat-Rust' && github.ref == 'refs/heads/verify/131d-manual-product-signed' && github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: UNSIGNED-131d-first-stage-signing-inputs-NOT-FOR-DISTRIBUTION
+          run-id: 51541991024
+          github-token: ${{ github.token }}
+          path: pre-sign-inputs
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify candidate and build pinned manual setup (no credentials)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code 074c17cfe8d642c1c9878403b8f81cd0711a460c HEAD -- . ':(exclude)legacy-maintenance/preflight/validate_manual.py' ':(exclude)legacy-maintenance/preflight/verify-manual.ps1' ':(exclude)legacy-maintenance/preflight/test_manual.py' ':(exclude).github/workflows/verify-131d-manual-preflight.yml' ':(exclude)next-update/test-fixtures/verify-final-manual-package.ps1' ':(exclude)legacy-maintenance/preflight/sign-manual-managed-only.py' ':(exclude)legacy-maintenance/preflight/validate-manual-once-131d.py' ':(exclude).github/workflows/verify-131d-manual-product-signed.yml'
+          if ($LASTEXITCODE) {throw 'Unreviewed browser/installer source changed'}
+          $pub=[Convert]::FromBase64String($env:UPDATE_PUBLIC_KEY)
+          if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pub)).ToLowerInvariant() -cne '3e91ad3eb28e20a9328cd6ec6ef3b784dbdf0d20647e88452c16c7954cdd073e') {throw 'Public trust changed'}
+          if ((Get-FileHash pre-sign-inputs/hwigoat-rust.exe -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424') {throw 'Wrong browser input'}
+          if ((Get-FileHash pre-sign-inputs/worker.exe -Algorithm SHA256).Hash -ine 'ba0442aab6e9fd45845c223102310f597a60cf5418e2a1f96f526836fe178c6b') {throw 'Wrong worker input'}
+          [void](New-Item -ItemType Directory -Path 'manual-stage/bundle')
+          Copy-Item -LiteralPath 'pre-sign-inputs/worker.exe' -Destination 'manual-stage/bundle/worker.exe'
+          $wd=(Get-FileHash 'manual-stage/bundle/worker.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.initialWorkerDigest=$wd" -o 'manual-stage/bundle/dispatcher.exe' ./next-update/dispatcher
+          if ($LASTEXITCODE) {throw 'Fixed dispatcher build failed'}
+          $dd=(Get-FileHash 'manual-stage/bundle/dispatcher.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.publisherKey=$env:UPDATE_PUBLIC_KEY -X main.fixedEntryDigest=$dd -X main.fixedWorkerDigest=$wd" -o 'manual-stage/Hwigoat-Next-Setup.exe' ./next-update/launcher
+          if ($LASTEXITCODE) {throw 'Fixed setup build failed'}
+          python -m pip install cryptography
+          if ($LASTEXITCODE) {throw 'Dependency install failed'}
+      - name: Authorized one-time product manifest signature only
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          python -I legacy-maintenance/preflight/sign-manual-managed-only.py
+          if ($LASTEXITCODE) {throw 'Designated product manifest signing failed'}
+      - name: Verify exact manual ZIP with product signature and explicit unsigned PE exception
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          [void](New-Item -ItemType Directory -Path 'candidate')
+          $zip=Join-Path (Resolve-Path 'candidate') 'Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip'
+          Compress-Archive -Path 'manual-stage/*' -DestinationPath $zip
+          $proof=python legacy-maintenance/preflight/validate-manual-once-131d.py $zip
+          if ($LASTEXITCODE -or !$proof) {throw 'Final manual package inspection failed'}
+          $proof | Set-Content -LiteralPath 'candidate/Manual-candidate-evidence.json' -Encoding utf8NoBOM
+          $proof
+      - name: Rehearse exact final manual Setup and existing profile/updater from real shortcut
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=(Resolve-Path 'candidate/Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip').Path
+          $before=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          ./next-update/test-fixtures/verify-final-manual-package.ps1 -Zip $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $before) {throw 'Exact tested ZIP changed'}
+          $expected=(Get-Content 'candidate/Manual-candidate-evidence.json' -Raw | ConvertFrom-Json).sha256
+          if ($expected -ine $before) {throw 'Exact installed ZIP digest differs from evidence'}
+          Write-Output "PASS exact manual ZIP native installation, repeat repair, profile import and updater shortcut: $before"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VERIFIED-131d-manual-only-candidate-NO-OTA
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
