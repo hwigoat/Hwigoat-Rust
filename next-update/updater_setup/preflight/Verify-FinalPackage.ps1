@@ -22,6 +22,9 @@ $actual=@(Get-ChildItem -LiteralPath $root -Recurse -Force)
 foreach($item in $actual){if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Reparse point not admitted'}}
 $names=@($actual|Where-Object {!$_.PSIsContainer}|ForEach-Object {[IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')})
 if($names.Count -ne $files.Count -or @(Compare-Object -ReferenceObject $files -DifferenceObject $names -CaseSensitive).Count -ne 0){throw 'Unexpected staged file inventory'}
+$ProductPublicFile=(Resolve-Path -LiteralPath $ProductPublicFile).Path
+$OwnerPublicFile=(Resolve-Path -LiteralPath $OwnerPublicFile).Path
+$InitialSignedResume=(Resolve-Path -LiteralPath $InitialSignedResume).Path
 $p=(Get-Content -LiteralPath $ProductPublicFile -Raw).Trim()
 $o=(Get-Content -LiteralPath $OwnerPublicFile -Raw).Trim()
 $Repo=(Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
