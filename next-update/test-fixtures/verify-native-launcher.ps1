@@ -335,7 +335,7 @@ try {
     $mapping = [ordered]@{
       'Hwigoat Browser.lnk'='--launch'
       'Update settings.lnk'='--update-settings-ui'
-      '퍼블릭 베타 설정.lnk'='--beta-settings-ui'
+      'Public beta settings.lnk'='--beta-settings-ui'
       'Import previous data.lnk'='--import-legacy-menu'
       'Version recovery.lnk'='--recovery-ui'
       'Import CEF beta data.lnk'='--import-cef-standalone-menu'
@@ -350,7 +350,7 @@ try {
         $correctTarget = $shortcut.TargetPath -ieq (Join-Path $packageCache 'HwigoatTheNextUpdater\entry\Hwigoat-Next.exe')
       }
       if ($shortcut.Arguments -cne $mapping[$link] -or !$correctTarget) {
-        throw "Invalid installed target for $link"
+        throw "Invalid installed target for ${link}: target='$($shortcut.TargetPath)' expected fixed root='$packageCache'; arguments='$($shortcut.Arguments)' expected='$($mapping[$link])'"
       }
       if (!(Test-Path -LiteralPath $shortcut.TargetPath)) { throw "Missing durable helper for $link" }
       $target = $shortcut.TargetPath
@@ -411,7 +411,7 @@ try {
     if ($again.ExitCode -ne 0) { throw 'Authenticated repeat repair did not succeed' }
     $betaStore=Join-Path $packageCache 'HwigoatTheNextBetaUpdater'
     $betaChoice=Join-Path $betaStore 'beta-consent-v1.json'
-    $betaLink=Join-Path $apps '퍼블릭 베타 설정.lnk'
+    $betaLink=Join-Path $apps 'Public beta settings.lnk'
     $stableLedger=Join-Path $packageCache 'HwigoatTheNextUpdater/next-active-v1.json'
     $stablePolicy=Join-Path $packageCache 'HwigoatTheNextUpdater/next-automatic-policy-v1'
     $stableLedgerHash=(Get-FileHash -LiteralPath $stableLedger).Hash
