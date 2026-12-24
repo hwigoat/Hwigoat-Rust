@@ -299,6 +299,44 @@ func closeProbeWindow(pid uint32, hwnd uintptr) error {
 	return nil
 }
 
+
+var ownerPolicyKey string // Separate fixed owner-policy public trust; empty is not provisioned.
+
+func maintenanceAuthority() ed25519.PublicKey {
+ k,err:=base64.StdEncoding.Strict().DecodeString(ownerPolicyKey)
+ if err!=nil||len(k)!=ed25519.PublicKeySize||base64.StdEncoding.EncodeToString(k)!=ownerPolicyKey{return nil}
+ return ed25519.PublicKey(k)
+}
+func checkLaunchMaintenance(ctx context.Context,i *update.Installer)error{
+ key:=maintenanceAuthority()
+ if key==nil{return nil} // never silently substitute product signing or input key
+ l,err:=i.OpenActive()
+ if err!=nil{return err}
+ version:=l.Version()
+ if err=l.Close();err!=nil{return err}
+ d,err:=i.AppMaintenance(ctx,key,version,time.Now())
+ if err!=nil{return err}
+ if !d.BlockLaunch{return nil}
+ if d.RequireUpdate{
+  // Existing verified official manifest/control, explicit local auto-update
+  // choice and no-active-session checks remain prerequisites.
+  if consent,cerr:=i.AutomaticPolicy();cerr==nil&&consent==update.AutomaticRequiredAfterClose{
+   if feed,ferr:=i.OfficialFeed();ferr==nil {
+    if err=feed.ApplyExplicit(ctx,i,d.MinimumVersion,probe);err==nil{
+     l,err=i.OpenActive()
+     if err!=nil{return err}
+     version=l.Version()
+     if err=l.Close();err!=nil{return err}
+     d,err=i.AppMaintenance(ctx,key,version,time.Now())
+     if err!=nil{return err}
+     if !d.BlockLaunch{return nil}
+    }
+   }
+  }
+ }
+ return errors.New("휘고트 브라우저 점검 또는 필수 업데이트 중입니다. 기존 데이터는 변경하지 않았습니다. 잠시 후 다시 실행해 주세요.")
+}
+
 func run(args []string) error {
 	if len(args) == 0 {
 		args = []string{"--launch"}
@@ -402,6 +440,7 @@ func run(args []string) error {
 		fmt.Println(l.Version())
 		return nil
 	case len(args)==1 && args[0]=="--launch":
+		if err:=checkLaunchMaintenance(ctx,i);err!=nil{return err}
 		out,err:=i.RunManaged(ctx,func(path string)(func() error,error){
 			cmd:=exec.Command(path,"--next-managed-launch")
 			cmd.Env=processEnv("")

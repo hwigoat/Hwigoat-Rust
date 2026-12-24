@@ -91,6 +91,7 @@ func fixedRequest(u *url.URL) bool {
 		tail,found:=strings.CutPrefix(u.Path,p)
 		tag,name,split:=strings.Cut(tail,"/")
 		if tag==controlTag { return found && split && (name==controlFile || name==controlSignature) }
+		if tag==appPolicyTag {return found && split && name==appPolicyFile}
 		_,valid:=version(tag)
 		return found && split && valid && (name==manifestFile || name==signatureFile || name==archiveName(tag))
 	}
