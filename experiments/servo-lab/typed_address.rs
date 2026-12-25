@@ -8,6 +8,9 @@ const BACK: usize = 311;
 const GO: usize = 312;
 const FORWARD: usize = 313;
 const RELOAD: usize = 314;
+const DEV_STATUS: usize = 315;
+const DEV_IDLE: &str = "격리된 Servo 개발자 실험 · 일반 WebView2는 변경되지 않습니다.";
+const DEV_REJECTED: &str = "지원하지 않는 주소입니다. 일반 WebView2에서 직접 새 탭을 여세요. 자동 전환 없음.";
 const WM_CHAR: u32 = 0x102;
 const WM_KEYDOWN: u32 = 0x100;
 const WM_COMMAND: u32 = 0x111;
@@ -64,14 +67,6 @@ fn developer_launch_confirm() -> bool {
     }
     println!("HWIGOAT_DEVELOPER_UX CONSENT_ACCEPTED");
     true
-}
-
-fn developer_navigation_rejected(host: &Window) {
-    if !developer_launch_mode() { return; }
-    let text = wide("이 Servo 실험 환경에서는 해당 주소를 열 수 없습니다. 자동으로 다른 엔진을 사용하지 않습니다. 일반 WebView2 브라우저에서 직접 새 탭을 열어 이용하세요.");
-    let caption = wide("Hwigoat Servo Lab - Unsupported address");
-    println!("HWIGOAT_DEVELOPER_UX EXPLICIT_NORMAL_TAB_ONLY");
-    unsafe { MessageBoxW(hwnd(host), text.as_ptr(), caption.as_ptr(), 0x00000040); }
 }
 
 fn hwnd(window: &Window) -> Hwnd {
@@ -152,6 +147,7 @@ struct Chrome {
     forward: Hwnd,
     reload: Hwnd,
     go: Hwnd,
+    dev_status: Hwnd,
     _route: Box<Route>,
 }
 
@@ -170,6 +166,9 @@ impl Chrome {
         let reload = control(0, "BUTTON", "↻", 0, RELOAD);
         let edit = control(0x200, "EDIT", "", 0x80, ADDRESS);
         let go = control(0, "BUTTON", "이동", 0, GO);
+        let dev_status = if developer_launch_mode() {
+            control(0, "STATIC", DEV_IDLE, 0, DEV_STATUS)
+        } else { 0 };
         let route = Box::new(Route { edit, composing: Default::default(), proxy: waker.0.clone() });
         let context = (&*route as *const Route) as usize;
         unsafe {
@@ -181,7 +180,7 @@ impl Chrome {
                 panic!("install trusted toolbar handler");
             }
         }
-        let this = Self { host, edit, back, forward, reload, go, _route: route };
+        let this = Self { host, edit, back, forward, reload, go, dev_status, _route: route };
         this.history(false, false);
         this
     }
@@ -201,7 +200,29 @@ impl Chrome {
         layout(self.reload, px(88), px(35));
         layout(self.edit, address_x, go_x - address_x - gutter);
         layout(self.go, go_x, px(58));
-        unsafe { MoveWindow(hwnd(renderer), 0, px(44), width.max(1), (height - px(44)).max(1), 1); }
+        // Trusted status occupies its own row; the Servo child cannot paint over it.
+        let top = if self.dev_status != 0 {
+            unsafe { MoveWindow(self.dev_status, gutter, px(40), (width - gutter * 2).max(1), px(28), 1); }
+            px(72)
+        } else { px(44) };
+        unsafe { MoveWindow(hwnd(renderer), 0, top, width.max(1), (height - top).max(1), 1); }
+    }
+
+    fn developer_navigation_rejected(&self) {
+        if self.dev_status != 0 {
+            // Nonblocking, persistently visible native chrome, not page content or
+            // a nested modal event loop. Never launch another engine here.
+            let ok = unsafe { SetWindowTextW(self.dev_status, wide(DEV_REJECTED).as_ptr()) };
+            assert_ne!(ok, 0, "set trusted developer status");
+            println!("HWIGOAT_DEVELOPER_UX EXPLICIT_NORMAL_TAB_ONLY");
+        }
+    }
+
+    fn developer_navigation_submitted(&self) {
+        if self.dev_status != 0 {
+            let ok = unsafe { SetWindowTextW(self.dev_status, wide(DEV_IDLE).as_ptr()) };
+            assert_ne!(ok, 0, "reset trusted developer status");
+        }
     }
 
     fn focus_address(&self) {
@@ -221,7 +242,9 @@ impl Drop for Chrome {
         unsafe {
             RemoveWindowSubclass(self.edit, address_proc, ADDRESS);
             RemoveWindowSubclass(self.host, chrome_proc, ADDRESS);
-            for h in [self.edit, self.back, self.forward, self.reload, self.go] { DestroyWindow(h); }
+            for h in [self.edit, self.back, self.forward, self.reload, self.go, self.dev_status] {
+                if h != 0 { DestroyWindow(h); }
+            }
         }
     }
 }
