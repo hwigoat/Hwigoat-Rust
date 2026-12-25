@@ -1,0 +1,58 @@
+name: Standalone ownerless updater with exact prior product-signed compatibility artifact (NO SIGN OR RELEASE)
+on:
+  push:
+    branches: [verify/standalone-product-signed-compatibility]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prior-product:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: PENDING-NATIVE-131d-manual-only-NOT-RELEASABLE
+          run-id: 51544218383
+          github-token: ${{ github.token }}
+          path: reviewed-product
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact existing internal candidate and original public key
+        shell: pwsh
+        run: |
+          $original=(Resolve-Path 'reviewed-product/Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip').Path
+          if((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash -ine 'e769743ef198aac6b523b1480ca47facbe2dedb70fb05854bc238bff7c3cf7ae'){throw 'Original existing product-signed package mismatch'}
+          $dest=Join-Path $env:RUNNER_TEMP 'existing-reviewed-zip'
+          Expand-Archive -LiteralPath $original -DestinationPath $dest
+          $bundle=Join-Path $dest 'bundle'
+          if((Get-FileHash -LiteralPath (Join-Path $bundle 'next-webview2-update.json') -Algorithm SHA256).Hash -ine 'b91f36ea7ab6cd869c2790e05e8b92e12f5a9923a0603f745ba391f7732335e5'){throw 'Exact prior product-signed manifest mismatch'}
+          $historical=Join-Path $env:RUNNER_TEMP 'public-historical.exe'
+          $public=Join-Path $env:RUNNER_TEMP 'product-public.b64'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $historical
+          if($LASTEXITCODE){throw 'Historical public input unavailable'}
+          python ./next-update/updater_setup/preflight/extract-reviewed-public-identity.py $historical $public
+          if($LASTEXITCODE){throw 'Historical public anchor mismatch'}
+          "PRODUCT_PUBLIC_FILE=$public" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "REVIEWED_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Exercise actual standalone setup and GUI enrollment using existing product signature only
+        shell: pwsh
+        run: |
+          ./next-update/test-fixtures/verify-standalone-updater.ps1 -ReviewedProductPublicFile $env:PRODUCT_PUBLIC_FILE -ReviewedProductBundle $env:REVIEWED_BUNDLE
+          if($LASTEXITCODE){throw 'Existing signed compatible package not supported'}
+          $original=(Resolve-Path 'reviewed-product/Hwigoat-The-Next-1.3.1d-Windows-x64-Manual-Setup.zip').Path
+          if((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash -ine 'e769743ef198aac6b523b1480ca47facbe2dedb70fb05854bc238bff7c3cf7ae'){throw 'Original signed package unexpectedly changed'}
+          Write-Host 'PASS original existing signed package unchanged; no signing, publishing or browser rollout'
+          exit 0
