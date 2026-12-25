@@ -52,7 +52,7 @@ func chooseProductManifest()(string,error){
   return "",fmt.Errorf("배포 파일 선택 실패: %x",code)
  }
  p:=syscall.UTF16ToString(buf)
- if !filepath.IsAbs(p)||filepath.Base(p)!="next-webview2-update.json"{return "",errors.New("검증된 상품 배포 목록 파일을 선택해 주세요.")}
+ if !filepath.IsAbs(p)||len(filepath.VolumeName(p))!=2||filepath.VolumeName(p)[1]!=':'||filepath.Base(p)!="next-webview2-update.json"{return "",errors.New("검증된 상품 배포 목록 파일을 선택해 주세요.")}
  return p,nil
 }
 
@@ -83,7 +83,7 @@ func standaloneUpdaterInterface(ctx context.Context,i *update.Installer,k ed2551
  o,ok,err:=feed.Discover(ctx,floor)
  if err!=nil {
   _,dialogErr:=showDialog(titleStandaloneUpdater,"서명된 공식 업데이트를 확인할 수 없습니다. 기존 브라우저 및 데이터는 변경하지 않았습니다.",msgOK|iconInformation)
-  return errors.Join(err,dialogErr)
+  return dialogErr
  }
  if !ok {_,err=showDialog(titleStandaloneUpdater,"현재 적용할 수 있는 검증된 새 업데이트가 없습니다.",msgOK|iconInformation);return err}
  r,err=showDialog(titleStandaloneUpdater,fmt.Sprintf("검증된 공식 업데이트: %s\n모든 휘고트 창을 정상 종료한 뒤 진행하세요. 현재 버전과 프로필은 설치 검증 완료 전까지 그대로 유지합니다.\n설치할까요?",o.Version()),msgYesNo|iconQuestion|buttonDefault2)
