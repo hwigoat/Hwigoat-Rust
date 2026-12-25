@@ -77,7 +77,7 @@ COMMAND = r'''    fn user_event(&mut self, _event_loop: &winit::event_loop::Acti
                 Command::Go(raw) => {
                     let Some(url) = typed_destination(&raw) else {
                         println!("HWIGOAT_TYPED_SERVO INPUT_REJECTED");
-                        developer_navigation_rejected(&state.host);
+                        state.chrome.developer_navigation_rejected();
                         return;
                     };
                     let target = allowed_document(url.as_str());
@@ -90,6 +90,7 @@ COMMAND = r'''    fn user_event(&mut self, _event_loop: &winit::event_loop::Acti
                     };
                     state.smoke_stage.set(next);
                     state.verified.set(false);
+                    state.chrome.developer_navigation_submitted();
                     state.chrome.show_url(&url);
                     view.load(url);
                 }
