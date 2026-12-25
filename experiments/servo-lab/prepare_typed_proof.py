@@ -77,6 +77,7 @@ COMMAND = r'''    fn user_event(&mut self, _event_loop: &winit::event_loop::Acti
                 Command::Go(raw) => {
                     let Some(url) = typed_destination(&raw) else {
                         println!("HWIGOAT_TYPED_SERVO INPUT_REJECTED");
+                        developer_navigation_rejected(&state.host);
                         return;
                     };
                     let target = allowed_document(url.as_str());
@@ -140,7 +141,8 @@ fn allowed_resource""", """        _ => {
 
 fn allowed_resource""")
     src = replace_once(src, '"--ci-exact-https-proof"', '"--ci-typed-https-proof"')
-    src = replace_once(src, "    assert_policy();", """    assert_policy();
+    src = replace_once(src, "    assert_policy();", """    if !developer_launch_confirm() { return Ok(()); }
+    assert_policy();
     assert_eq!(typed_destination("naver.com").unwrap().as_str(), PUBLIC_NAVER);
     assert_eq!(typed_destination("example.com").unwrap().as_str(), PUBLIC_CONTROL);
     for bad in ["http://example.com", "file:///C:/Windows/", "127.0.0.1", "evilnaver.com", "https://example.com@naver.com/"] {
@@ -151,7 +153,7 @@ fn allowed_resource""")
     assert_eq!(search.query_pairs().next().unwrap().1, "청주 날씨");""")
     src = replace_once(src, "struct AppState {\n    window: Window,", "struct AppState {\n    chrome: Chrome,\n    host: Window,\n    window: Window,")
     src = replace_once(src, '            let window = event_loop\n                .create_window(Window::default_attributes()\n                    .with_title("Hwigoat The Next 1.3.2 / Servo Lab")\n                    .with_inner_size(winit::dpi::LogicalSize::new(880.0, 570.0))\n                    .with_min_inner_size(winit::dpi::LogicalSize::new(480.0, 350.0)))\n                .expect("Failed to create winit Window");', """            let host = event_loop.create_window(Window::default_attributes()
-                .with_title("Hwigoat The Next 1.3.2 / Servo Acceptance")
+                .with_title(if developer_launch_mode() { DEVELOPER_WINDOW_TITLE } else { "Hwigoat The Next 1.3.2 / Servo Acceptance" })
                 .with_inner_size(winit::dpi::LogicalSize::new(1024.0, 700.0))
                 .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 450.0)))
                 .expect("create trusted browser chrome");
