@@ -4,7 +4,7 @@ version = "1.3.2-beta"
 edition = "2021"
 [features]
 next-webview2 = []
-next-public-beta132 = ["next-webview2"]
+next-public-beta132 = ["next-webview2", "hwigoat-browser-core/shared-profile-snapshots"]
 
 [dependencies]
 hwigoat-browser-core = { path = "../browser-core" }
