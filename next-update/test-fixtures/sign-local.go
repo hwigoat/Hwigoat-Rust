@@ -21,7 +21,7 @@ import (
  "time"
 )
 
-var testTag = regexp.MustCompile(`^1\.3\.1[cd]$`)
+var testTag = regexp.MustCompile(`^1\.3\.1[de]$`)
 
 type manifest struct {
 	Channel string `json:"channel"`
@@ -71,13 +71,13 @@ func main() {
   // product control and immutable newer offer; no network or production key.
   if os.Getenv("GITHUB_ACTIONS")!="true"||os.Getenv("RUNNER_OS")!="Windows"{log.Fatal("hosted fixture only")}
   must(os.Mkdir(root,0700))
-  src:=filepath.Join(filepath.Dir(os.Args[4]),"test-bundle-1.3.1d")
+  src:=filepath.Join(filepath.Dir(os.Args[4]),"test-bundle-1.3.1e")
   assets:=[]map[string]any{}
-  for _,name:=range []string{"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-1.3.1d-Windows-x64.zip"}{
+  for _,name:=range []string{"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-1.3.1e-Windows-x64.zip"}{
    b,e:=os.ReadFile(filepath.Join(src,name));must(e);must(os.WriteFile(filepath.Join(root,name),b,0600))
    assets=append(assets,map[string]any{"name":name,"state":"uploaded","size":len(b)})
   }
-  release,e:=json.Marshal(map[string]any{"tag_name":"1.3.1d","draft":false,"prerelease":false,"assets":assets});must(e);must(os.WriteFile(filepath.Join(root,"release.json"),release,0600))
+  release,e:=json.Marshal(map[string]any{"tag_name":"1.3.1e","draft":false,"prerelease":false,"assets":assets});must(e);must(os.WriteFile(filepath.Join(root,"release.json"),release,0600))
   p:=struct{
    Schema uint32 `json:"schema"`
    Channel string `json:"channel"`
@@ -87,7 +87,7 @@ func main() {
    Action string `json:"action"`
    Target string `json:"target"`
    MinimumFloor string `json:"minimum_floor"`
-  }{1,"next-webview2-win64-v1",1,time.Now().Unix()-1,time.Now().Add(time.Hour).Unix(),"offer","1.3.1d","1.3.1c"}
+  }{1,"next-webview2-win64-v1",1,time.Now().Unix()-1,time.Now().Add(time.Hour).Unix(),"offer","1.3.1e","1.3.1d"}
   b,e:=json.Marshal(p);must(e)
   sig:=ed25519.Sign(private,append([]byte("Hwigoat The Next WebView2 channel policy v1\x00"),b...))
   must(os.WriteFile(filepath.Join(root,"next-webview2-channel-policy.json"),b,0600))
