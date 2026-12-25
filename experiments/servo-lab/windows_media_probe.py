@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -11,9 +12,29 @@ import tempfile
 from windows_typed_proof import WIN_ENUM, user, title, send, wait
 
 WINDOW = "Hwigoat The Next 1.3.2 / Servo Acceptance"
-BRANCH = "refs/heads/verify/1.3.2-servo-media-capability-fixture"
+BRANCH = "refs/heads/verify/1.3.2-servo-media-capability-single-eval"
 RESULT = "HWIGOAT_MEDIA_PROBE RESULT "
 PRESENTED = "HWIGOAT_TYPED_SERVO PRESENTED case=synthetic url=https://hwigoat-test.invalid/search?"
+
+
+def sanitized_failure_diagnostics(path):
+    # Only panic/fatal/borrow-error context, not the potentially verbose full log.
+    if not path.is_file():
+        return "No stderr file produced.\n"
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    selected = []
+    for i, line in enumerate(lines):
+        if re.search(r"panic|BorrowMutError|already borrowed|already mutably borrowed|fatal|abort|error:", line, re.I):
+            selected.extend(range(max(0, i - 1), min(len(lines), i + 3)))
+    result = []
+    for i in sorted(set(selected))[-40:]:
+        line = lines[i]
+        line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line)
+        line = re.sub(r"https?://[^\s\"<>]+", "<url>", line)
+        line = re.sub(r"(?i)[A-Z]:\\[^:\r\n]*", "<absolute-path>", line)
+        line = re.sub(r"[A-Za-z0-9+/=_-]{48,}", "<long-value>", line)
+        result.append("".join(ch for ch in line if ch.isprintable())[:500])
+    return "\n".join(result) + "\n" if result else "No matching panic/fatal diagnostics.\n"
 
 
 def proof(exe, profile, evidence):
@@ -24,11 +45,12 @@ def proof(exe, profile, evidence):
     env = dict(os.environ, HWIGOAT_TYPED_EVIDENCE=str(evidence), APPDATA=str(isolated),
                LOCALAPPDATA=str(isolated), USERPROFILE=str(isolated))
     log = isolated / "stdout.log"
+    stderr = isolated / "stderr.log"
 
     def lines():
         return log.read_text(encoding="utf-8", errors="replace").splitlines()
 
-    with log.open("wb") as out, (isolated / "stderr.log").open("wb") as err:
+    with log.open("wb") as out, stderr.open("wb") as err:
         process = subprocess.Popen([str(exe), "--ci-typed-https-proof",
                                     "--local-search-control", "--ci-media-capability-probe"],
                                    stdout=out, stderr=err, cwd=isolated, env=env)
@@ -91,6 +113,9 @@ def proof(exe, profile, evidence):
             result = "\n".join(x for x in lines() if x.startswith(("HWIGOAT_MEDIA_", "HWIGOAT_TYPED_")))
             (evidence / "media-probe-log.txt").write_text(result+"\n", encoding="utf-8")
             print(result, flush=True)
+            diagnostics = sanitized_failure_diagnostics(stderr)
+            (evidence / "media-probe-stderr-sanitized.txt").write_text(diagnostics, encoding="utf-8")
+            print(diagnostics, flush=True)
 
 if __name__ == "__main__":
     proof(*[Path(a).resolve(strict=True) for a in sys.argv[1:]])
