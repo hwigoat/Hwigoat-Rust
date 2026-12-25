@@ -180,7 +180,32 @@ def validate(row):
     return fps
 
 
-def trial(win, exe, directory, url, events, row, *, profile_dir=None):
+def verify_history_panel(app, hwnd, expected):
+    """Check the visible real WebView2 accessibility tree owned by the trial."""
+    script = r'''
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$h = [IntPtr]::new([long]$args[0])
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+$c = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, [string]$args[1])
+$matches = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)
+foreach ($m in $matches) {
+    if (!$m.Current.IsOffscreen) { exit 0 }
+}
+exit 1
+'''
+    until = time.monotonic()+15
+    while time.monotonic()<until and app.poll() is None:
+        result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
+                                 script,str(hwnd),expected],capture_output=True,timeout=8)
+        if result.returncode == 0:
+            return
+        time.sleep(.25)
+    raise RuntimeError("History panel visible sentinel was not confirmed by UI Automation")
+
+
+def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_history=False):
     lane = row["lane"]
     cef = lane.startswith("cef-")
     engine = "cef" if cef else "webview2"
@@ -189,10 +214,11 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None):
     else:
         profile = directory / profile_dir / "session.json"
         profile.parent.mkdir(parents=True)
-        profile.write_text(json.dumps({
-            "windows": [{"active": 0, "tabs": [{"title": "Loopback video", "url": url}]}],
-            "auto_update": False, "auto_release": False, "future_glass": False,
-        }), encoding="utf-8")
+        data={"windows": [{"active": 0, "tabs": [{"title": "Loopback video", "url": url+"/quiet" if warm_history else url}]}],
+              "auto_update": False, "auto_release": False, "future_glass": False}
+        if warm_history:
+            data["history"]=[{"title":f"History retained row {i:03d}", "url":f"https://example.invalid/history/{i}"} for i in range(500)]
+        profile.write_text(json.dumps(data), encoding="utf-8")
     trace = directory / "ui.log"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
     env["LOCALAPPDATA"] = str(directory)
@@ -208,6 +234,25 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None):
         try:
             hwnd = win.get_window(app)
             win.focus(hwnd, app)
+            if warm_history:
+                until=time.monotonic()+20
+                while time.monotonic()<until:
+                    if app.poll() is not None: raise RuntimeError("History warmup browser exited")
+                    try:
+                        event=events.get(timeout=.5)
+                    except queue.Empty:
+                        continue
+                    if event.get("quiet") is True: break
+                else: raise RuntimeError("Warmup quiet page was not requested")
+                # Genuine shortcut opens history, UIA proves visible sentinel,
+                # then Escape returns without closing the underlying content tab.
+                time.sleep(.7)
+                win.ctrl(hwnd,0x48)
+                verify_history_panel(app,hwnd,"History retained row 000")
+                row["history_panel_visible"]=True
+                win.keys((0x1B,0,0),(0x1B,0,2))
+                time.sleep(.7)
+                win.navigate(hwnd,url)
             deadline = time.monotonic() + 35
             last = 0
             while len(row["samples"]) < 6:
