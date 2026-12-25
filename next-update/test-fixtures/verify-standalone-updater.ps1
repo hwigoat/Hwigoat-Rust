@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$PredecessorRuntime)
+param([Parameter(Mandatory)][string]$SuccessorRuntime)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') {throw 'Disposable hosted Windows fixture only'}
@@ -162,7 +162,7 @@ function Enroll-C($link,$manifest,[int]$autoChoice){
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Explicit product enrollment choice failed'}
  $h=Wait-ExpectedDialog $ui '서명된 휘고트 브라우저 배포 목록 선택' 25 -Title
  if(![SetupDialogs]::PickManifest($h,$manifest)){throw 'Actual picker failed'}
- $h=Wait-ExpectedDialog $ui '요청 버전: 1.3.1c'
+ $h=Wait-ExpectedDialog $ui '요청 버전: 1.3.1d'
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Requested predecessor confirmation failed'}
  $h=Wait-ExpectedDialog $ui '필수 업데이트를 자동으로 설치할까요' 100
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,$autoChoice)){throw 'Automatic setting choice failed'}
@@ -199,7 +199,7 @@ try{
  if((Get-FileHash -LiteralPath $newInput -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Unexpected exact newer fixture'}
  $newer=Join-Path $work 'new.exe';Copy-Item -LiteralPath $newInput -Destination $newer
  $env:HWIGOAT_STANDALONE_FIXTURE_ROOT=Join-Path $work 'fixed-signed-feed'
- $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $older '1.3.1d' $newer
+ $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1d' $older '1.3.1e' $newer
  Native 'Ephemeral product signed predecessor/newer and channel control fixture'
  if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid fixture key'}
  $bundle=Join-Path $package 'bundle';[void](New-Item -ItemType Directory -Path $bundle)
@@ -222,7 +222,7 @@ try{
   $installedWorker=Join-Path $root "launcher\$wd\Hwigoat-Next.exe"
   $link=Join-Path $programs 'Hwigoat Updater.lnk'
   $auto=if($mode -eq 'explicit-ui'){7}else{6}
-  Enroll-C $link (Join-Path $work 'test-bundle-1.3.1c\next-webview2-update.json') $auto
+  Enroll-C $link (Join-Path $work 'test-bundle-1.3.1d\next-webview2-update.json') $auto
   $managedLink=Join-Path $programs 'Hwigoat Browser (managed).lnk'
   $ws=New-Object -ComObject WScript.Shell
   $ml=$ws.CreateShortcut($managedLink)
@@ -233,12 +233,32 @@ try{
   [IO.File]::WriteAllText((Join-Path $profile 'session.json'),'{"tabs":[{"url":"http://127.0.0.1:1/isolated","title":"Local fixture"}],"active":0}')
   $profileHash=(Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
   $before=Run-Bounded 'verified predecessor status' $entry '--updater-status'
-  if($before.ExitCode -ne 0 -or $before.Output -notmatch '관리되는 브라우저: 1.3.1c'){throw 'Expected authenticated predecessor'}
+  if($before.ExitCode -ne 0 -or $before.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw 'Expected authenticated predecessor'}
+  # Prove tampered future assets refused, retaining initial browser and profile.
   if($mode -eq 'explicit-ui'){
+   $badSig=Join-Path $env:HWIGOAT_STANDALONE_FIXTURE_ROOT 'next-webview2-update.sig'
+   $origSig=[IO.File]::ReadAllBytes($badSig)
+   try{
+    $bad=[byte[]]$origSig.Clone();$bad[0]=if($bad[0] -eq 65){66}else{65}
+    [IO.File]::WriteAllBytes($badSig,$bad)
+    $rejected=Run-Bounded 'reject altered signed fixture offer' $installedWorker '--apply-official 1.3.1e' 70
+    if($rejected.ExitCode -eq 0){throw 'Altered fixture offer was accepted'}
+   }finally{[IO.File]::WriteAllBytes($badSig,$origSig)}
+   $badArchive=Join-Path $env:HWIGOAT_STANDALONE_FIXTURE_ROOT 'Hwigoat-The-Next-1.3.1e-Windows-x64.zip'
+   $origArchive=[IO.File]::ReadAllBytes($badArchive)
+   try{
+    $bad=[byte[]]$origArchive.Clone();$bad[0]=$bad[0] -bxor 1
+    [IO.File]::WriteAllBytes($badArchive,$bad)
+    $rejected=Run-Bounded 'reject altered signed fixture payload' $installedWorker '--apply-official 1.3.1e' 70
+    if($rejected.ExitCode -eq 0){throw 'Altered fixture payload was accepted'}
+   }finally{[IO.File]::WriteAllBytes($badArchive,$origArchive)}
+   $still=Run-Bounded 'bootstrap retained after invalid offer' $entry '--updater-status'
+   if($still.ExitCode -ne 0 -or $still.Output -notmatch '관리되는 브라우저: 1.3.1d' -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Invalid offer changed bootstrapped state'}
+   Write-Host 'PASS altered successor signature and archive refused; bootstrap and profile retained'
    $ui=Start-Process -FilePath $link -PassThru
    $h=Wait-ExpectedDialog $ui '서명된 공식 제품 업데이트가 있는지 확인'
    if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Update check consent failed'}
-   $h=Wait-ExpectedDialog $ui '검증된 공식 업데이트: 1.3.1d' 65
+   $h=Wait-ExpectedDialog $ui '검증된 공식 업데이트: 1.3.1e' 65
    if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Exact version update consent failed'}
    $h=Wait-ExpectedDialog $ui '공식 제품 업데이트 설치 완료' 120
    if(![SetupDialogs]::CloseInformation($h) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Actual official update completion failed'}
@@ -247,12 +267,12 @@ try{
    Close-NormalBrowser $managedLink $root 120
   }
   $after=Run-Bounded 'verified newer active status' $entry '--updater-status'
-  if($after.ExitCode -ne 0 -or $after.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw "Expected real newer signed active version in $mode"}
+  if($after.ExitCode -ne 0 -or $after.Output -notmatch '관리되는 브라우저: 1.3.1e'){throw "Expected real newer signed active version in $mode"}
   if($mode -eq 'automatic-last-close' -and $after.Output -notmatch 'required-after-close'){throw 'Automatic opt-in lost'}
   if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $dd -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd -or (Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash -cne $linkHash -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Updater pins or profile changed'}
   Close-NormalBrowser $managedLink $root 120
   if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Profile changed after later normal launch'}
-  Write-Host "PASS $mode 1.3.1c fixture to signed 1.3.1d fixture via fixed installed updater entry, exact same worker/dispatcher and user profile, normal newer launch/close"
+  Write-Host "PASS $mode 1.3.1d fixture to signed 1.3.1e fixture via fixed installed updater entry, exact same worker/dispatcher and user profile, normal newer launch/close"
  }
 }finally{
  $env:LOCALAPPDATA=$oldLocal
