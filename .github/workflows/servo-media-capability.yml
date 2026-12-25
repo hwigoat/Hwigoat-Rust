@@ -1,0 +1,150 @@
+name: Pinned Servo baseline synthetic media capability (no release)
+on:
+  push:
+    branches: ['verify/1.3.2-servo-media-capability']
+permissions:
+  contents: read
+jobs:
+  media-capability:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: experiments/servo-lab
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: servo/servo
+          ref: d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
+          path: servo-upstream
+          persist-credentials: false
+      # Match the Python/uv and LLVM prerequisites of the pinned Servo checkout.
+      - name: Install upstream Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version-file: servo-upstream/.python-version
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.16"
+          enable-cache: false
+      - name: Install upstream LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: "20.1"
+          directory: ${{ runner.temp }}/llvm
+      - name: Export and check the Windows build environment
+        shell: pwsh
+        run: |
+          $llvmBin = Join-Path $env:LLVM_PATH "bin"
+          if (!(Test-Path (Join-Path $llvmBin "libclang.dll"))) { throw "Pinned libclang.dll not installed" }
+          "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
+          $uv = uv --version
+          if ($LASTEXITCODE -ne 0 -or $uv -notmatch '^uv 0\.11\.16(?:[ (]|$)') { throw "Expected uv 0.11.16, got $uv" }
+          $uv
+      - name: Prepare the isolated native input and HTTPS proof variant
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Command ffmpeg -ErrorAction Stop | Out-Null
+          ffmpeg -version | Select-Object -First 1
+          python experiments/servo-lab/prepare_typed_proof.py servo-upstream
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python experiments/servo-lab/prepare_media_probe.py servo-upstream
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Exact existing lab build features: aws-lc-rs,bundled,js_jit,multiprocess,harfrust,no-wgl; media-gstreamer deliberately not enabled."
+          $gst = Get-Command gst-inspect-1.0 -ErrorAction SilentlyContinue
+          if ($gst) { & $gst.Source --version; if ($LASTEXITCODE -ne 0) { Write-Host "GStreamer CLI version unavailable" } }
+          else { Write-Host "GStreamer CLI not on runner PATH; runtime not used by baseline build." }
+          exit 0
+      - name: Fetch pinned Servo dependencies
+        working-directory: servo-upstream
+        shell: pwsh
+        run: .\mach fetch
+      - name: Build the real Servo embedding example with the Windows ANGLE backend
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        working-directory: servo-upstream
+        shell: pwsh
+        run: |
+          cargo build --locked -p servo --example winit_minimal --no-default-features --features aws-lc-rs,bundled,js_jit,multiprocess,harfrust,no-wgl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The upstream Windows shell stages its build output DLLs beside the EXE.
+      # Match the example's own Cargo target; never use DLLs from PATH.
+      - name: Stage build-produced ANGLE DLLs beside the example
+        working-directory: servo-upstream
+        shell: pwsh
+        run: |
+          $output = 'target/debug/examples'
+          $builds = @(Get-ChildItem -LiteralPath 'target/debug/build' -Directory -Filter 'mozangle-*')
+          foreach ($dll in @('libEGL.dll', 'libGLESv2.dll')) {
+            $matches = @($builds | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Filter $dll })
+            if ($matches.Count -eq 0) { throw "Missing ANGLE build output: $dll" }
+            $digests = @($matches | Get-FileHash -Algorithm SHA256 | Select-Object -ExpandProperty Hash -Unique)
+            if ($digests.Count -ne 1) { throw "Conflicting ANGLE build outputs: $dll" }
+            Copy-Item -LiteralPath $matches[0].FullName -Destination (Join-Path $output $dll)
+          }
+          Get-ChildItem -LiteralPath $output -File | Where-Object Name -In @('winit_minimal.exe','libEGL.dll','libGLESv2.dll') | Get-FileHash -Algorithm SHA256
+      - name: Measure direct decoded frames/clock and conditional MSE segments in isolated lab
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-media-capability') { throw 'Verification branch required' }
+          $isolated = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('servo-proof-' + [guid]::NewGuid()))).FullName
+          $bin = (New-Item -ItemType Directory -Path (Join-Path $isolated 'bin')).FullName
+          foreach ($file in @('winit_minimal.exe','libEGL.dll','libGLESv2.dll')) {
+            Copy-Item -LiteralPath (Join-Path 'servo-upstream/target/debug/examples' $file) -Destination (Join-Path $bin $file)
+          }
+          $exe = Join-Path $bin 'winit_minimal.exe'
+          $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+          if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) {
+            throw 'No browser execution without enforced firewall profiles'
+          }
+          # Defender rejects explicit IPv6 loopback entries. The proof binary's
+          # transport separately rejects all IPv6, loopback and non-public IPv4
+          # before the TCP connect, while Defender retains the proven deny scopes.
+          $scopes = [ordered]@{
+            ipv4 = @('10.0.0.0/8','100.64.0.0/10','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','168.63.129.16')
+            ipv6 = @('fc00::/7','fe80::/10','ff00::/8')
+          }
+          $rules = @()
+          foreach ($label in $scopes.Keys) {
+            $rule = "HwigoatIntegratedServoPrivateDeny-$label-" + [guid]::NewGuid()
+            $blocked = @($scopes[$label])
+            try {
+              New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Enabled True -Profile Any -Action Block -Program $exe -RemoteAddress $blocked | Out-Null
+              $rules += $rule
+              $active = Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
+              $scope = @($active | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
+              if ($active.Enabled -ne 'True' -or $active.Action -ne 'Block' -or $active.Direction -ne 'Outbound' -or
+                  ($active | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program) -ine $exe -or $scope.Count -ne $blocked.Count) {
+                throw "Effective private-egress scope $label not verified"
+              }
+              Write-Host "Verified active private-egress firewall scope $label"
+            } catch {
+              if ($rules.Count) { Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue }
+              throw "No browser launch: could not enforce private egress scope $label. $($_.Exception.Message)"
+            }
+          }
+          $evidence = (New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'servo-typed-evidence')).FullName
+          $profile = (New-Item -ItemType Directory -Path (Join-Path $isolated 'profile')).FullName
+          $env:APPDATA = $profile
+          $env:LOCALAPPDATA = $profile
+          $env:USERPROFILE = $profile
+          Get-ChildItem Env: | Where-Object Name -Match '(?i)(TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|PROXY|API_KEY|AUTHORIZATION)' | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }
+          try {
+            $env:HWIGOAT_CI_ACTIVE_GUARD = '1'
+            python -u experiments/servo-lab/windows_media_probe.py $exe $profile $evidence
+            if ($LASTEXITCODE -ne 0) { throw 'Synthetic media capability assay failed' }
+          } finally {
+            Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue
+          }
+      - name: Retain content images and gate results, never the unsandboxed executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: servo-media-capability-evidence
+          path: servo-typed-evidence/
+          if-no-files-found: ignore
