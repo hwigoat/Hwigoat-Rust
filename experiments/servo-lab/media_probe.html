@@ -1,0 +1,120 @@
+<!doctype html><meta charset="utf-8"><title>Hwigoat Search Fixture</title>
+<style>body{font:16px system-ui;background:#17253c;color:#f3f8ff;padding:24px}h1{color:#ffd56c}section{display:flex;gap:20px}figure{margin:0;padding:12px;background:#233a55}video{width:160px;height:96px;background:#111}pre{white-space:pre-wrap;color:#bbf5e0}</style>
+<h1>Servo 0.9 isolated synthetic media capability</h1>
+<p id="hwigoat-fixture">Generated silent test pattern, intercepted locally. No external media.</p>
+<section id="players"></section>
+<p id="progress">Media capability probe in progress.</p>
+<script>
+"use strict";
+const base="https://hwigoat-test.invalid/media/";
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function bounded(promise,ms,label) {
+  return Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label)),ms))]);
+}
+function video(label) {
+  const f=document.createElement("figure"), c=document.createElement("figcaption");
+  c.textContent=label; const v=document.createElement("video");
+  v.muted=true; v.playsInline=true; v.preload="auto";
+  f.appendChild(c); f.appendChild(v); document.getElementById("players").appendChild(f);
+  return v;
+}
+function errorName(e) { return String(e && (e.name || e.message) || "unknown").slice(0,80); }
+function eventOnce(target,name,ms) {
+  return bounded(new Promise((resolve,reject)=>{
+    target.addEventListener(name,resolve,{once:true});
+    target.addEventListener("error",()=>reject(new Error("media-event-error")),{once:true});
+  }),ms,name+"-timeout");
+}
+async function sample(v,mime) {
+  const out={mime,canPlay:v.canPlayType(mime),playResolved:false,playRejected:"",
+    loadeddata:false,width:0,height:0,currentTime:0,clockAdvanced:false,
+    frameCallbacks:0,qualityFrames:0,canvasChanged:false,decodedFramesAndClock:false,error:0};
+  v.addEventListener("loadeddata",()=>out.loadeddata=true);
+  let done=false, cb=0, oldHash=null, oldTime=-1;
+  if(typeof v.requestVideoFrameCallback==="function") {
+    const next=()=>{if(!done){cb++;v.requestVideoFrameCallback(next);}};
+    try{v.requestVideoFrameCallback(next);}catch(_){}
+  }
+  const canvas=document.createElement("canvas");canvas.width=32;canvas.height=24;
+  const ctx=canvas.getContext("2d");
+  try {
+    const playing=v.play();
+    if(playing && typeof playing.then==="function")
+      playing.then(()=>out.playResolved=true,e=>out.playRejected=errorName(e));
+  } catch(e){out.playRejected=errorName(e);}
+  for(let n=0;n<60;n++){
+    await sleep(100);
+    out.width=v.videoWidth;out.height=v.videoHeight;
+    out.currentTime=Number(v.currentTime)||0;out.clockAdvanced=out.currentTime>=0.4;
+    out.frameCallbacks=cb;
+    if(typeof v.getVideoPlaybackQuality==="function"){
+      try{out.qualityFrames=v.getVideoPlaybackQuality().totalVideoFrames||0;}catch(_){}
+    }
+    if(v.readyState>=2 && out.width===160 && out.height===96 && ctx){
+      try{
+        ctx.drawImage(v,0,0,32,24);
+        const data=ctx.getImageData(0,0,32,24).data;
+        let hash=2166136261, colors=0, first=data[0];
+        for(let i=0;i<data.length;i+=4){
+          hash=Math.imul(hash^data[i]^data[i+1]<<8^data[i+2]<<16,16777619);
+          if(data[i]!==first||data[i+1]!==first||data[i+2]!==first)colors++;
+        }
+        if(colors>0 && oldHash!==null && oldHash!==hash && out.currentTime>oldTime)out.canvasChanged=true;
+        if(colors>0){oldHash=hash;oldTime=out.currentTime;}
+      }catch(_){}
+    }
+    out.error=v.error ? v.error.code : 0;
+    out.decodedFramesAndClock=out.width===160 && out.height===96 && out.clockAdvanced &&
+      (out.frameCallbacks>=2 || out.canvasChanged);
+    if(out.error || out.decodedFramesAndClock || v.ended || out.playRejected)break;
+  }
+  done=true;v.pause();
+  if(!out.decodedFramesAndClock){
+    v.removeAttribute("src");
+    try{v.load();}catch(_){}
+  }
+  return out;
+}
+async function direct(label,file,mime){
+  const v=video(label);v.src=base+file;return sample(v,mime);
+}
+async function mse(){
+  const mime='video/mp4; codecs="__HWIGOAT_AVC_CODEC__"';
+  const result={mediaSource:typeof MediaSource==="function",sourceBuffer:typeof SourceBuffer==="function",
+    isTypeSupported:false,mime,sourceOpen:false,initAppend:false,mediaAppend:false,bufferedEnd:0,playback:null,error:""};
+  if(!result.mediaSource||!result.sourceBuffer||typeof MediaSource.isTypeSupported!=="function")return result;
+  try{result.isTypeSupported=MediaSource.isTypeSupported(mime);}catch(e){result.error=errorName(e);return result;}
+  if(!result.isTypeSupported)return result;
+  const v=video("MSE segmented MP4");
+  let objectUrl;
+  try {
+    const ms=new MediaSource();
+    const opening=eventOnce(ms,"sourceopen",4000);
+    objectUrl=URL.createObjectURL(ms);v.src=objectUrl;
+    await opening;result.sourceOpen=true;
+    const sb=ms.addSourceBuffer(mime);
+    for(const [file,key] of [["init.mp4","initAppend"],["segment.mp4","mediaAppend"]]){
+      const response=await bounded(fetch(base+file,{credentials:"omit"}),4000,"fetch");
+      if(!response.ok)throw new Error("fixture-response");
+      const bytes=await bounded(response.arrayBuffer(),4000,"array-buffer");
+      const updated=eventOnce(sb,"updateend",4000);
+      sb.appendBuffer(bytes);await updated;result[key]=true;
+    }
+    if(sb.buffered.length)result.bufferedEnd=sb.buffered.end(sb.buffered.length-1);
+    ms.endOfStream();result.playback=await sample(v,mime);
+  }catch(e){result.error=errorName(e);v.pause();v.removeAttribute("src");try{v.load();}catch(_){}}
+  finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
+  return result;
+}
+(async()=>{
+  const result={webm:null,mp4:null,mse:null,assayError:""};
+  try{
+    result.webm=await direct("Direct WebM VP8","direct.webm",'video/webm; codecs="vp8"');
+    result.mp4=await direct("Direct H.264 MP4","direct.mp4",'video/mp4; codecs="__HWIGOAT_AVC_CODEC__"');
+    result.mse=await mse();
+  }catch(e){result.assayError=errorName(e);}
+  document.getElementById("progress").textContent="Probe complete; playback positive only with decoded frames and moving clock.";
+  const marker=document.createElement("pre");marker.id="hwigoat-media-result";marker.textContent=JSON.stringify(result);
+  document.body.appendChild(marker);
+})();
+</script>
