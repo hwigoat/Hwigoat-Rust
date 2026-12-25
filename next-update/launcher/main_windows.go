@@ -481,7 +481,11 @@ func run(args []string) error {
 		if err!=nil {return err}
 		text:="업데이터 설치됨\n"+managed+"\n"+trust+"\n자동 업데이트 설정: "+string(policy)+"\n기존 비관리 브라우저는 자동 변경되지 않습니다."
 		if args[0]=="--updater-status-ui" {
-			return standaloneUpdaterInterface(ctx,i,k,text,managedOK)
+			if err:=standaloneUpdaterInterface(ctx,i,k,text,managedOK);err!=nil{
+				_,_=showDialog(titleStandaloneUpdater,"업데이트 작업을 완료하지 못했습니다. 기존 데이터는 그대로 유지됩니다.\n\n"+err.Error(),msgOK|iconInformation)
+				return err
+			}
+			return nil
 		}
 		fmt.Println(text)
 		return nil
