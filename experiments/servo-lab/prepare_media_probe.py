@@ -1,9 +1,9 @@
-"""Generate silent synthetic media and extend the guarded Windows lab only."""
+"""Verify local synthetic media and extend the guarded Windows lab only."""
 from pathlib import Path
 import hashlib
-import shutil
+import base64
+import json
 import struct
-import subprocess
 import sys
 
 from prepare import replace_once
@@ -78,14 +78,30 @@ INTERCEPT = r'''    // A separate, fixed, in-memory media fixture in dedicated t
     }
 '''
 
-def generated_clip(out, codec, args):
-    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-               "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=12",
-               "-t", "2.5", "-an", "-c:v", codec, *args, str(out)]
-    subprocess.run(command, check=True, timeout=30)
-    if not 100 < out.stat().st_size < 2_000_000:
-        raise RuntimeError(f"invalid generated fixture size: {out.name}")
-    print(f"HWIGOAT_MEDIA_FIXTURE {out.name} sha256={hashlib.sha256(out.read_bytes()).hexdigest()} bytes={out.stat().st_size}")
+FIXTURE_HASHES = {
+    "hwigoat-direct.webm": "52dac62261e142500a8ed1318531df2e2fd67a9ff51472ad9eb4f86eba6b807d",
+    "hwigoat-direct.mp4": "878e21a9c0ad88e76dc4d8145327a68918028634ccab3c515220ab8ece882633",
+    "hwigoat-fragmented.mp4": "1599b0a6ddfa11b27aa07e0bade3f21517bad859de0832430cc1ea00d52dacf1"
+}
+
+def materialize_fixtures(directory):
+    fixture = Path(__file__).with_name("synthetic_media_fixtures.json")
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    records = document["fixtures"]
+    if set(records) != set(FIXTURE_HASHES):
+        raise RuntimeError("unexpected synthetic fixture names")
+    for name, expected in FIXTURE_HASHES.items():
+        record = records[name]
+        raw = base64.b64decode(record["base64"], validate=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != expected or digest != record["sha256"] or len(raw) != record["bytes"] or not 100 < len(raw) < 2_000_000:
+            raise RuntimeError(f"synthetic fixture digest/size failure: {name}")
+        stream = record["stream"]
+        if stream["codec_type"] != "video" or (stream["width"], stream["height"]) != (160, 96):
+            raise RuntimeError(f"unexpected synthetic fixture metadata: {name}")
+        (directory / name).write_bytes(raw)
+        print(f"HWIGOAT_MEDIA_FIXTURE {name} sha256={digest} bytes={len(raw)}")
+    print("HWIGOAT_MEDIA_FIXTURE owned silent video-only data generated and decoded locally; pinned hashes verified")
 
 def split_mp4(source, init, segment):
     data = source.read_bytes()
@@ -110,13 +126,8 @@ def split_mp4(source, init, segment):
 def prepare(root):
     directory = root / "components/servo/examples"
     source = directory / "winit_minimal.rs"
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("Synthetic media generation unavailable: FFmpeg missing")
-    generated_clip(directory / "hwigoat-direct.webm", "libvpx", ["-b:v", "160k"])
-    h264 = ["-pix_fmt", "yuv420p", "-profile:v", "baseline", "-level", "3.0", "-g", "12", "-threads", "1"]
-    generated_clip(directory / "hwigoat-direct.mp4", "libx264", [*h264, "-movflags", "+faststart"])
+    materialize_fixtures(directory)
     fragmented = directory / "hwigoat-fragmented.mp4"
-    generated_clip(fragmented, "libx264", [*h264, "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
     split_mp4(fragmented, directory / "hwigoat-init.mp4", directory / "hwigoat-segment.mp4")
     def avc_codec(path):
         data = path.read_bytes()
