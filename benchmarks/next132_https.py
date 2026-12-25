@@ -99,7 +99,10 @@ def main(zip_path, output):
             win.navigate(hwnd,"example.com")
             wait_state("typed-example", {"example.com","www.example.com"}, lambda t:t=="Example Domain")
             win.navigate(hwnd,"naver.com")
-            wait_state("typed-naver", {"naver.com","www.naver.com","m.naver.com"}, lambda t:"NAVER" in t.upper() and "ERROR" not in t.upper())
+            wait_state("typed-naver", {"naver.com","www.naver.com","m.naver.com"}, lambda t:t.upper() in {"NAVER", "네이버"})
+            # Do not treat the temporary address-as-title during navigate() as a
+            # document title. Allow site redirects/history state to settle.
+            time.sleep(2.0)
             assert win.foreground() == hwnd
             win.keys((0x12,0,0))
             try:
