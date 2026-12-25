@@ -164,3 +164,15 @@ func VerifyAppMaintenancePreview(raw []byte,owner ed25519.PublicKey,installed st
  if err!=nil{return AppMaintenanceDecision{},err}
  return decideAppPolicy(env.Policy,installed,at.Unix())
 }
+
+// HasAppMaintenanceReceipt is a conservative enrollment marker. Even an
+// unreadable or damaged receipt must never silently downgrade an enrolled
+// installation to ownerless mode; only absence on an ordinary root qualifies.
+func(i *Installer) HasAppMaintenanceReceipt()(bool,error){
+ if i==nil{return false,errors.New("missing app updater")}
+ if e:=checkRoot(i.root);e!=nil{return false,e}
+ _,e:=os.Lstat(filepath.Join(i.root,appPolicyReceipt))
+ if errors.Is(e,os.ErrNotExist){return false,nil}
+ if e!=nil{return false,e}
+ return true,nil
+}
