@@ -180,8 +180,8 @@ def validate(row):
     return fps
 
 
-def verify_history_panel(app, hwnd, expected):
-    """Check the visible real WebView2 accessibility tree owned by the trial."""
+def verify_history_panel(app, hwnd, expected, *, action="visible"):
+    """Check or invoke only controls owned by the isolated trial host."""
     script = r'''
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -191,22 +191,96 @@ $c = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::NameProperty, [string]$env:HWIGOAT_UIA_EXPECTED)
 $matches = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)
 foreach ($m in $matches) {
-    if (!$m.Current.IsOffscreen) { exit 0 }
+    if (!$m.Current.IsOffscreen) {
+        if ($env:HWIGOAT_UIA_ACTION -eq 'hidden') { exit 1 }
+        if ($env:HWIGOAT_UIA_ACTION -eq 'invoke') {
+            $pattern=$m.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $pattern.Invoke()
+        }
+        exit 0
+    }
 }
+if ($env:HWIGOAT_UIA_ACTION -eq 'hidden') { exit 0 }
 exit 1
 '''
     until = time.monotonic()+15
     while time.monotonic()<until and app.poll() is None:
         result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
-                                 script],capture_output=True,timeout=8,
-                                env=dict(os.environ,HWIGOAT_UIA_HWND=str(hwnd),HWIGOAT_UIA_EXPECTED=expected))
+                                 script],capture_output=True,timeout=8,creationflags=subprocess.CREATE_NO_WINDOW,
+                                env=dict(os.environ,HWIGOAT_UIA_HWND=str(hwnd),HWIGOAT_UIA_EXPECTED=expected,
+                                         HWIGOAT_UIA_ACTION=action))
         if result.returncode == 0:
             return
         time.sleep(.25)
-    raise RuntimeError("History panel visible sentinel was not confirmed by UI Automation")
+    raise RuntimeError(f"UI Automation could not confirm {action} for owned history control")
 
 
-def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_history=False):
+def owned_browser_windows(win, process):
+    import ctypes as C
+    from ctypes import wintypes as W
+    from compare import bind
+    user=C.WinDLL("user32")
+    title=bind(user,"GetWindowTextW",C.c_int,W.HWND,W.LPWSTR,C.c_int)
+    owner=bind(user,"GetWindow",W.HWND,W.HWND,W.UINT)
+    result=[]
+    @win.callback
+    def visit(hwnd,_):
+        pid=W.DWORD()
+        win.pid(hwnd,C.byref(pid))
+        if pid.value==process.pid and win.visible(hwnd) and not owner(hwnd,4):
+            buf=C.create_unicode_buffer(256)
+            title(hwnd,buf,len(buf))
+            if buf.value=="Hwigoat The Next":result.append(hwnd)
+        return True
+    win.enum(visit,0)
+    return result
+
+
+def switch_tab(win,hwnd,key):
+    assert win.foreground()==hwnd
+    win.keys((0x11,0,0))
+    try:
+        time.sleep(.12)
+        win.keys((key,0,1))
+        time.sleep(.16)
+        win.keys((key,0,3))
+        time.sleep(.06)
+    finally:
+        win.keys((0x11,0,2))
+
+
+def prove_multi_tab_return(win,hwnd,events,previous):
+    # Use the exact native accelerator path, not a hidden test hook.
+    import ctypes as C
+    from ctypes import wintypes as W
+    from compare import bind
+    switch_tab(win,hwnd,0x22)
+    until=time.monotonic()+12
+    while time.monotonic()<until:
+        if win.get_color(hwnd)==(0x44,0x77,0x88):break
+        time.sleep(.1)
+    else:raise RuntimeError("Second tab's quiet fixture is not visibly selected")
+    user=C.WinDLL("user32")
+    cursor=bind(user,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
+    mouse=bind(user,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
+    r=W.RECT()
+    assert win.rect(hwnd,C.byref(r))
+    assert cursor(r.left+(r.right-r.left)//2,r.top+(r.bottom-r.top)//2)
+    mouse(2,0,0,0,0);mouse(4,0,0,0,0)
+    time.sleep(.2)
+    since=time.monotonic()
+    switch_tab(win,hwnd,0x21)
+    until=time.monotonic()+12
+    while time.monotonic()<until:
+        try:s=events.get(timeout=.5)
+        except queue.Empty:continue
+        if (s.get("wall",0)>=since and s.get("id")==previous["id"] and s.get("live") is True
+                and s.get("media",0)>previous["media"] and s.get("frames",0)>previous["frames"]):
+            return s
+    raise RuntimeError("Original video did not continue in the same document after tab switch")
+
+
+def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_history=False, window_count=1):
     lane = row["lane"]
     cef = lane.startswith("cef-")
     engine = "cef" if cef else "webview2"
@@ -219,6 +293,19 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
               "auto_update": False, "auto_release": False, "future_glass": False}
         if warm_history:
             data["history"]=[{"title":f"History retained row {i:03d}", "url":f"https://example.invalid/history/{i}"} for i in range(500)]
+            data["history"][0]["url"]=url
+        if window_count>1:
+            assert warm_history and window_count<=12
+            data["windows"]=[{"active":0,"tabs":[
+                {"title":"Quiet fixture","url":url+"/quiet"},
+                {"title":"Other quiet tab","url":url+"/quiet"},
+            ]} for _ in range(window_count)]
+            group=lambda label,n: [{"title":f"{label} {i:03d} "+"t"*60,
+                "url":f"https://example.invalid/{label}/{i:03d}/"+"p"*150} for i in range(n)]
+            data["history"]=group("History retained row",500)
+            data["history"][0]={"title":"History retained row 000","url":url}
+            data["bookmarks"]=group("bookmark",500)
+            data["shortcuts"]=group("shortcut",32)
         profile.write_text(json.dumps(data), encoding="utf-8")
     trace = directory / "ui.log"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
@@ -234,6 +321,16 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
         hwnd = None
         try:
             hwnd = win.get_window(app)
+            if window_count>1:
+                until=time.monotonic()+25
+                while time.monotonic()<until:
+                    handles=owned_browser_windows(win,app)
+                    if len(handles)==window_count:break
+                    if app.poll() is not None:raise RuntimeError("Multiwindow browser exited")
+                    time.sleep(.25)
+                else:raise RuntimeError(f"Expected {window_count} owned native browser windows, got {len(handles)}")
+                hwnd=handles[0]
+                row["native_window_count"]=len(handles)
             win.focus(hwnd, app)
             if warm_history:
                 until=time.monotonic()+20
@@ -251,9 +348,13 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
                 win.ctrl(hwnd,0x48)
                 verify_history_panel(app,hwnd,"History retained row 000")
                 row["history_panel_visible"]=True
-                win.keys((0x1B,0,0),(0x1B,0,2))
-                time.sleep(.7)
-                win.navigate(hwnd,url)
+                # The already authenticated visible fixture row is an ordinary
+                # history navigation button. This avoids scroll-sensitive
+                # close controls and address-bar completion ambiguity entirely.
+                verify_history_panel(app,hwnd,"History retained row 000",action="invoke")
+                verify_history_panel(app,hwnd,"History retained row 000",action="hidden")
+                row["history_panel_hidden"]=True
+                win.focus(hwnd,app)
             deadline = time.monotonic() + 35
             last = 0
             while len(row["samples"]) < 6:
@@ -262,6 +363,8 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
                 try:
                     s = events.get(timeout=0.5)
                 except queue.Empty:
+                    continue
+                if s.get("quiet") is True:
                     continue
                 if "caps" not in row:
                     row["caps"] = s["caps"]
@@ -287,17 +390,50 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
                 last = s["wall"]
                 row["samples"].append(dict(s, private_bytes=total, processes=tree))
             row["presented_fps"] = validate(row)
+            if window_count>1:
+                assert len(owned_browser_windows(win,app))==window_count
+                engine_counts=[sum(p.get("role")=="engine" for p in sample["processes"]) for sample in row["samples"]]
+                row["attributed_engine_process_counts"]=engine_counts
+                assert all(count==1 for count in engine_counts), engine_counts
+                returned=prove_multi_tab_return(win,hwnd,events,row["samples"][-1])
+                row["same_document_after_tab_switch"]=True
+                row["returned_media_clock"]=returned["media"]
             print(lane, row["codec"], proof(row), flush=True)
             print("PIDs", " ".join(f"{p['pid']}:{p['role']}={p['private_bytes']/MIB:.1f}"
                                   for p in row["samples"][-1]["processes"]), flush=True)
         finally:
             if hwnd and app.poll() is None:
-                win.message(hwnd, 0x0010, 0, 0)
+                if window_count>1:
+                    # Close each other owned window first, keeping the proven video
+                    # window last. No external process is terminated or affected.
+                    handles=[h for h in owned_browser_windows(win,app) if h!=hwnd]+[hwnd]
+                    for h in handles:
+                        if h in owned_browser_windows(win,app):
+                            win.message(h,0x0010,0,0)
+                            deadline=time.monotonic()+8
+                            while app.poll() is None and h in owned_browser_windows(win,app) and time.monotonic()<deadline:
+                                time.sleep(.1)
+                    row["closed_native_windows"]=len(handles)
+                else:
+                    win.message(hwnd, 0x0010, 0, 0)
             try:
-                code = app.wait(timeout=12)
+                code = app.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 # The runner is disposable. Never kill a possibly active session.
                 raise SystemExit("test browser did not close, refusing contaminated trials")
+            if warm_history:
+                try:
+                    saved=json.loads(profile.read_text(encoding="utf-8"))
+                    selected=saved["windows"][0]["tabs"][saved["windows"][0]["active"]]
+                    # Only the synthetic fixture or a failure label; never record unrelated URLs.
+                    row["warm_final_title"]=selected["title"] if selected["url"].startswith(url) else "<unexpected-destination>"
+                    row["warm_final_is_video"]=selected["url"]==url
+                    if window_count>1:
+                        row["preserved_bookmarks"]=len(saved["bookmarks"])
+                        row["preserved_shortcuts"]=len(saved["shortcuts"])
+                        assert len(saved["bookmarks"])==500 and len(saved["shortcuts"])==32
+                except (ValueError,KeyError,IndexError,OSError):
+                    row["warm_state_unverified"]=True
             if code:
                 raise RuntimeError(f"abnormal exit {code}")
 
