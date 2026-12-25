@@ -1,0 +1,137 @@
+name: 1.3.2 transient UI lifetime and before-after video A/B (verification only)
+on:
+  push:
+    branches: [verify/1.3.2-pb-transient-ui-lifetime]
+    paths: ['.github/workflows/v132-transient-ui-lifetime.yml', 'browser/src/ui.html', 'browser/src/main.rs', 'browser/tests/fixtures/ui_transient_rows_check.js', 'benchmarks/next132_transient_ab.py', 'benchmarks/compare_video.py']
+permissions:
+  contents: read
+jobs:
+  native-regression:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build and test
+        working-directory: browser
+        run: |
+          cargo test --locked --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
+          cargo build --locked --release --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Native UI lifecycle and Future Glass smoke
+        working-directory: browser
+        env:
+          HWIGOAT_SMOKE_FUTURE: '1'
+        run: |
+          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.2-beta
+          if (!(Select-String -Path smoke-logs/compat.log -SimpleMatch 'Transient settings rows released and restored in actual trusted WebView' -Quiet)) { throw 'No transient UI lifecycle proof' }
+      - name: Package ordinary browser and verify real relaunch and HTTPS
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'candidate'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          python -u browser/tests/windows_beta132_package.py $zip (Join-Path $out 'evidence/portability.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Package relaunch failed' }
+          python -u benchmarks/next132_https.py $zip (Join-Path $out 'evidence/https.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'HTTPS native regression failed' }
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator failed' }
+      - name: Native PiP and audio clock regression
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'candidate'
+          $zip=Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          $dst=Join-Path $out 'extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dst
+          $exe=Join-Path $dst 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $expected=((Get-Content -LiteralPath (Join-Path $dst 'SHA256SUMS.txt')) -split '\s+')[0]
+          if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'Wrong package'}
+          python -u benchmarks/next132_playback.py $exe (Join-Path $out 'evidence/media') media (Join-Path $env:RUNNER_TEMP 'unused-meter.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'PiP/media regression failed' }
+      - name: Preserve text evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: transient-ui-native-text
+          path: |
+            browser/smoke-logs/*.log
+            ${{ runner.temp }}/candidate/evidence/*.txt
+            ${{ runner.temp }}/candidate/evidence/*.jsonl
+            ${{ runner.temp }}/candidate/evidence/media/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+  same-run-ab:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f9a705dddaa1fa7680e6e09ee50f04dc581f64ef
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build both sources on identical runner and hash-check extracted packages
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-pb-transient-ui-lifetime') { throw 'Verification branch required' }
+          $old = (git -C before rev-parse HEAD).Trim()
+          if ($old -cne 'f9a705dddaa1fa7680e6e09ee50f04dc581f64ef') { throw 'Wrong baseline commit' }
+          foreach ($lane in @(@{Name='before';Root='before'},@{Name='after';Root='.'})) {
+            $browser=Join-Path $lane.Root 'browser'
+            $resolved=(Resolve-Path $browser).Path
+            Push-Location $resolved
+            try {
+              cargo build --locked --release --features next-public-beta132
+              if ($LASTEXITCODE -ne 0) { throw "Build failed: $($lane.Name)" }
+            } finally { Pop-Location }
+            $out=Join-Path $env:RUNNER_TEMP ("candidate-" + $lane.Name)
+            ./browser/tools/package-beta132.ps1 -Executable (Join-Path $resolved 'target/release/hwigoat-rust.exe') -OutDirectory $out
+            $zip=Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+            $dst=Join-Path $out 'extracted'
+            Expand-Archive -LiteralPath $zip -DestinationPath $dst
+            $exe=Join-Path $dst 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+            $expected=((Get-Content -LiteralPath (Join-Path $dst 'SHA256SUMS.txt')) -split '\s+')[0]
+            if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'Wrong package'}
+            Write-Host "$($lane.Name) EXE SHA256: $expected"
+          }
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator failed' }
+      - name: Compare ordinary video and video after real history panel using process-tree evidence
+        run: |
+          $after=Join-Path $env:RUNNER_TEMP 'candidate-after/extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $before=Join-Path $env:RUNNER_TEMP 'candidate-before/extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          python -u benchmarks/next132_transient_ab.py $after (Join-Path $env:RUNNER_TEMP 'transient-ab') $before
+          if ($LASTEXITCODE -ne 0) { throw 'One or more comparisons incomplete' }
+      - name: Preserve only measurement data and package checksums
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: transient-ui-ab-text
+          path: |
+            ${{ runner.temp }}/candidate-before/evidence/*.txt
+            ${{ runner.temp }}/candidate-after/evidence/*.txt
+            ${{ runner.temp }}/transient-ab/*.json*
+          if-no-files-found: ignore
+          retention-days: 7
