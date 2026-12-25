@@ -1,0 +1,96 @@
+"""Exercise actual guarded Servo baseline with generated silent media only."""
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from windows_typed_proof import WIN_ENUM, user, title, send, wait
+
+WINDOW = "Hwigoat The Next 1.3.2 / Servo Acceptance"
+BRANCH = "refs/heads/verify/1.3.2-servo-media-capability"
+RESULT = "HWIGOAT_MEDIA_PROBE RESULT "
+PRESENTED = "HWIGOAT_TYPED_SERVO PRESENTED case=synthetic url=https://hwigoat-test.invalid/search?"
+
+
+def proof(exe, profile, evidence):
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != BRANCH \
+            or os.environ.get("HWIGOAT_CI_ACTIVE_GUARD") != "1":
+        raise RuntimeError("Media proof requires its guarded disposable CI")
+    isolated = Path(tempfile.mkdtemp(prefix="media-", dir=profile))
+    env = dict(os.environ, HWIGOAT_TYPED_EVIDENCE=str(evidence), APPDATA=str(isolated),
+               LOCALAPPDATA=str(isolated), USERPROFILE=str(isolated))
+    log = isolated / "stdout.log"
+
+    def lines():
+        return log.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    with log.open("wb") as out, (isolated / "stderr.log").open("wb") as err:
+        process = subprocess.Popen([str(exe), "--ci-typed-https-proof",
+                                    "--local-search-control", "--ci-media-capability-probe"],
+                                   stdout=out, stderr=err, cwd=isolated, env=env)
+        try:
+            def owned():
+                found = []
+                @WIN_ENUM
+                def callback(hwnd, _):
+                    owner = w.DWORD()
+                    user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+                    if owner.value == process.pid and title(hwnd) == WINDOW and user.IsWindowVisible(hwnd):
+                        found.append(hwnd)
+                    return True
+                user.EnumWindows(callback, 0)
+                return found[0] if len(found) == 1 else None
+            host = wait(process, owned, "actual media probe browser window", timeout=25)
+            assert "HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER=false" in lines(), "Unexpected build feature set"
+            edit = user.GetDlgItem(host, 310)
+            assert edit and user.IsWindowVisible(edit)
+            send(edit, 0x00B1, 0, -1)
+            for ch in "청주 날씨":
+                send(edit, 0x0102, ord(ch), 1)
+            value = c.create_unicode_buffer(1025)
+            send(edit, 0x000D, len(value), c.addressof(value))
+            assert value.value == "청주 날씨"
+            send(edit, 0x0100, 13, 1)
+            result_line = wait(process, lambda: next((x for x in lines() if x.startswith(RESULT)), None),
+                               "structured local media probe result", timeout=80)
+            result = json.loads(result_line[len(RESULT):])
+            (evidence / "media-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            assert not result["assayError"], result
+            for codec in ("webm", "mp4"):
+                direct = result[codec]
+                positive = (direct["width"] == 160 and direct["height"] == 96 and direct["clockAdvanced"] and
+                            (direct["frameCallbacks"] >= 2 or direct["canvasChanged"]))
+                assert direct["decodedFramesAndClock"] == positive, f"inconsistent {codec} evidence"
+                print(f"HWIGOAT_MEDIA_VERDICT direct_{codec} decoded_frames_and_clock={positive}", flush=True)
+            mse = result["mse"]
+            if not mse["mediaSource"] or not mse["sourceBuffer"]:
+                print("HWIGOAT_MEDIA_VERDICT MSE API absent; append/playback not attempted", flush=True)
+            elif not mse["isTypeSupported"]:
+                print("HWIGOAT_MEDIA_VERDICT MSE API present but test codec not supported", flush=True)
+            else:
+                positive = (mse["sourceOpen"] and mse["initAppend"] and mse["mediaAppend"] and
+                            mse["bufferedEnd"] > 0 and mse["playback"] is not None and mse["playback"]["decodedFramesAndClock"])
+                print(f"HWIGOAT_MEDIA_VERDICT MSE append_and_decode={positive}", flush=True)
+            wait(process, lambda: any(x.startswith(PRESENTED) for x in lines()),
+                 "strict synthetic media report raster", timeout=30)
+            assert (evidence / "synthetic-servo-content.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            capture = Path(__file__).with_name("windows_hwnd_capture.py")
+            subprocess.run([sys.executable, str(capture), str(host), str(process.pid),
+                            str(evidence / "media-owned-window.png")], check=True, timeout=8)
+            assert user.PostMessageW(host, 0x0010, 0, 0)
+            assert process.wait(15) == 0
+            print("HWIGOAT_MEDIA_PROBE ASSAY_COMPLETED (capability outcomes are reported separately)", flush=True)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(10)
+            result = "\n".join(x for x in lines() if x.startswith(("HWIGOAT_MEDIA_", "HWIGOAT_TYPED_")))
+            (evidence / "media-probe-log.txt").write_text(result+"\n", encoding="utf-8")
+            print(result, flush=True)
+
+if __name__ == "__main__":
+    proof(*[Path(a).resolve(strict=True) for a in sys.argv[1:]])
