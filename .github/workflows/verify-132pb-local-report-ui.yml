@@ -1,0 +1,35 @@
+name: Verify beta-only local error report draft (NO SUBMISSION OR RELEASE)
+on:
+  push:
+    branches: [verify/132pb-local-report-ui]
+permissions:
+  contents: read
+jobs:
+  local-draft:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run typed review and exact selection gate tests
+        shell: pwsh
+        working-directory: browser
+        run: |
+          cargo test --locked --features next-public-beta132 --bin hwigoat-rust reporting::tests
+          if($LASTEXITCODE){throw 'Local report privacy validation failed'}
+      - name: Build actual beta candidate (local reports only)
+        shell: pwsh
+        working-directory: browser
+        run: |
+          cargo build --locked --release --features next-public-beta132
+          if($LASTEXITCODE){throw 'Beta local draft build failed'}
+      - name: Synthetic native local review and opt-in/withdrawal (no external action)
+        shell: pwsh
+        working-directory: browser
+        env:
+          HWIGOAT_SMOKE_REPORT: '1'
+        run: |
+          ./tools/windows-smoke.ps1 -Exe ./target/release/hwigoat-rust.exe -Version '1.3.2-beta'
+          if($LASTEXITCODE){throw 'Native beta review fixture failed'}
+          exit 0
