@@ -1,0 +1,70 @@
+name: 1.3.2 exact packaged ordinary media and RAM A/B (no release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-media-ram-preflight]
+    paths: ['.github/workflows/v132-media-ram-preflight.yml', 'benchmarks/next132_ab.py']
+permissions:
+  contents: read
+jobs:
+  media-ram:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build exact WebView2 beta candidate and verify package
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-pb-media-ram-preflight') { throw 'Verification branch required' }
+          Push-Location browser
+          try {
+            cargo build --locked --release --features next-public-beta132
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          } finally { Pop-Location }
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          $extract = Join-Path $out 'verify-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $exe = Join-Path $extract 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $expected = ((Get-Content -LiteralPath (Join-Path $extract 'SHA256SUMS.txt')) -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $expected) { throw 'Wrong packaged bytes' }
+      - name: Install pinned generator for silent and single-tone synthetic fixtures
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media fixture encoder failed' }
+      - name: Compare six valid process-tree samples in each of three trials per build and codec
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          $exe = Join-Path $out 'verify-extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          python -u benchmarks/next132_ab.py $exe (Join-Path $out 'evidence/ab')
+          if ($LASTEXITCODE -ne 0) { throw 'A/B comparison incomplete' }
+      - name: Check native PiP and background playback on same packaged EXE
+        if: always()
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          $exe = Join-Path $out 'verify-extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw 'No verified package' }
+          $expected = ((Get-Content -LiteralPath (Join-Path $out 'verify-extracted/SHA256SUMS.txt')) -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $expected) { throw 'Wrong packaged bytes' }
+          python -u benchmarks/next132_playback.py $exe (Join-Path $out 'evidence/media') media (Join-Path $env:RUNNER_TEMP 'unused-meter.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Media gate incomplete' }
+      - name: Retain text evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: beta132-media-ram-preflight-text
+          path: |
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/*.txt
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/ab/*.json*
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/media/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
