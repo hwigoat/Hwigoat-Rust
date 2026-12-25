@@ -463,8 +463,10 @@ func run(args []string) error {
 		return nil
 	case len(args)==1 && (args[0]=="--updater-status" || args[0]=="--updater-status-ui"):
 		managed:="관리되는 브라우저 없음 또는 검증 불가"
+		managedOK:=false
 		if l,err:=i.OpenActive();err==nil {
 			managed="관리되는 브라우저: "+l.Version()
+			managedOK=true
 			if err=l.Close();err!=nil{return err}
 		}
 		trust:="원격 운영 정책 미연결 (일반 서명 업데이트만 지원)"
@@ -479,8 +481,7 @@ func run(args []string) error {
 		if err!=nil {return err}
 		text:="업데이터 설치됨\n"+managed+"\n"+trust+"\n자동 업데이트 설정: "+string(policy)+"\n기존 비관리 브라우저는 자동 변경되지 않습니다."
 		if args[0]=="--updater-status-ui" {
-			_,err:=showDialog("휘고트 업데이터",text,msgOK|iconInformation)
-			return err
+			return standaloneUpdaterInterface(ctx,i,k,text,managedOK)
 		}
 		fmt.Println(text)
 		return nil
