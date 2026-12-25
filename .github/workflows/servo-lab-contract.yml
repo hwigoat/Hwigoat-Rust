@@ -1,0 +1,16 @@
+name: Servo lab omnibox contract (offline; no release)
+on:
+  push:
+    branches: ['verify/1.3.2-servo-contract']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run shared core and exact lab omnibox contract tests
+        run: cargo test --manifest-path browser-core/Cargo.toml --locked
