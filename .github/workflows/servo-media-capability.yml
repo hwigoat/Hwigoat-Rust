@@ -1,7 +1,7 @@
 name: Pinned Servo baseline synthetic media capability (no release)
 on:
   push:
-    branches: ['verify/1.3.2-servo-media-capability']
+    branches: ['verify/1.3.2-servo-media-capability-fixture']
 permissions:
   contents: read
 jobs:
@@ -47,8 +47,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Get-Command ffmpeg -ErrorAction Stop | Out-Null
-          ffmpeg -version | Select-Object -First 1
           python experiments/servo-lab/prepare_typed_proof.py servo-upstream
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python experiments/servo-lab/prepare_media_probe.py servo-upstream
@@ -91,7 +89,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-media-capability') { throw 'Verification branch required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-media-capability-fixture') { throw 'Verification branch required' }
           $isolated = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('servo-proof-' + [guid]::NewGuid()))).FullName
           $bin = (New-Item -ItemType Directory -Path (Join-Path $isolated 'bin')).FullName
           foreach ($file in @('winit_minimal.exe','libEGL.dll','libGLESv2.dll')) {
@@ -145,6 +143,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: servo-media-capability-evidence
+          name: servo-media-capability-fixture-evidence
           path: servo-typed-evidence/
           if-no-files-found: ignore
