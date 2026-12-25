@@ -196,27 +196,7 @@ impl Drop for Chrome {
 }
 
 fn typed_destination(raw: &str) -> Option<Url> {
-    let raw = raw.trim();
-    if raw.is_empty() || raw.len() > 768 || raw.chars().any(char::is_control) {
-        return None;
-    }
-    if ["naver.com", "www.naver.com", "example.com"].iter().any(|host| raw.eq_ignore_ascii_case(host)) {
-        let hostname = if raw.eq_ignore_ascii_case("example.com") { "example.com" } else { "www.naver.com" };
-        return Url::parse(&format!("https://{hostname}/")).ok();
-    }
-    if let Ok(mut url) = Url::parse(raw) {
-        if url.as_str() == "https://naver.com/" {
-            url.set_host(Some("www.naver.com")).ok()?;
-        }
-        return (allowed_document(url.as_str()) > 0).then_some(url);
-    }
-    // Reject ambiguous address-like input rather than silently sending it to search.
-    if !raw.chars().any(char::is_whitespace) && raw.contains(['.', '/', '\\', '@', ':']) {
-        return None;
-    }
-    let mut search = Url::parse("https://search.naver.com/search.naver").ok()?;
-    search.query_pairs_mut().append_pair("query", raw);
-    (allowed_document(search.as_str()) == 4).then_some(search)
+    lab_navigation::typed_destination(raw, allowed_document)
 }
 
 fn parent_handle(window: &Window) -> winit::raw_window_handle::RawWindowHandle {
