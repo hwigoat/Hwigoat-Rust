@@ -5,6 +5,7 @@ use tao::{dpi::{LogicalSize,LogicalPosition}, event::{Event,WindowEvent}, event_
 use wry::{WebViewExtWindows,WebView,WebContext,Rect};
 use tao::platform::windows::{WindowBuilderExtWindows,WindowExtWindows};
 mod features_122;
+mod reporting;
 use hwigoat_rust::{navigation::*,profile::*,tabs::*};
 mod webview2_backend;
 #[cfg(feature = "next-webview2")]
@@ -18,6 +19,7 @@ use webview2_backend::*;
 use features_122::*;
 const BETA132: bool = cfg!(feature = "next-public-beta132");
 const RELEASE_DISPLAY: &str = if BETA132 { "1.3.2" } else { "1.3.1c" };
+const REPORT_VERSION: &str = "1.3.2_pb";
 const NEXT_WEBVIEW2: bool = cfg!(feature = "next-webview2");
 const NEXT_PROFILE: &str = if BETA132 { "HwigoatTheNext132PublicBeta" } else { "HwigoatTheNext131WebView2" };
 const PRODUCT_NAME: &str = if NEXT_WEBVIEW2 {"Hwigoat The Next"} else {"Hwigoat Rust"};
@@ -38,7 +40,7 @@ fn trace(s:&str) {
 fn test_origin(s:&str)->bool {matches!(s,"hwigoat-test://localhost/"|"https://hwigoat-test.localhost/"|"hwigoat-test://localhost"|"https://hwigoat-test.localhost")}
 
 #[derive(Deserialize)] struct Command {action:String, #[serde(default)] value:String, #[serde(default)] id:u64}
-#[derive(Debug)] enum Msg {Command(String),FutureCommand(u64,String),FutureFiles(u64),FutureSmoke(String),Noop,Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
+#[derive(Debug)] enum Msg {Command(String),FutureCommand(u64,String),FutureFiles(u64),FutureSmoke(String),ReportSmoke(String),Noop,Title(u64,String),Loaded(u64,String),Popup(u64,String),Download(u64,bool), DownloadStart(u64), Probe(bool,String), UiLoaded(String),PageFullscreen(u64),AudioChanged(u64),DownloadRefresh,FullscreenKey(u64,bool),BrowserKey(u64,&'static str,u64),Routed(u64,Box<Msg>),OpenWindow}
 #[derive(Clone)] struct ScopedProxy{inner:EventLoopProxy<Msg>,id:u64}
 impl ScopedProxy{
     fn send_event(&self,msg:Msg)->Result<(),()>{
@@ -70,7 +72,7 @@ struct UpgradeState{
     #[serde(default)]
     total:Option<u64>,
 }
-struct App {future:Option<future_workspace::Workspace>,future_epoch:u64,panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
+struct App {report_gate:reporting::ReviewGate,future:Option<future_workspace::Workspace>,future_epoch:u64,panel_page:&'static str,download_preview:bool,chrome_visible:Cell<Option<bool>>,last_download_count:Cell<usize>,native:Option<native_chrome::NativeChrome>,upgrade:UpgradeState,upgrade_banner:bool,suggest_height:u32,fullscreen:FullscreenState,fullscreen_applied:bool,chrome:WebView,tabs:Vec<Tab>,ctx:WebContext,window:Window,active:usize,next:u64,saved:Saved,closed:Vec<Entry>,panel:bool,proxy:ScopedProxy,notice:String, last_ui:RefCell<String>, save_due:Option<Instant>, save_tx:Option<mpsc::Sender<Saved>>, save_thread:Option<thread::JoinHandle<()>>, last_layout:Cell<Option<(u32,u32,u64,u32,bool)>>}
 fn rect(w:&Window,top:u32,height:Option<u32>)->Rect {let s=w.inner_size().to_logical::<u32>(w.scale_factor());Rect{position:LogicalPosition::new(0,top as i32).into(),size:LogicalSize::new(s.width.max(1),height.unwrap_or(s.height.saturating_sub(top)).max(1)).into()}}
 impl App {
 fn future_active(&self)->bool{self.future.as_ref().is_some_and(|f|f.ready)&&!self.panel&&!self.fullscreen.active()}
@@ -386,6 +388,33 @@ fn toggle_tab_audio(&mut self,id:u64){
     // Do not select, load, navigate or write the session to toggle a tab.
 }
 fn command(&mut self,c:Command){
+    if c.action=="report_clear" {self.report_gate.clear();return;}
+    if c.action=="report_review" {
+        if BETA132&&self.panel&&self.panel_page=="about"&&!self.future_active(){
+            let result=self.report_gate.prepare(REPORT_VERSION,&c.value);
+            if let Ok(json)=serde_json::to_string(&result){
+                let _=self.chrome.evaluate_script(&format!("window.renderBugReport?.({json})"));
+            }
+        }else{self.report_gate.clear();}
+        return;
+    }
+    if c.action=="report_open_issue" {
+        if BETA132&&self.panel&&self.panel_page=="about"&&!self.future_active()
+            && self.report_gate.permits_open(REPORT_VERSION,&c.value){
+            // Trusted review was local; an explicit native default-No confirmation
+            // gates the fixed composer. No report text, query, diagnostics or token.
+            let text:Vec<u16>="검토한 오류 보고 초안은 아직 전송되지 않았습니다. 공개 GitHub 작성 화면만 열까요? 글은 직접 붙여넣고 확인한 뒤 제출해야 합니다.".encode_utf16().chain(Some(0)).collect();
+            let title:Vec<u16>="휘고트 오류 보고".encode_utf16().chain(Some(0)).collect();
+            if unsafe{MessageBoxW(self.window.hwnd() as isize,text.as_ptr(),title.as_ptr(),0x4|0x20|0x100)}==6{
+                self.notice=if open_external("https://github.com/hwigoat/Hwigoat-Rust/issues/new"){
+                    "공개 이슈 작성 화면을 열었습니다. 아직 오류 보고를 전송하지 않았습니다.".into()
+                }else{"기본 브라우저에서 오류 보고 화면을 열지 못했습니다.".into()};
+                self.sync();
+            }
+        }
+        return;
+    }
+    if matches!(c.action.as_str(),"panel_section"|"panel_close"|"panel"|"open_settings"|"open_update_center"|"open_tabs"|"open_history"|"open_bookmarks"|"open_downloads"|"focus_address"|"future_enter"|"navigate"|"open_url_tab"|"select"|"new"|"private"|"back"|"home"|"restore"|"duplicate_tab"|"previous_tab"|"next_tab"|"tab_number"){self.report_gate.clear();}
     if c.action=="future_enter"{self.open_future();return;}
     if self.future_active()&&matches!(c.action.as_str(),"focus_address"|"open_tabs"){
         self.future_action(&c);return;
@@ -661,7 +690,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let native=if shell_requested {native_chrome::NativeChrome::create(window.hwnd() as _,proxy.clone())}else{None};
     if shell_requested && native.is_none() {return Err("Native toolbar creation failed".into());}
     if native.is_some() {trace("Native browser controls created");}
-    let mut app=App{future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{report_gate:reporting::ReviewGate::default(),future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
     // A model exists before the page is initialized; create the second controller only
@@ -676,6 +705,9 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
     let mut media_ok=!smoke_media;
     let future_smoke=smoke.is_some()&&NEXT_WEBVIEW2&&std::env::var_os("HWIGOAT_SMOKE_FUTURE").is_some();
     let mut future_probe_done=false;
+    let report_smoke=smoke.is_some()&&BETA132&&std::env::var_os("HWIGOAT_SMOKE_REPORT").is_some();
+    let mut report_started=false;
+    let mut report_probe_done=false;
     let mut future_probing=false;
     let mut launch_reported=false;
     let mut next_probe=Instant::now();
@@ -705,6 +737,21 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                 future_probing=false;
             },
 
+            Event::UserEvent(Msg::ReportSmoke(result)) if report_smoke=>{
+                if !report_probe_done{
+                    let expected=reporting::review(REPORT_VERSION,r#"{"component":"updater","error_code":"FILE_INTEGRITY_FAILURE"}"#).map(|r|r.draft_text());
+                    let actual=serde_json::from_str::<String>(&result).ok();
+                    if actual.is_some()&&actual==expected{
+                        if let Some(ref marker)=smoke{
+                            let receipt=serde_json::json!({"kind":"synthetic-ui-fixture","approved_fixture":true,"draft":actual.unwrap()}).to_string();
+                            if fs::OpenOptions::new().write(true).create_new(true).open(marker.with_extension("report.json")).and_then(|mut f|f.write_all(receipt.as_bytes())).is_ok(){
+                                report_probe_done=true;
+                                trace("Beta local report typed draft and explicit opt-in/withdrawal verified; no external composer opened");
+                            }
+                        }
+                    }
+                }
+            },
             Event::UserEvent(Msg::Command(s))=>{
                 if let Ok(c)=serde_json::from_str::<Command>(&s){
                     if c.action=="ready" {
@@ -712,6 +759,8 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                         ready=true;
                         let _=app.chrome.evaluate_script("window.__hwigoatReadyAck=true");
                         app.invalidate_ui();if !started {started=true;app.show();} else {app.sync();}
+                    } else if report_smoke&&started&&matches!(c.action.as_str(),"report_review"|"report_clear"){
+                        app.command(c);
                     } else if started && smoke.is_none(){
                         match c.action.as_str(){
                             "window_close"=>{app.exit_clean(false,smoke.is_none());*flow=ControlFlow::Exit;return;},
@@ -797,7 +846,11 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if ready&&ui_ok&&content_ok&&media_ok && (!future_smoke||future_probe_done) && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
+            if report_smoke&&ready&&ui_ok&&content_ok&&!report_probe_done&&!report_started{
+                app.panel=true;app.panel_page="about";app.sync();report_started=true;
+                let _=app.chrome.evaluate_script("document.getElementById('reportComponent').value='updater';document.getElementById('reportCode').value='FILE_INTEGRITY_FAILURE';document.getElementById('reportReview').click()");
+            }
+            if ready&&ui_ok&&content_ok&&media_ok && (!future_smoke||future_probe_done) && (!report_smoke||report_probe_done) && app.native.as_ref().is_none_or(|shell|shell.smoke_ready()) {
                 if app.native.is_some(){trace("Native controls and populated tab strip verified");}
                 let ui_pid=browser_pid(&app.chrome);
                 let page_pid=app.tabs.get(app.active).and_then(|t|t.view.as_ref()).and_then(browser_pid);
@@ -809,6 +862,10 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             }
             if Instant::now()>=next_probe {
                 next_probe=Instant::now()+Duration::from_secs(1);
+                if report_smoke&&report_started&&!report_probe_done{
+                    let p=app.proxy.clone();
+                    let _=app.chrome.evaluate_script_with_callback("(()=>{const d=document.getElementById('reportDraft'),a=document.getElementById('reportApprove'),c=document.getElementById('reportCopy'),o=document.getElementById('reportOpen');if(!d||d.hidden||!d.value.includes('hwigoat:v1:1.3.2_pb:windows-x64:updater:FILE_INTEGRITY_FAILURE')||a.checked||!c.disabled||!o.disabled)return false;a.checked=true;a.dispatchEvent(new Event('change'));const enabled=!c.disabled&&!o.disabled;a.checked=false;a.dispatchEvent(new Event('change'));return enabled&&c.disabled&&o.disabled?d.value:''})()",move|r|{let _=p.send_event(Msg::ReportSmoke(r));});
+                }
                 if !ui_ok {
                     let p=app.proxy.clone();
                     let tab_check=if app.native.is_some(){"document.getElementById('tabs')"}else{"document.querySelector('#tabs .tab')"};
@@ -1094,7 +1151,7 @@ fn build_window(target:&EventLoopWindowTarget<Msg>,proxy:ScopedProxy,base:&Path,
     }
     let entries=session.tabs;let selected=session.active;
     let save_tx=Some(tx);let save_thread=None;
-    let mut app=App{future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
+    let mut app=App{report_gate:reporting::ReviewGate::default(),future:None,future_epoch:0,panel_page:"appearance",download_preview:false,chrome_visible:Cell::new(None),last_download_count:Cell::new(0),native,upgrade:UpgradeState::default(),upgrade_banner:false,suggest_height:0,fullscreen:FullscreenState::default(),fullscreen_applied:false,window,chrome,ctx:shared_ctx,tabs:vec![],active:0,next:proxy.id*4294967296+1,saved,closed:vec![],panel:false,proxy,notice:String::new(),last_ui:RefCell::new(String::new()),save_due:None,save_tx,save_thread,last_layout:Cell::new(None)};
     for e in entries.into_iter().filter(|e|allowed(&e.url)).take(80){app.add(e,false);}
     app.active=selected.min(app.tabs.len().saturating_sub(1));
 
