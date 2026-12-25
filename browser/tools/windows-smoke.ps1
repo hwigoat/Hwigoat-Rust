@@ -23,6 +23,14 @@ foreach ($job in $jobs) {
       throw "Missing or unexpected output: $($job.Name)."
     }
     $trace = Join-Path $root 'browser.log'
+    if ($env:HWIGOAT_SMOKE_REPORT) {
+      $receipt = Join-Path $root 'browser.report.json'
+      if (!(Test-Path -LiteralPath $receipt)) { throw 'Synthetic approved report fixture missing' }
+      $checked=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+      if($checked.kind -cne 'synthetic-ui-fixture' -or $checked.approved_fixture -ne $true -or $checked.draft -notmatch 'hwigoat:v1:1.3.2_pb:windows-x64:updater:FILE_INTEGRITY_FAILURE' -or $checked.draft -notmatch '진단 이벤트: 포함하지 않음' -or $checked.draft -match 'https?://|[A-Za-z]:\\'){throw 'Synthetic receipt did not contain only expected redacted typed fields'}
+      if(!(Select-String -Path $trace -SimpleMatch 'Beta local report typed draft and explicit opt-in/withdrawal verified; no external composer opened' -Quiet)){throw 'Native beta consent evidence missing'}
+      Write-Host "PASS $($job.Name) actual native beta report local review/opt-in/withdrawal; no external composer"
+    }
     if ($job.Native -and !(Select-String -Path $trace -SimpleMatch 'Native controls and populated tab strip verified' -Quiet)){
       throw 'Native toolbar was not proven.'
     }
