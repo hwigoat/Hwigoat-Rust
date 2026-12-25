@@ -30,6 +30,7 @@ unsafe extern "system" {
     fn DestroyWindow(h: Hwnd) -> i32;
     fn SetFocus(h: Hwnd) -> Hwnd;
     fn GetKeyState(key: i32) -> i16;
+    fn MessageBoxW(h: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
 }
 #[link(name = "gdi32")]
 unsafe extern "system" { fn GetStockObject(kind: i32) -> isize; }
@@ -42,6 +43,36 @@ unsafe extern "system" {
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+
+
+const DEVELOPER_WINDOW_TITLE: &str = "Hwigoat The Next / Servo Lab - Isolated developer test";
+
+fn developer_launch_mode() -> bool {
+    std::env::args_os().any(|arg| arg == "--developer-launch-ux-proof")
+}
+
+fn developer_launch_confirm() -> bool {
+    if !developer_launch_mode() { return true; }
+    // This dialog precedes engine initialization. The default button is No.
+    let text = wide("독립 Servo 실험 창을 실행할까요? 전용 테스트 프로필을 사용하고 허용된 HTTPS 테스트 주소만 열 수 있습니다. 일반 WebView2 브라우저와 저장 정보는 변경하지 않습니다. 실제 서비스용 엔진이 아닙니다.");
+    let caption = wide("Hwigoat Servo Lab - Developer consent");
+    println!("HWIGOAT_DEVELOPER_UX CONSENT_REQUESTED");
+    let answer = unsafe { MessageBoxW(0, text.as_ptr(), caption.as_ptr(), 0x00000004 | 0x00000030 | 0x00000100 | 0x00002000) };
+    if answer != 6 {
+        println!("HWIGOAT_DEVELOPER_UX CANCELLED_BEFORE_ENGINE");
+        return false;
+    }
+    println!("HWIGOAT_DEVELOPER_UX CONSENT_ACCEPTED");
+    true
+}
+
+fn developer_navigation_rejected(host: &Window) {
+    if !developer_launch_mode() { return; }
+    let text = wide("이 Servo 실험 환경에서는 해당 주소를 열 수 없습니다. 자동으로 다른 엔진을 사용하지 않습니다. 일반 WebView2 브라우저에서 직접 새 탭을 열어 이용하세요.");
+    let caption = wide("Hwigoat Servo Lab - Unsupported address");
+    println!("HWIGOAT_DEVELOPER_UX EXPLICIT_NORMAL_TAB_ONLY");
+    unsafe { MessageBoxW(hwnd(host), text.as_ptr(), caption.as_ptr(), 0x00000040); }
+}
 
 fn hwnd(window: &Window) -> Hwnd {
     let winit::raw_window_handle::RawWindowHandle::Win32(win) = window.window_handle().unwrap().as_raw() else {
