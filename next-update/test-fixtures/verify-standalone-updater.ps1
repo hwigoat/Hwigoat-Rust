@@ -120,34 +120,13 @@ try {
  $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $runtime '1.3.1d' $runtime
  Native 'Generate disposable product fixture key'
  if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid fixture product key'}
- $env:HWIGOAT_POLICY_FIXTURE_ROOT=$work
- @'
-import base64,json,os,time
-from pathlib import Path
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
-p=Path(os.environ["HWIGOAT_POLICY_FIXTURE_ROOT"])
-sk=Ed25519PrivateKey.generate()
-pub=base64.b64encode(sk.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode()
-(p/"owner-public.txt").write_text(pub,encoding="ascii")
-now=int(time.time())
-for n,mode in [(1,"maintenance"),(2,"resume")]:
- body={"Scope":"hwigoat-browser-stable-win64","Sequence":n,"Issued":now,"Effective":now,"Expires":now+3600,"Mode":mode,"MinimumVersion":"","Grant":None}
- raw=json.dumps(body,separators=(",",":")).encode()
- sig=base64.b64encode(sk.sign(b"Hwigoat stable application maintenance policy v1\x00"+raw)).decode()
- (p/(mode+".json")).write_text(json.dumps({"Policy":body,"Signature":sig},separators=(",",":")),encoding="ascii")
-'@ | python -
- Native 'Generate disposable owner policy fixture'
- Remove-Item Env:HWIGOAT_POLICY_FIXTURE_ROOT
- $owner=(Get-Content -LiteralPath (Join-Path $work 'owner-public.txt') -Raw)
- if($owner -ceq $product){throw 'Product and owner fixture keys must be distinct'}
  $bundle=Join-Path $package 'bundle'
  [void](New-Item -ItemType Directory -Path $bundle)
  $worker=Join-Path $bundle 'worker.exe'
  $dispatcher=Join-Path $bundle 'dispatcher.exe'
  $setup=Join-Path $package 'Hwigoat-Updater-Setup.exe'
- go build -ldflags "-X main.publisherKey=$product -X main.ownerPolicyKey=$owner" -o $worker ./next-update/launcher
- Native 'Build fixture worker with distinct owner and product keys'
+ go build -ldflags "-X main.publisherKey=$product" -o $worker ./next-update/launcher
+ Native 'Build deliberately unprovisioned worker pinned only to fixture product identity'
  $wd=(Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash.ToLowerInvariant()
  go build -ldflags "-X main.initialWorkerDigest=$wd" -o $dispatcher ./next-update/dispatcher
  Native 'Build fixture dispatcher'
@@ -198,7 +177,7 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  $l=$ws.CreateShortcut($link)
  if($l.TargetPath -ine $entry -or $l.Arguments -cne '--updater-status-ui'){throw 'Wrong standalone updater status entry'}
  $status=Run-Bounded 'unmanaged companion status' $entry '--updater-status'
- if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or $status.Output -notmatch '실시간 연결 미확인'){throw 'Companion falsely asserted enrollment/connection'}
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or $status.Output -notmatch '원격 운영 정책 미연결'){throw 'Companion falsely asserted enrollment/connection'}
  $p=Start-Process -FilePath $link -PassThru
  $h=Wait-Dialog $p 20 -Children
  $visible=[SetupDialogs]::DialogText($h)
@@ -216,17 +195,34 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
  if($repair.ExitCode -ne 0){throw 'Exact standalone repair failed'}
  # Separate explicit compatible-app enrollment; never performed by standalone Setup.
  $dBundle=Join-Path $work 'test-bundle-1.3.1d'
+ $sigPath=Join-Path $dBundle 'next-webview2-update.sig'
+ $originalSig=[IO.File]::ReadAllBytes($sigPath)
+ try{
+  [IO.File]::WriteAllText($sigPath,('A'*86+'=='))
+  $rejected=Run-Bounded 'reject unauthenticated first package' $installedWorker "--install 1.3.1d `"$dBundle`"" 100
+  if($rejected.ExitCode -eq 0){throw 'Unsigned or forged product install accepted'}
+ }finally{[IO.File]::WriteAllBytes($sigPath,$originalSig)}
  $enroll=Run-Bounded 'explicit authenticated fixture managed app enrollment' $installedWorker "--install 1.3.1d `"$dBundle`"" 100
  if($enroll.ExitCode -ne 0){throw 'Compatible managed app fixture did not enroll'}
  $status=Run-Bounded 'enrolled companion status' $entry '--updater-status'
- if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw 'Companion did not recognize authenticated app'}
- # Fixture-only cached receipts exercise the actual installed launcher's
- # signed launch gate. The fixed-feed/consent acceptance is exercised in Go tests.
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d' -or $status.Output -notmatch '원격 운영 정책 미연결'){throw 'Ownerless status incorrectly reported connection'}
+ try{
+  [IO.File]::WriteAllText($sigPath,('A'*86+'=='))
+  $rejected=Run-Bounded 'reject forged product update' $installedWorker "--apply 1.3.1d `"$dBundle`"" 100
+  if($rejected.ExitCode -eq 0){throw 'Unsigned or forged product update accepted'}
+ }finally{[IO.File]::WriteAllBytes($sigPath,$originalSig)}
+ # An occupied policy receipt cannot be interpreted as missing owner enrollment.
  $receipt=Join-Path $root 'next-app-maintenance-receipt-v1'
- Copy-Item -LiteralPath (Join-Path $work 'maintenance.json') -Destination $receipt
- $blocked=Run-Bounded 'valid cached signed owner maintenance blocks only app launch' $entry '--launch'
- if($blocked.ExitCode -eq 0){throw 'Signed maintenance did not block compatible app launch'}
- Copy-Item -LiteralPath (Join-Path $work 'resume.json') -Destination $receipt -Force
+ try {
+  [IO.File]::WriteAllText($receipt,'old-enrollment-receipt')
+  $blocked=Run-Bounded 'previous enrollment cannot launch without owner authority' $entry '--launch'
+  if($blocked.ExitCode -eq 0){throw 'Ownerless launcher ignored prior enrollment marker'}
+  $status=Run-Bounded 'prior owner enrollment requires recovery' $entry '--updater-status'
+  if($status.ExitCode -ne 0 -or $status.Output -notmatch '기존 운영 정책 권한 복구 필요'){throw 'Existing enrollment status concealed missing authority'}
+ }finally{
+  # Only this synthetic fixture writes the marker. No production rollback or removal.
+  Remove-Item -LiteralPath $receipt -Force
+ }
  $launch=Start-Process -FilePath $entry -ArgumentList '--launch' -PassThru
  $browser=$null
  try {
@@ -235,11 +231,11 @@ for n,mode in [(1,"maintenance"),(2,"resume")]:
    Start-Sleep -Milliseconds 250
    $browser=Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0} | Select-Object -First 1
   }while(!$browser -and $watch.Elapsed.TotalSeconds -lt 35)
-  if(!$browser){throw 'Signed fixture resume failed to launch enrolled app'}
+  if(!$browser){throw 'Ownerless standard launcher failed to launch authenticated enrolled app'}
   if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$launch.WaitForExit(15000) -or $launch.ExitCode -ne 0){throw 'Enrolled app did not close normally'}
  }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Compatible fixture changed unmanaged legacy data'}
- Write-Host 'PASS standalone consent, exact companion install/status shortcut, unmanaged data unchanged, explicit signed app enrollment, native cached signed maintenance/resume and normal app close. Fixture only; no live feed or release.'
+ Write-Host 'PASS unprovisioned standalone consent/entry/repair, legacy unchanged, authenticated first app enrollment, forged install/update refused, old owner receipt blocks launch, genuinely unprovisioned app launches/closes normally. Fixture only.'
 }finally{
  $env:LOCALAPPDATA=$oldLocal
  if(Test-Path -LiteralPath $programs){Remove-Item -LiteralPath $programs -Force -Recurse}
