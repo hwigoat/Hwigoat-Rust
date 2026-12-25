@@ -60,29 +60,18 @@ PROBE = r'''                    let wake = state.clone();
                                 println!("HWIGOAT_TYPED_DIAG DOM case={case} flags={flags} accepted={accepted} samples={samples}");
                             }
                             if !accepted {
-                                // A not-yet-laid-out document may never answer a screenshot.
-                                // Do not let that optional capture block later DOM samples.
+                                // The pinned Servo screenshot API waits for *all* render
+                                // blockers. Never queue speculative diagnostic screenshots.
                                 wake.capture_pending.set(false);
-                                if diagnostic && flags >= 0 && flags & 4 != 0
-                                    && !wake.diagnostic_pending.replace(true) {
-                                    let diagnostic_state = wake.clone();
-                                    inspected.take_screenshot(None, move |result| {
-                                        diagnostic_state.diagnostic_pending.set(false);
-                                        if let Ok(image) = result {
-                                            if let Some(dir) = std::env::var_os("HWIGOAT_TYPED_EVIDENCE") {
-                                                let _ = image.save(std::path::PathBuf::from(dir)
-                                                    .join(format!("{case}-diagnostic-{flags}.png")));
-                                            }
-                                        } else {
-                                            println!("HWIGOAT_TYPED_DIAG EARLY_SCREENSHOT_UNAVAILABLE case={case}");
-                                        }
-                                    });
-                                }
                                 return;
                             }
                             let ready = wake.clone();
+                            ready.screenshot_pending.set(true);
+                            println!("HWIGOAT_TYPED_DIAG SCREENSHOT_REQUESTED case={case} flags={flags}");
                             inspected.take_screenshot(None, move |result| {
+                                ready.screenshot_pending.set(false);
                                 ready.capture_pending.set(false);
+                                println!("HWIGOAT_TYPED_DIAG SCREENSHOT_CALLBACK case={case}");
                                 if let Ok(image) = result {
                                     let (width, height) = image.dimensions();
                                     let count = image.pixels().step_by(29).map(|pixel| pixel.0)
@@ -121,8 +110,8 @@ def augment(src):
         if proxy.send_event(WakerEvent::ProbePulse).is_err() { break; }
     });
     let mut app = App::new(&event_loop);""")
-    src = replace_once(src, "    capture_pending: Rc<std::cell::Cell<bool>>,", "    capture_pending: Rc<std::cell::Cell<bool>>,\n    last_diag: std::cell::Cell<i32>,\n    dom_samples: std::cell::Cell<u32>,\n    diagnostic_pending: std::cell::Cell<bool>,")
-    src = replace_once(src, "                capture_pending: Default::default(),", "                capture_pending: Default::default(),\n                last_diag: std::cell::Cell::new(-2),\n                dom_samples: Default::default(),\n                diagnostic_pending: Default::default(),")
+    src = replace_once(src, "    capture_pending: Rc<std::cell::Cell<bool>>,", "    capture_pending: Rc<std::cell::Cell<bool>>,\n    last_diag: std::cell::Cell<i32>,\n    dom_samples: std::cell::Cell<u32>,\n    diagnostic_pending: std::cell::Cell<bool>,\n    screenshot_pending: std::cell::Cell<bool>,\n    last_screenshot_status: std::cell::Cell<i32>,")
+    src = replace_once(src, "                capture_pending: Default::default(),", "                capture_pending: Default::default(),\n                last_diag: std::cell::Cell::new(-2),\n                dom_samples: Default::default(),\n                diagnostic_pending: Default::default(),\n                screenshot_pending: Default::default(),\n                last_screenshot_status: std::cell::Cell::new(-2),")
     src = replace_once(src, "enum WakerEvent { Tick, Command(Command) }", "enum WakerEvent { Tick, ProbePulse, Command(Command) }")
     src = replace_once(src, "            let WakerEvent::Command(command) = event else { return; };", """            if matches!(event, WakerEvent::ProbePulse) && (1..=6).contains(&state.smoke_stage.get()) {
                 state.window.request_redraw();
@@ -136,6 +125,7 @@ def augment(src):
                     let target = allowed_document(url.as_str());
                     state.last_diag.set(-2);
                     state.dom_samples.set(0);
+                    state.last_screenshot_status.set(-2);
                     NAVER_TRACE.store(target == 4, Ordering::Relaxed);""")
     src = replace_once(src, "                        (13, 4) => 4,", """                        (13, 4) => 4,
                         (0, 8) => 5,
@@ -186,6 +176,38 @@ def augment(src):
         }
     }
     if request.is_for_main_frame && url.domain() == Some("search.naver.com") {""")
+    # Screenshot readiness is deliberately observed separately from DOM acceptance.
+    # Servo's async screenshot API can wait forever on a dynamic page; never
+    # queue another capture or change the required screenshot/presentation gate.
+    src = replace_once(src, "                    if state.capture_pending.replace(true) { return; }", r'''                    if state.capture_pending.replace(true) {
+                        if state.screenshot_pending.get()
+                            && !state.diagnostic_pending.replace(true) {
+                            let observed = state.clone();
+                            view.evaluate_javascript(
+                                r#"(() => {
+                                    const root = document.documentElement;
+                                    return (document.readyState === 'complete' ? 1 : 0)
+                                        | (document.readyState === 'interactive' ? 2 : 0)
+                                        | (document.fonts && document.fonts.status === 'loaded' ? 4 : 0)
+                                        | (Array.from(document.images).every(i => i.complete) ? 8 : 0)
+                                        | (document.querySelectorAll('iframe, frame').length === 0 ? 16 : 0)
+                                        | (root && !root.classList.contains('reftest-wait') &&
+                                            !root.classList.contains('test-wait') ? 32 : 0);
+                                })()"#,
+                                move |result| {
+                                    observed.diagnostic_pending.set(false);
+                                    let status = match result {
+                                        Ok(embedder_traits::JSValue::Number(n)) => n as i32,
+                                        _ => -1,
+                                    };
+                                    if observed.last_screenshot_status.replace(status) != status {
+                                        println!("HWIGOAT_TYPED_DIAG SCREENSHOT_WAIT case={case} readiness_flags={status}");
+                                    }
+                                },
+                            );
+                        }
+                        return;
+                    }''')
     start = src.index("                    let wake = state.clone();")
     end = src.index("                }\n            },\n            WindowEvent::KeyboardInput", start)
     return src[:start] + PROBE + src[end:]
