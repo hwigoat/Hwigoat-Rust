@@ -1,0 +1,44 @@
+name: 1.3.2 exact packaged HTTPS navigation (no signing or release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-https-preflight]
+    paths: ['.github/workflows/v132-https-preflight.yml', 'benchmarks/next132_https.py']
+permissions:
+  contents: read
+jobs:
+  live-https:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build exact 1.3.2 WebView2 candidate
+        working-directory: browser
+        run: |
+          cargo build --locked --release --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+      - name: Verify package and run real native address navigation
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-pb-https-preflight') { throw 'Verification branch required' }
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          python -u benchmarks/next132_https.py $zip (Join-Path $out 'evidence/https.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'Native website navigation verification incomplete' }
+      - name: Retain non-sensitive evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: beta132-https-preflight-text
+          path: |
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/*.txt
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/https.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
