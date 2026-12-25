@@ -185,10 +185,10 @@ def verify_history_panel(app, hwnd, expected):
     script = r'''
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$h = [IntPtr]::new([long]$args[0])
+$h = [IntPtr]::new([long]$env:HWIGOAT_UIA_HWND)
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-$c = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::NameProperty, [string]$args[1])
+$c = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::NameProperty, [string]$env:HWIGOAT_UIA_EXPECTED)
 $matches = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)
 foreach ($m in $matches) {
     if (!$m.Current.IsOffscreen) { exit 0 }
@@ -198,7 +198,8 @@ exit 1
     until = time.monotonic()+15
     while time.monotonic()<until and app.poll() is None:
         result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
-                                 script,str(hwnd),expected],capture_output=True,timeout=8)
+                                 script],capture_output=True,timeout=8,
+                                env=dict(os.environ,HWIGOAT_UIA_HWND=str(hwnd),HWIGOAT_UIA_EXPECTED=expected))
         if result.returncode == 0:
             return
         time.sleep(.25)
