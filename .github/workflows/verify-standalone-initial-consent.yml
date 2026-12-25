@@ -1,7 +1,7 @@
-name: Closed initial package consent UX (INTERNAL / NO RELEASE)
+name: Closed initial package interrupted-consent recovery (INTERNAL / NO RELEASE)
 on:
   push:
-    branches: [verify/standalone-initial-consent-ux]
+    branches: [verify/standalone-initial-interruption-repair]
 permissions:
   contents: read
   actions: read
@@ -42,7 +42,7 @@ jobs:
           "REVIEWED_PUBLIC_FILE=$public" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           go test ./next-update -run 'TestStandaloneEntryRejectsForeignBeforeWorkerWrite|TestAppMaintenanceBoundaries|TestActualAppPolicyFeedAndConsent|TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose' -v
           if($LASTEXITCODE){throw 'Existing signed app-only boundaries failed'}
-      - name: Native first consent, tamper refusal, true bundled initial enrollment and repeat preservation
+      - name: Interrupt verified first install before consent, resume and preserve stale or invalid receipts
         shell: pwsh
         run: |
           ./next-update/test-fixtures/verify-initial-consent-ux.ps1 -ReviewedProductPublicFile $env:REVIEWED_PUBLIC_FILE -ReviewedProductBundle (Resolve-Path 'reviewed/initial-product').Path -CandidateOutput (Join-Path $env:RUNNER_TEMP 'initial-consent-candidate')
@@ -50,7 +50,7 @@ jobs:
           exit 0
       - uses: actions/upload-artifact@v4
         with:
-          name: INTERNAL-INITIAL-CONSENT-UX-NOT-FOR-DISTRIBUTION
+          name: INTERNAL-INITIAL-CONSENT-REPAIR-NOT-FOR-DISTRIBUTION
           path: ${{ runner.temp }}/initial-consent-candidate
           if-no-files-found: error
           retention-days: 7
