@@ -1,0 +1,56 @@
+name: Closed initial package consent UX (INTERNAL / NO RELEASE)
+on:
+  push:
+    branches: [verify/standalone-initial-consent-ux]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  initial-consent:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: INTERNAL-COMPATIBLE-131d-INITIAL-BOOTSTRAP-NOT-FOR-DISTRIBUTION
+          run-id: 51832516680
+          github-token: ${{ github.token }}
+          path: reviewed
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original historical public key and existing product
+        shell: pwsh
+        run: |
+          $historical=Join-Path $env:RUNNER_TEMP 'historical.exe'
+          $public=Join-Path $env:RUNNER_TEMP 'product-public.b64'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $historical
+          if($LASTEXITCODE){throw 'Historical product key input unavailable'}
+          python ./next-update/updater_setup/preflight/extract-reviewed-public-identity.py $historical $public
+          if($LASTEXITCODE){throw 'Audited public anchor not found'}
+          "REVIEWED_PUBLIC_FILE=$public" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          go test ./next-update -run 'TestStandaloneEntryRejectsForeignBeforeWorkerWrite|TestAppMaintenanceBoundaries|TestActualAppPolicyFeedAndConsent|TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose' -v
+          if($LASTEXITCODE){throw 'Existing signed app-only boundaries failed'}
+      - name: Native first consent, tamper refusal, true bundled initial enrollment and repeat preservation
+        shell: pwsh
+        run: |
+          ./next-update/test-fixtures/verify-initial-consent-ux.ps1 -ReviewedProductPublicFile $env:REVIEWED_PUBLIC_FILE -ReviewedProductBundle (Resolve-Path 'reviewed/initial-product').Path -CandidateOutput (Join-Path $env:RUNNER_TEMP 'initial-consent-candidate')
+          if($LASTEXITCODE){throw 'Native initial consent flow failed'}
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: INTERNAL-INITIAL-CONSENT-UX-NOT-FOR-DISTRIBUTION
+          path: ${{ runner.temp }}/initial-consent-candidate
+          if-no-files-found: error
+          retention-days: 7
