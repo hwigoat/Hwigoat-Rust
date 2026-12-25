@@ -1,0 +1,67 @@
+name: Future Glass selected-folder search A/B (verification only)
+on:
+  push:
+    branches: ['verify/1.3.2-pb-file-search-cancellation']
+permissions:
+  contents: read
+jobs:
+  search-ab:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact baseline and candidate modules, run against one synthetic local folder
+        shell: pwsh
+        run: |
+          @'
+          import os, pathlib, subprocess, tempfile
+          root = pathlib.Path(tempfile.mkdtemp(prefix="hwigoat-file-proof-"))
+          fixture = root / "selected"
+          fixture.mkdir()
+          for group in range(12):
+              d = fixture / f"group-{group:02d}"
+              d.mkdir()
+              for i in range(1000):
+                  (d / f"sample-{i:06d}.dxf").touch()
+              if group < 4:
+                  (d / "UPPER-부품.TXT").touch()
+          os.environ["HWIGOAT_FILE_FIXTURE"] = str(fixture)
+          supplement = pathlib.Path("browser/tests/fixtures/file_search_ab.rs").read_bytes()
+          baseline = subprocess.check_output(["git","show","dd0ab7b4e63583ab3a487fdccc94802de863bda7:browser/src/future_files.rs"])
+          candidate = pathlib.Path("browser/src/future_files.rs").read_bytes()
+          for tag, source in [("baseline",baseline),("candidate",candidate)]:
+              src = root / f"{tag}.rs"
+              src.write_bytes(source+b"\n"+supplement)
+              exe = root / f"{tag}.exe"
+              cmd = ["rustc","--edition=2021","--test","-O",str(src),"-o",str(exe)]
+              if tag == "baseline":
+                  cmd.extend(["--cfg","baseline"])
+              subprocess.run(cmd,check=True)
+              print(tag,flush=True)
+              subprocess.run([str(exe),"--nocapture","--test-threads=1"],check=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  native-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: browser
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and verify packaged native shell
+        run: |
+          cargo test --locked --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify actual Future Glass workspace and return path
+        env:
+          HWIGOAT_SMOKE_FUTURE: '1'
+        run: ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.2-beta
