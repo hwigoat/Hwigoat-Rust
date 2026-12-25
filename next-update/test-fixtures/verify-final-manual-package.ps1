@@ -296,5 +296,18 @@ try {
 
 } finally {
   $env:LOCALAPPDATA=$oldLocalAppData
-  if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+  # Native WebView2 helper processes may hold profile log handles briefly after
+  # the exact browser has exited. Permit normal release in the disposable CI
+  # directory only; never terminate unrelated processes or suppress failure.
+  $cleanupDeadline = [Diagnostics.Stopwatch]::StartNew()
+  while (Test-Path -LiteralPath $work) {
+    try {
+      Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop
+    } catch {
+      if ($cleanupDeadline.Elapsed.TotalSeconds -ge 60) { throw }
+      Write-Host 'Waiting for isolated WebView2 profile handles to release'
+      Start-Sleep -Seconds 2
+    }
+  }
+  Write-Host 'PASS: isolated fixture directory removed after native shutdown.'
 }
