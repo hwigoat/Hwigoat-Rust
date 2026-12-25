@@ -199,6 +199,17 @@ function Start-Bootstrap($setup){
  if([SetupDialogs]::DialogText($h) -notmatch '초기 브라우저 설치는 다음 단계에서 별도로 확인' -or [SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'First companion setup confirmation failed'}
  return $p
 }
+function Wait-SetupFailure($p,[string]$label){
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ do{
+  Start-Sleep -Milliseconds 150
+  $p.Refresh()
+  if($p.HasExited){throw "$label exited before expected error acknowledgement: $($p.ExitCode)"}
+  $h=[SetupDialogs]::Find([uint32]$p.Id)
+  if($h -ne [IntPtr]::Zero -and [SetupDialogs]::DialogText($h) -match '설치하지 못했습니다'){break}
+ }while($watch.Elapsed.TotalSeconds -lt 40)
+ if($h -eq [IntPtr]::Zero -or [SetupDialogs]::DialogText($h) -notmatch '설치하지 못했습니다' -or ![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -eq 0){throw "$label did not report failure"}
+}
 try{
  if(Test-Path -LiteralPath $CandidateOutput){throw 'Candidate output already exists'}
  $package=$CandidateOutput
@@ -266,9 +277,26 @@ try{
  $h=Wait-ExpectedDialog $p '포함된 서명된 초기 브라우저 1.3.1d'
  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Explicit initial product install consent failed'}
  $h=Wait-ExpectedDialog $p '필수 업데이트를 자동으로 설치할까요' 100
- if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7)){throw 'Independent auto consent failed'}
- $h=Wait-ExpectedDialog $p '서명된 초기 제품 설치 확인 완료'
- if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Initial product setup failed'}
+ if([SetupDialogs]::DefaultButton($h) -ne 7){throw 'First-run default No missing'}
+ # Interrupt only the exact fixture child after the verified active pointer
+ # committed but before the first automatic-choice decision. A real power
+ # failure is NOT simulated on the OS; this isolated process is disposed.
+ $children=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Where-Object {$_.ExecutablePath -and $_.ExecutablePath -ieq $installedWorker})
+ if($children.Count -ne 1 -or [SetupDialogs]::Find([uint32]$children[0].ProcessId) -ne $h -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd){throw 'Cannot prove ownership of exact disposable fixture child'}
+ Stop-Process -Id $children[0].ProcessId -Force
+ Wait-SetupFailure $p 'Interrupted fixture child'
+ $policyRecord=Join-Path $root 'next-automatic-policy-v1'
+ if(Test-Path -LiteralPath $policyRecord){throw 'Interruption wrote a consent choice'}
+ $status=Run-Bounded 'interrupted committed initial slot' $entry '--updater-status'
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d' -or $status.Output -notmatch '자동 업데이트 설정: off'){throw 'Interrupted committed slot was lost or implicitly opted in'}
+ if((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $sessionHash){throw 'Interruption altered existing normal profile'}
+ $p=Start-Bootstrap $setup
+ $h=Wait-ExpectedDialog $p '필수 업데이트를 자동으로 설치할까요' 100
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7)){throw 'Recovered independent auto consent failed'}
+ $h=Wait-ExpectedDialog $p '미완료 업데이트 선택을 마쳤습니다'
+ if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Interrupted setup did not resume on valid active slot'}
+ if(!(Test-Path -LiteralPath $policyRecord) -or (Get-Content -LiteralPath $policyRecord -Raw).Trim() -cne 'off'){throw 'Recovered explicit choice was not durable'}
+ Write-Host 'PASS interrupted first-run choice resumed exactly on verified active product; no implicit consent or reinstallation'
  $status=Run-Bounded 'authentic initial installed status' $entry '--updater-status'
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d' -or $status.Output -notmatch '자동 업데이트 설정: off' -or $status.Output -notmatch '원격 운영 정책 미연결'){throw 'Expected authentic installed inactive-auto initial browser'}
  if((Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $sessionHash -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $sentinelHash){throw 'Initial setup altered existing profile'}
@@ -279,6 +307,23 @@ try{
  if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Repeat setup did not preserve managed product'}
  $status=Run-Bounded 'repeat preserved policy' $entry '--updater-status'
  if($status.ExitCode -ne 0 -or $status.Output -notmatch 'required-after-close'){throw 'Repeat setup lost existing auto consent'}
+ $priorPolicy=[IO.File]::ReadAllBytes($policyRecord)
+ try{
+  [IO.File]::WriteAllText($policyRecord,'CORRUPTED-FIXTURE-POLICY')
+  $badHash=(Get-FileHash -LiteralPath $policyRecord -Algorithm SHA256).Hash
+  $p=Start-Bootstrap $setup
+  Wait-SetupFailure $p 'Invalid local policy receipt'
+  if((Get-FileHash -LiteralPath $policyRecord -Algorithm SHA256).Hash -cne $badHash){throw 'Corrupt local policy was reset instead of preserved'}
+ }finally{[IO.File]::WriteAllBytes($policyRecord,$priorPolicy)}
+ $receipt=Join-Path $root 'next-app-maintenance-receipt-v1'
+ try{
+  [IO.File]::WriteAllText($receipt,'STALE-FIXTURE-OWNER-RECEIPT')
+  $oldReceiptHash=(Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+  $p=Start-Bootstrap $setup
+  Wait-SetupFailure $p 'Stale owner enrollment receipt'
+  if((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $oldReceiptHash -or (Get-Content -LiteralPath $policyRecord -Raw).Trim() -cne 'required-after-close'){throw 'Stale enrollment or existing consent changed'}
+ }finally{Remove-Item -LiteralPath $receipt -Force}
+ Write-Host 'PASS malformed policy and stale owner enrollment blocked; records and prior policy preserved'
  $choice=Run-Bounded 'disable automatic update before native launch' $installedWorker '--auto-updates off'
  if($choice.ExitCode -ne 0){throw 'Fixture disable failed'}
  $managed=Join-Path $programs 'Hwigoat Browser (managed).lnk'
@@ -289,8 +334,8 @@ try{
   $inv[$name]=(Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash.ToLowerInvariant()
  }
  if($inv['initial-product/next-webview2-update.json'] -cne $manifestHash -or $inv['initial-product/next-webview2-update.sig'] -cne '71fa0ce4c45b56c4baa8f449742f633fb4bae447a36faf2dc4ac7ca45b71f622' -or $inv['initial-product/Hwigoat-The-Next-1.3.1d-Windows-x64.zip'] -cne '363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b'){throw 'Original product bytes changed'}
- [IO.File]::WriteAllText((Join-Path $package 'INTERNAL-BOOTSTRAP-REVIEW.json'),(@{source_commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;classification='INTERNAL CONSENT UX NOT FOR DISTRIBUTION';owner_policy='not provisioned';authenticode='NOT SIGNED';files_sha256=$inv}|ConvertTo-Json -Depth 6))
- Write-Host 'PASS initial consent UX: first decline, initial decline, foreign path and dispatcher refusal, tampered manifest refusal, exact original signed initial browser install, independent auto consent, repeat preserved opt-in, existing profile untouched before launch, normal managed launch/close. No new signing or public rollout.'
+ [IO.File]::WriteAllText((Join-Path $package 'INTERNAL-BOOTSTRAP-REVIEW.json'),(@{source_commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;classification='INTERNAL CONSENT INTERRUPTION REPAIR NOT FOR DISTRIBUTION';owner_policy='not provisioned';authenticode='NOT SIGNED';files_sha256=$inv}|ConvertTo-Json -Depth 6))
+ Write-Host 'PASS interrupted setup repair: first decline, initial decline, foreign path and dispatcher refusal, tampered manifest refusal, exact original signed initial browser install, independent auto consent, repeat preserved opt-in, existing profile untouched before launch, normal managed launch/close. No new signing or public rollout.'
 }finally{
  $env:LOCALAPPDATA=$oldLocal
  if(Test-Path -LiteralPath $programs){Remove-Item -LiteralPath $programs -Force -Recurse}
