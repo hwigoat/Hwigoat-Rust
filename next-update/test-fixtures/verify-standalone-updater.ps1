@@ -73,6 +73,21 @@ public static class SetupDialogs {
     EnumChildWindows(hwnd,(h,p)=>{var s=new StringBuilder(4096); if(GetWindowText(h,s,s.Capacity)>0)text.AppendLine(s.ToString()); return true;},IntPtr.Zero);
     return text.ToString();
   }
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] private static extern IntPtr SetWindowTextMessage(IntPtr hwnd,uint msg,IntPtr w,string text);
+  public static bool PickManifest(IntPtr hwnd,string path){
+    IntPtr field=GetDlgItem(hwnd,1148);
+    if(field==IntPtr.Zero)return false;
+    var cls=new StringBuilder(64);GetClassName(field,cls,cls.Capacity);
+    if(cls.ToString()!="Edit"){
+      IntPtr edit=IntPtr.Zero;
+      EnumChildWindows(field,(h,p)=>{var c=new StringBuilder(64);GetClassName(h,c,c.Capacity);if(c.ToString()=="Edit"&&IsWindowVisible(h)){edit=h;return false;}return true;},IntPtr.Zero);
+      if(edit==IntPtr.Zero)return false;field=edit;
+    }
+    if(SetWindowTextMessage(field,0x000c,IntPtr.Zero,path)==IntPtr.Zero)return false;
+    return PostMessage(hwnd,0x0111,(IntPtr)1,GetDlgItem(hwnd,1));
+  }
+  public static string Title(IntPtr hwnd){var s=new StringBuilder(512);GetWindowText(hwnd,s,s.Capacity);return s.ToString();}
   public static bool CloseInformation(IntPtr hwnd){return PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero);}
   public static bool ClickActualButton(IntPtr hwnd,int id){
     IntPtr button=GetDlgItem(hwnd,id);
@@ -99,6 +114,22 @@ function Wait-Dialog($proc,[int]$seconds=20,[switch]$Children) {
   Start-Sleep -Milliseconds 100
  }while($watch.Elapsed.TotalSeconds -lt $seconds)
  throw 'Native dialog missing'
+}
+function Wait-ExpectedDialog($proc,[string]$pattern,[int]$seconds=30,[switch]$Title) {
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ do {
+  $proc.Refresh()
+  if($proc.HasExited){throw "Exited before expected dialog: $pattern / $($proc.ExitCode)"}
+  foreach($child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($proc.Id)")){
+   $h=[SetupDialogs]::Find([uint32]$child.ProcessId)
+   if($h -ne [IntPtr]::Zero){
+    $value=if($Title){[SetupDialogs]::Title($h)}else{[SetupDialogs]::DialogText($h)}
+    if($value -match $pattern){return $h}
+   }
+  }
+  Start-Sleep -Milliseconds 200
+ }while($watch.Elapsed.TotalSeconds -lt $seconds)
+ throw "Expected native updater dialog missing: $pattern"
 }
 function Run-Bounded([string]$label,[string]$path,[string]$argumentsText,[int]$max=35) {
  Write-Host "Start $label"
@@ -191,7 +222,7 @@ try {
  $h=Wait-Dialog $p 20 -Children
  $visible=[SetupDialogs]::DialogText($h)
  if($visible -notmatch '관리되는 브라우저 없음'){throw "Unexpected actual shortcut status: $visible"}
- if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Real standalone updater status shortcut failed'}
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Standalone install touched legacy data'}
  # Exact repair rejects an occupied modified worker; never overwrites it.
  $orig=[IO.File]::ReadAllBytes($installedWorker)
@@ -223,8 +254,19 @@ try {
   $rejected=Run-Bounded 'reject unauthenticated first package' $installedWorker "--install 1.3.1d `"$dBundle`"" 100
   if($rejected.ExitCode -eq 0){throw 'Unsigned or forged product install accepted'}
  }finally{[IO.File]::WriteAllBytes($sigPath,$originalSig)}
- $enroll=Run-Bounded 'explicit authenticated fixture managed app enrollment' $installedWorker "--install 1.3.1d `"$dBundle`"" 100
- if($enroll.ExitCode -ne 0){throw 'Compatible managed app fixture did not enroll'}
+ # Actual Start Menu updater chooses an authenticated local package, not a CLI bypass.
+ $ui=Start-Process -FilePath $link -PassThru
+ $h=Wait-ExpectedDialog $ui '직접 보유한 서명된 호환 제품'
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Explicit product enrollment choice failed'}
+ $h=Wait-ExpectedDialog $ui '서명된 휘고트 브라우저 배포 목록 선택' 25 -Title
+ if(![SetupDialogs]::PickManifest($h,(Join-Path $dBundle 'next-webview2-update.json'))){throw 'Actual native manifest picker failed'}
+ $h=Wait-ExpectedDialog $ui '요청 버전: 1.3.1d'
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Requested package confirmation failed'}
+ $h=Wait-ExpectedDialog $ui '필수 업데이트를 자동으로 설치할까요' 100
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7)){throw 'Automatic setting consent failed'}
+ $h=Wait-ExpectedDialog $ui '서명된 제품 설치 확인 완료'
+ if(![SetupDialogs]::CloseInformation($h) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Actual signed enrollment UI did not complete'}
+ Write-Host 'PASS actual Start Menu updater picker, verified product enrollment and explicit automatic setting'
  $status=Run-Bounded 'enrolled companion status' $entry '--updater-status'
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d' -or $status.Output -notmatch '원격 운영 정책 미연결'){throw 'Ownerless status incorrectly reported connection'}
  try{
