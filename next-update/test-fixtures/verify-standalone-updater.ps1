@@ -274,6 +274,21 @@ try {
   $rejected=Run-Bounded 'reject forged product update' $installedWorker "--apply 1.3.1d `"$dBundle`"" 100
   if($rejected.ExitCode -eq 0){throw 'Unsigned or forged product update accepted'}
  }finally{[IO.File]::WriteAllBytes($sigPath,$originalSig)}
+ # Actual managed updater GUI performs a fixed signed-feed check. Never
+ # approve an unexpected real live offer in a fixture run.
+ $ui=Start-Process -FilePath $link -PassThru
+ $h=Wait-ExpectedDialog $ui '서명된 공식 제품 업데이트가 있는지 확인'
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Signed official feed check choice failed'}
+ $h=Wait-ExpectedDialog $ui '서명된 공식 업데이트를 확인할 수 없습니다|현재 적용할 수 있는 검증된 새 업데이트가 없습니다|검증된 공식 업데이트:' 65
+ $body=[SetupDialogs]::DialogText($h)
+ Write-Host "Managed updater official feed response: $body"
+ if($body -match '검증된 공식 업데이트:'){
+  if(![SetupDialogs]::Reply($h,7)){throw 'Could not decline live offer'}
+ }elseif(![SetupDialogs]::CloseInformation($h)){throw 'Could not close feed status'}
+ if(!$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Signed official feed check did not complete'}
+ $status=Run-Bounded 'no unintended change after official check' $entry '--updater-status'
+ if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw 'Official check changed managed version'}
+ Write-Host 'PASS actual installed updater fixed signed official check without unintended upgrade'
  # An occupied policy receipt cannot be interpreted as missing owner enrollment.
  $receipt=Join-Path $root 'next-app-maintenance-receipt-v1'
  try {
@@ -298,6 +313,47 @@ try {
   if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$launch.WaitForExit(15000) -or $launch.ExitCode -ne 0){throw 'Enrolled app did not close normally'}
  }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
  if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacyHash){throw 'Compatible fixture changed unmanaged legacy data'}
+ # Separate existing compatible root: authenticate managed app before
+ # installing the independent companion, then retain active state and profile.
+ Remove-Item -LiteralPath $programs -Force -Recurse
+ $priorLocal=Join-Path $work 'prior-compatible-local'
+ [void](New-Item -ItemType Directory -Path $priorLocal)
+ $env:LOCALAPPDATA=$priorLocal
+ $existing=Run-Bounded 'pre-existing compatible signed product installation' $worker "--install 1.3.1d `"$dBundle`"" 100
+ if($existing.ExitCode -ne 0){throw 'Pre-existing compatible product installation failed'}
+ $priorRoot=Join-Path $priorLocal 'HwigoatTheNextUpdater'
+ $priorStatus=Run-Bounded 'pre-existing verified active slot' $worker '--status'
+ if($priorStatus.ExitCode -ne 0 -or $priorStatus.Output -cne '1.3.1d'){throw 'No prior compatible managed slot'}
+ $profile=Join-Path $priorLocal 'HwigoatTheNext131WebView2'
+ [void](New-Item -ItemType Directory -Path $profile -Force)
+ $priorSentinel=Join-Path $profile 'fixture-user-data.txt'
+ [IO.File]::WriteAllText($priorSentinel,'retain-existing-user-data')
+ $priorHash=(Get-FileHash -LiteralPath $priorSentinel -Algorithm SHA256).Hash
+ $p=Start-Process -FilePath $setup -PassThru
+ $h=Wait-Dialog $p
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6)){throw 'Existing eligible companion setup consent failed'}
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ do {
+  Start-Sleep -Milliseconds 100
+  $h=[SetupDialogs]::Find([uint32]$p.Id)
+  if($h -ne [IntPtr]::Zero -and [SetupDialogs]::DialogText($h) -match '업데이터를 설치했습니다'){break}
+ }while($watch.Elapsed.TotalSeconds -lt 25)
+ if($h -eq [IntPtr]::Zero -or [SetupDialogs]::DialogText($h) -notmatch '업데이터를 설치했습니다' -or ![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Existing eligible companion setup did not complete'}
+ $existingEntry=Join-Path $priorRoot 'entry\Hwigoat-Next.exe'
+ $existingStatus=Run-Bounded 'existing compatible active slot through fixed companion entry' $existingEntry '--updater-status'
+ if($existingStatus.ExitCode -ne 0 -or $existingStatus.Output -notmatch '관리되는 브라우저: 1.3.1d' -or (Get-FileHash -LiteralPath $priorSentinel -Algorithm SHA256).Hash -cne $priorHash){throw 'Existing compatible profile or active version changed'}
+ $existingBrowserLaunch=Start-Process -FilePath $existingEntry -ArgumentList '--launch' -PassThru
+ $browser=$null
+ try{
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  do{
+   Start-Sleep -Milliseconds 250
+   $browser=Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith($priorRoot,[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0} | Select-Object -First 1
+  }while(!$browser -and $watch.Elapsed.TotalSeconds -lt 35)
+  if(!$browser -or !$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$existingBrowserLaunch.WaitForExit(15000) -or $existingBrowserLaunch.ExitCode -ne 0){throw 'Previously installed compatible product failed to launch/close through new fixed entry'}
+ }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
+ if((Get-FileHash -LiteralPath $priorSentinel -Algorithm SHA256).Hash -cne $priorHash){throw 'Existing user data changed'}
+ Write-Host 'PASS existing compatible signed app adopted by explicitly installed companion; retained active version/profile sentinel and native normal launch/close'
  Write-Host 'PASS unprovisioned standalone consent/entry/repair, legacy unchanged, authenticated first app enrollment, forged install/update refused, old owner receipt blocks launch, genuinely unprovisioned app launches/closes normally. Fixture only.'
 }finally{
  $env:LOCALAPPDATA=$oldLocal
