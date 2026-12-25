@@ -170,7 +170,7 @@ function Enroll-C($link,$manifest,[int]$autoChoice){
  if(![SetupDialogs]::CloseInformation($h) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Enrollment UI failed'}
 }
 function Close-NormalBrowser($entry,$root,[int]$timeout=100){
- $p=Start-Process -FilePath $entry -ArgumentList '--launch' -PassThru
+ $p=Start-Process -FilePath $entry -PassThru
  $browser=$null
  try{
   $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -213,6 +213,11 @@ try{
   $link=Join-Path $programs 'Hwigoat Updater.lnk'
   $auto=if($mode -eq 'explicit-ui'){7}else{6}
   Enroll-C $link (Join-Path $work 'test-bundle-1.3.1c\next-webview2-update.json') $auto
+  $managedLink=Join-Path $programs 'Hwigoat Browser (managed).lnk'
+  $ws=New-Object -ComObject WScript.Shell
+  $ml=$ws.CreateShortcut($managedLink)
+  if($ml.TargetPath -ine $entry -or $ml.Arguments -cne '--launch'){throw 'Managed launch shortcut does not point to exact fixed entry'}
+  $linkHash=(Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash
   $profile=Join-Path $env:LOCALAPPDATA 'HwigoatTheNext131WebView2';[void](New-Item -ItemType Directory -Path $profile -Force)
   $sentinel=Join-Path $profile 'user-data-fixture.txt';[IO.File]::WriteAllText($sentinel,'preserved profile fixture')
   $profileHash=(Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
@@ -228,13 +233,13 @@ try{
    if(![SetupDialogs]::CloseInformation($h) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Actual official update completion failed'}
   }else{
    if($before.Output -notmatch 'required-after-close'){throw 'Explicit automatic opt-in not persisted'}
-   Close-NormalBrowser $entry $root 120
+   Close-NormalBrowser $managedLink $root 120
   }
   $after=Run-Bounded 'verified newer active status' $entry '--updater-status'
   if($after.ExitCode -ne 0 -or $after.Output -notmatch '관리되는 브라우저: 1.3.1d'){throw "Expected real newer signed active version in $mode"}
   if($mode -eq 'automatic-last-close' -and $after.Output -notmatch 'required-after-close'){throw 'Automatic opt-in lost'}
-  if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $dd -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Updater pins or profile changed'}
-  Close-NormalBrowser $entry $root 120
+  if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $dd -or (Get-FileHash -LiteralPath $installedWorker -Algorithm SHA256).Hash -ine $wd -or (Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash -cne $linkHash -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Updater pins or profile changed'}
+  Close-NormalBrowser $managedLink $root 120
   if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Profile changed after later normal launch'}
   Write-Host "PASS $mode 1.3.1c fixture to signed 1.3.1d fixture via fixed installed updater entry, exact same worker/dispatcher and user profile, normal newer launch/close"
  }
