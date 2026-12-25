@@ -113,7 +113,10 @@ COMMAND = r'''    fn user_event(&mut self, _event_loop: &winit::event_loop::Acti
 
 def generate_typed(raw):
     src = generate_https(raw)
-    src = replace_once(src, "const PUBLIC_CONTROL:", Path(__file__).with_name("typed_address.rs").read_text(encoding="utf-8") + "\nconst PUBLIC_CONTROL:")
+    lab_policy = Path(__file__).with_name("lab_navigation.rs").read_text(encoding="utf-8")
+    typed_toolbar = Path(__file__).with_name("typed_address.rs").read_text(encoding="utf-8")
+    src = replace_once(src, "const PUBLIC_CONTROL:",
+                       "mod lab_navigation {\n" + lab_policy + "\n}\n" + typed_toolbar + "\nconst PUBLIC_CONTROL:")
     src = replace_once(src, """        _ => 0,
     }
 }
