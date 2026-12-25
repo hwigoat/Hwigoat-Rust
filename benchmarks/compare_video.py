@@ -215,23 +215,6 @@ exit 1
     raise RuntimeError(f"UI Automation could not confirm {action} for owned history control")
 
 
-def focus_owned_content(win, hwnd, app):
-    # Match normal native media's content-focus interaction, not injected JS.
-    import ctypes as C
-    from ctypes import wintypes as W
-    from compare import bind
-    win.focus(hwnd,app)
-    rect=W.RECT()
-    assert win.rect(hwnd,C.byref(rect))
-    user=C.WinDLL("user32")
-    cursor=bind(user,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
-    mouse=bind(user,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
-    assert win.foreground()==hwnd
-    assert cursor(rect.left+(rect.right-rect.left)//2,rect.top+(rect.bottom-rect.top)//2)
-    mouse(2,0,0,0,0);mouse(4,0,0,0,0)
-    time.sleep(.2)
-
-
 def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_history=False):
     lane = row["lane"]
     cef = lane.startswith("cef-")
@@ -245,6 +228,7 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
               "auto_update": False, "auto_release": False, "future_glass": False}
         if warm_history:
             data["history"]=[{"title":f"History retained row {i:03d}", "url":f"https://example.invalid/history/{i}"} for i in range(500)]
+            data["history"][0]["url"]=url
         profile.write_text(json.dumps(data), encoding="utf-8")
     trace = directory / "ui.log"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HWIGOAT_")}
@@ -277,11 +261,13 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
                 win.ctrl(hwnd,0x48)
                 verify_history_panel(app,hwnd,"History retained row 000")
                 row["history_panel_visible"]=True
-                verify_history_panel(app,hwnd,"웹페이지로 돌아가기",action="invoke")
-                verify_history_panel(app,hwnd,"웹페이지로 돌아가기",action="hidden")
+                # The already authenticated visible fixture row is an ordinary
+                # history navigation button. This avoids scroll-sensitive
+                # close controls and address-bar completion ambiguity entirely.
+                verify_history_panel(app,hwnd,"History retained row 000",action="invoke")
+                verify_history_panel(app,hwnd,"History retained row 000",action="hidden")
                 row["history_panel_hidden"]=True
-                focus_owned_content(win,hwnd,app)
-                win.navigate(hwnd,url)
+                win.focus(hwnd,app)
             deadline = time.monotonic() + 35
             last = 0
             while len(row["samples"]) < 6:
