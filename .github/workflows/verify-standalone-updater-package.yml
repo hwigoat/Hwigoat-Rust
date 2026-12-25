@@ -70,6 +70,14 @@ jobs:
           if($LASTEXITCODE){throw 'Pinned public bytes unavailable'}
           python ./next-update/updater_setup/preflight/extract-reviewed-public-identity.py $historic $pub
           if($LASTEXITCODE){throw 'Audited public anchor not found'}
+          $raw=Join-Path $env:RUNNER_TEMP 'historical-public-update.json'
+          $sig=Join-Path $env:RUNNER_TEMP 'historical-public-update.sig'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.7/update.json' -o $raw
+          if($LASTEXITCODE){throw 'Public legacy manifest unavailable'}
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v1.2.7/update.sig' -o $sig
+          if($LASTEXITCODE){throw 'Public legacy signature unavailable'}
+          go run ./next-update/updater_setup/preflight/verify-public-legacy-manifest.go $pub $raw $sig
+          if($LASTEXITCODE){throw 'Public legacy signature proof failed'}
           "REVIEWED_PUBLIC_FILE=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Test exact ownerless candidate native setup and status, preserve internal unsigned review
         shell: pwsh
