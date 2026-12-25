@@ -179,7 +179,17 @@ function Close-NormalBrowser($entry,$root,[int]$timeout=100){
    $browser=Get-Process -Name 'hwigoat-rust' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -and $_.MainWindowHandle -ne 0} | Select-Object -First 1
   }while(!$browser -and $watch.Elapsed.TotalSeconds -lt 35)
   if(!$browser){throw 'Actual normal browser did not launch'}
-  if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(25000) -or !$p.WaitForExit($timeout*1000) -or $p.ExitCode -ne 0){throw 'Normal close or last-close completion failed'}
+  Start-Sleep -Seconds 3
+  $browser.Refresh()
+  Write-Host "Normal browser PID=$($browser.Id) window=$($browser.MainWindowHandle) title=$($browser.MainWindowTitle)"
+  if(!$browser.CloseMainWindow()){throw 'Normal browser close request rejected'}
+  if(!$browser.WaitForExit(15000)){
+   $browser.Refresh()
+   Write-Host "Browser still closing PID=$($browser.Id) title=$($browser.MainWindowTitle); repeating ordinary close only"
+   if(!$browser.CloseMainWindow() -or !$browser.WaitForExit(45000)){throw 'Native browser refused normal close'}
+  }
+  if(!$p.WaitForExit($timeout*1000)){throw 'Fixed updater last-close did not finish'}
+  if($p.ExitCode -ne 0){throw "Fixed updater last-close exit $($p.ExitCode)"}
  }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
 }
 try{
@@ -220,6 +230,7 @@ try{
   $linkHash=(Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash
   $profile=Join-Path $env:LOCALAPPDATA 'HwigoatTheNext131WebView2';[void](New-Item -ItemType Directory -Path $profile -Force)
   $sentinel=Join-Path $profile 'user-data-fixture.txt';[IO.File]::WriteAllText($sentinel,'preserved profile fixture')
+  [IO.File]::WriteAllText((Join-Path $profile 'session.json'),'{"tabs":[{"url":"http://127.0.0.1:1/isolated","title":"Local fixture"}],"active":0}')
   $profileHash=(Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
   $before=Run-Bounded 'verified predecessor status' $entry '--updater-status'
   if($before.ExitCode -ne 0 -or $before.Output -notmatch '관리되는 브라우저: 1.3.1c'){throw 'Expected authenticated predecessor'}
