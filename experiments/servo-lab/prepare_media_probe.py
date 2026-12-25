@@ -147,22 +147,37 @@ def prepare(root):
     let proxy = event_loop.create_proxy();""")
     src = replace_once(src, "    if request.is_for_main_frame && document == 8 && method_ok && no_credentials {",
                        INTERCEPT + "    if request.is_for_main_frame && document == 8 && method_ok && no_credentials {")
+    # Read the flags and result in one evaluation. Pinned Servo invokes callbacks
+    # while holding its JavaScript evaluator RefCell mutable borrow; nested
+    # evaluate_javascript would panic before the screenshot request.
+    src = replace_once(src, "                            return (isSecureContext ? 1 : 0)",
+                       "                            const flags = (isSecureContext ? 1 : 0)")
     src = replace_once(src, "                                | (document.head && document.head.children.length > 0 ? 2048 : 0);",
         """                                | (document.head && document.head.children.length > 0 ? 2048 : 0)
-                                | (document.getElementById('hwigoat-media-result') ? 4096 : 0);""")
+                                | (document.getElementById('hwigoat-media-result') ? 4096 : 0);
+                            const marker = location.hostname === 'hwigoat-test.invalid'
+                                ? document.getElementById('hwigoat-media-result') : null;
+                            return marker ? [flags, marker.textContent || ''] : flags;""")
+    src = replace_once(src, """                            let flags = match result {
+                                Ok(embedder_traits::JSValue::Number(n)) => n as i32,
+                                _ => -1,
+                            };""", """                            let (flags, media_result) = match result {
+                                Ok(embedder_traits::JSValue::Number(n)) => (n as i32, None),
+                                Ok(embedder_traits::JSValue::Array(values)) => match values.as_slice() {
+                                    [embedder_traits::JSValue::Number(n), embedder_traits::JSValue::String(text)]
+                                        if !text.is_empty() && text.len() <= 4096 => (*n as i32, Some(text.clone())),
+                                    _ => (-1, None),
+                                },
+                                _ => (-1, None),
+                            };""")
     src = replace_once(src, "                                && (bit != 8 || flags & 128 != 0)",
         """                                && (bit != 8 || flags & 128 != 0)
-                                && (bit != 8 || !media_probe_mode() || flags & 4096 != 0)""")
+                                && (bit != 8 || !media_probe_mode() || flags & 4096 != 0 && media_result.is_some())""")
     src = replace_once(src, "                            let ready = wake.clone();",
         """                            if bit == 8 && media_probe_mode() {
-                                inspected.evaluate_javascript(
-                                    "document.getElementById('hwigoat-media-result').textContent",
-                                    move |result| {
-                                        if let Ok(embedder_traits::JSValue::String(text)) = result && text.len() <= 4096 {
-                                            println!("HWIGOAT_MEDIA_PROBE RESULT {text}");
-                                        }
-                                    },
-                                );
+                                if let Some(text) = media_result {
+                                    println!("HWIGOAT_MEDIA_PROBE RESULT {text}");
+                                }
                             }
                             let ready = wake.clone();""")
     source.write_text(src, encoding="utf-8", newline="\n")
