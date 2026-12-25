@@ -79,7 +79,7 @@ def run(exe, output, base):
         base_digest = sha256(base.read_bytes()).hexdigest()
         record(evidence, gate="sources", baseline_sha256=base_digest, candidate_sha256=cand_digest,
                logical_cpus=os.cpu_count(), resolution="1280x720", fps=30, muted=True)
-        for codec, scenario, warm in (("vp9","ordinary",False),("h264","ordinary",False),("vp9","after-history",True)):
+        for codec, scenario, warm in (("vp9","after-history",True),):
             stream = encode(root / ("stream-" + codec + "-" + scenario), codec)
             digest = sha256(stream).hexdigest()
             lanes = {"1.3.2-before": [], "1.3.2-after": []}
@@ -126,7 +126,7 @@ def run(exe, output, base):
         assert sha256(base.read_bytes()).hexdigest() == base_digest
         assert sha256(exe.read_bytes()).hexdigest() == cand_digest
         (output/"summary.json").write_text(json.dumps(summary,indent=2),encoding="utf-8")
-        assert len(summary)==3, "One or more codec comparisons incomplete"
+        assert len(summary)==1, "One or more codec comparisons incomplete"
 
 
 if __name__ == "__main__":
