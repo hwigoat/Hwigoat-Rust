@@ -11,7 +11,7 @@ import tempfile
 from windows_typed_proof import WIN_ENUM, user, title, send, wait
 
 WINDOW = "Hwigoat The Next 1.3.2 / Servo Acceptance"
-BRANCH = "refs/heads/verify/1.3.2-servo-media-capability"
+BRANCH = "refs/heads/verify/1.3.2-servo-media-capability-fixture"
 RESULT = "HWIGOAT_MEDIA_PROBE RESULT "
 PRESENTED = "HWIGOAT_TYPED_SERVO PRESENTED case=synthetic url=https://hwigoat-test.invalid/search?"
 
