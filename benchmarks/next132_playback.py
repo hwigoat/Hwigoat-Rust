@@ -325,13 +325,25 @@ def verify_media(win, exe, root, output, stream, meter):
         # Real quiet-tab pixels are confirmed below using its chosen background.
         verify_quiet_pixels(win,hwnd)
         overlay = native[0]["hwnd"]
+        # A single fixed-time 1.5-second pair may alias a repeating test pattern.
+        # Sample a bounded sequence at unequal intervals. Preserve every prior gate:
+        # same attributed overlay, active quiet-tab raster, >=12 owned sample
+        # points, >=4 distinct colors and >=3 changes in at least one pair.
         first=overlay_pattern(win,overlay)
-        time.sleep(1.5)
-        second=overlay_pattern(win,overlay)
-        common=first.keys() & second.keys()
-        change=sum(first[k] != second[k] for k in common)
-        assert len(common)>=12 and change>=3 and len(set(first.values()))>=4, (len(common),change)
-        record(output,gate="picture-in-picture-background-render", sampled_points=len(common),changed_points=change)
+        pairs=[]
+        for delay in (0.7, 1.1, 0.9, 1.4):
+            time.sleep(delay)
+            assert any(x["hwnd"]==overlay for x in overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
+            verify_quiet_pixels(win,hwnd)
+            second=overlay_pattern(win,overlay)
+            common=first.keys() & second.keys()
+            change=sum(first[k] != second[k] for k in common)
+            pairs.append(dict(sampled_points=len(common), changed_points=change, colors=len(set(first.values()))))
+            if len(common)>=12 and change>=3 and len(set(first.values()))>=4:
+                break
+        record(output,gate="picture-in-picture-background-raster-samples",pairs=pairs)
+        assert any(p["sampled_points"]>=12 and p["changed_points"]>=3 and p["colors"]>=4 for p in pairs), pairs
+        record(output,gate="picture-in-picture-background-render",**pairs[-1])
         assert any(x["hwnd"]==overlay for x in overlay_windows(win,app,hwnd,pip["width"],pip["height"]))
         select_neighbor(win, hwnd, False)
         click(win, hwnd)
