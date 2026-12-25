@@ -155,6 +155,9 @@ func InstallFixedEntry(root, source, entryDigest, workerDigest string) (string, 
 	if err := checkRoot(root); err != nil {
 		return "", err
 	}
+	guard,err:=takeLock(filepath.Join(root,".next-fixed-entry-lock"),true)
+	if err!=nil{return "",err}
+	defer guard.Close()
 	dst, err := fixedWorkerPath(root, workerDigest)
 	if err != nil {
 		return "", err
@@ -174,10 +177,14 @@ func InstallFixedEntry(root, source, entryDigest, workerDigest string) (string, 
 			return "", err
 		}
 	}
+	target := filepath.Join(root, "entry", fixedEntryExe)
+	// Check an existing entry under the setup lock before staging new worker bytes.
+	if prior,e:=openFixedExe(target,entryDigest);e==nil {
+		if e=prior.Close();e!=nil{return "",e}
+	}else if !errors.Is(e,os.ErrNotExist){return "",e}
 	if err := firstWriteFixedExe(dst, workerDigest, worker); err != nil {
 		return "", err
 	}
-	target := filepath.Join(root, "entry", fixedEntryExe)
 	if err := firstWriteFixedExe(target, entryDigest, entry); err != nil {
 		return "", err
 	}
