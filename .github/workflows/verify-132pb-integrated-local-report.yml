@@ -1,0 +1,92 @@
+name: Integrated 1.3.2 beta app regression and exact package evidence (NO RELEASE)
+on:
+  push:
+    branches: [verify/132pb-integrated-local-report]
+permissions:
+  contents: read
+jobs:
+  native-regression:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Browser-core shared profile snapshot unit model
+        working-directory: browser-core
+        run: |
+          cargo test --locked --features shared-profile-snapshots
+          if ($LASTEXITCODE -ne 0) { throw 'Shared profile core unit tests failed' }
+      - name: Build and test integrated beta including reporting and selected-folder search
+        working-directory: browser
+        run: |
+          cargo test --locked --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
+          cargo build --locked --release --features next-public-beta132
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Native UI lifecycle and Future Glass smoke
+        working-directory: browser
+        env:
+          HWIGOAT_SMOKE_FUTURE: '1'
+        run: |
+          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.2-beta
+          if (!(Select-String -Path smoke-logs/compat.log -SimpleMatch 'Transient settings rows released and restored in actual trusted WebView' -Quiet)) { throw 'No transient UI lifecycle proof' }
+          Copy-Item -LiteralPath smoke-logs -Destination future-smoke-logs -Recurse
+      - name: Real native local beta report synthetic draft and withdrawal smoke
+        working-directory: browser
+        env:
+          HWIGOAT_SMOKE_REPORT: '1'
+        run: |
+          ./tools/windows-smoke.ps1 -Exe target/release/hwigoat-rust.exe -Version 1.3.2-beta
+          if ($LASTEXITCODE -ne 0) { throw 'Beta local report smoke failed' }
+      - name: Actual beta profile and original-profile sentinel preservation
+        working-directory: browser
+        run: |
+          python -u tests/windows_next_profile.py target/release/hwigoat-rust.exe HwigoatTheNext132PublicBeta 1.3.2-beta
+          if ($LASTEXITCODE -ne 0) { throw 'Profile isolation failed' }
+      - name: Package ordinary browser and verify real relaunch and HTTPS
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'candidate'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          Get-Content -LiteralPath (Join-Path $out 'evidence/package.txt')
+          python -u browser/tests/windows_beta132_package.py $zip (Join-Path $out 'evidence/portability.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Package relaunch failed' }
+          python -u benchmarks/next132_https.py $zip (Join-Path $out 'evidence/https.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'HTTPS native regression failed' }
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator failed' }
+      - name: Native PiP and audio clock regression
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'candidate'
+          $zip=Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          $dst=Join-Path $out 'extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dst
+          $exe=Join-Path $dst 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $expected=((Get-Content -LiteralPath (Join-Path $dst 'SHA256SUMS.txt')) -split '\s+')[0]
+          if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'Wrong package'}
+          python -u benchmarks/next132_playback.py $exe (Join-Path $out 'evidence/media') media (Join-Path $env:RUNNER_TEMP 'unused-meter.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'PiP/media regression failed' }
+      - name: Preserve text evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: integrated-beta132-native-text-no-binaries
+          path: |
+            browser/future-smoke-logs/*.log
+            browser/smoke-logs/*.log
+            ${{ runner.temp }}/candidate/evidence/*.txt
+            ${{ runner.temp }}/candidate/evidence/*.jsonl
+            ${{ runner.temp }}/candidate/evidence/media/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
