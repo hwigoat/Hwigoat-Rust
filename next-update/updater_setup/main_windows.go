@@ -16,6 +16,7 @@ import (
 )
 
 var entryDigest, workerDigest string
+var initialProductTag string // nonempty only for a specifically reviewed bundled initial product
 
 func dialog(title,text string,mode uintptr) (uintptr,error) {
  t,e:=syscall.UTF16PtrFromString(title); if e!=nil{return 0,e}
@@ -81,11 +82,32 @@ try {
 } finally { if([IO.File]::Exists($tmp)) {[IO.File]::Delete($tmp)} }
 `
 
+// Only a deliberately bootstrap-built Setup offers its fixed sibling package.
+// No argument or environment variable selects a product directory. The
+// installed, pinned worker verifies the embedded exact manifest pin and original
+// product signature; user consent remains explicit and default No.
+func offerInitialProduct() error {
+ cache,e:=os.UserCacheDir();if e!=nil{return e}
+ self,e:=os.Executable();if e!=nil{return e}
+ dir:=filepath.Join(filepath.Dir(self),"initial-product")
+ if !filepath.IsAbs(dir){return errors.New("invalid initial product path")}
+ worker,guard,e:=update.OpenPinnedWorker(filepath.Join(cache,update.FixedEntryRootName),workerDigest)
+ if e!=nil{return e}
+ defer guard.Close()
+ cmd:=exec.Command(worker,"--bootstrap-initial-ui",initialProductTag,dir)
+ cmd.Dir=filepath.Dir(worker)
+ cmd.Stdout,cmd.Stderr=os.Stdout,os.Stderr
+ return cmd.Run()
+}
+
 func run(args []string) error {
  if len(args)==0 {
-  r,e:=dialog("휘고트 업데이터 설치","업데이터만 설치합니다. 기존 브라우저, 프로필, 브라우저 바로가기는 변경하지 않습니다. 계속할까요?",0x04|0x100|0x40)
+  intro:="업데이터만 설치합니다. 기존 브라우저, 프로필, 브라우저 바로가기는 변경하지 않습니다. 계속할까요?"
+  if initialProductTag!=""{intro="업데이터를 먼저 설치합니다. 포함된 서명된 초기 브라우저 설치는 다음 단계에서 별도로 확인합니다. 기존 브라우저와 데이터는 자동 변경하지 않습니다. 계속할까요?"}
+  r,e:=dialog("휘고트 업데이터 설치",intro,0x04|0x100|0x40)
   if e!=nil{return e};if r!=6{return nil}
   if e=setup();e!=nil{return e}
+  if initialProductTag!=""{return offerInitialProduct()}
   _,e=dialog("휘고트 업데이터 설치","업데이터를 설치했습니다. 시작 메뉴의 휘고트 업데이터에서 관리 연결 상태를 확인하세요. 관리되지 않는 기존 브라우저는 자동 전환되지 않습니다.",0x40)
   return e
  }
