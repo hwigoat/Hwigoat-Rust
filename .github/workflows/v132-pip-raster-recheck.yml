@@ -1,0 +1,62 @@
+name: 1.3.2 packaged native PiP raster bounded recheck (no release)
+on:
+  push:
+    branches: [verify/1.3.2-pb-pip-raster-recheck]
+    paths: ['.github/workflows/v132-pip-raster-recheck.yml', 'benchmarks/next132_playback.py']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build and package WebView2 beta
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-pb-pip-raster-recheck') { throw 'Verification branch required' }
+          Push-Location browser
+          try {
+            cargo build --locked --release --features next-public-beta132
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate build failed' }
+          } finally { Pop-Location }
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          ./browser/tools/package-beta132.ps1 -Executable './browser/target/release/hwigoat-rust.exe' -OutDirectory $out
+          $zip = Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+          $extract = Join-Path $out 'verify-extracted'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $exe = Join-Path $extract 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $expected = ((Get-Content -LiteralPath (Join-Path $extract 'SHA256SUMS.txt')) -split '\s+')[0]
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() -cne $expected) { throw 'Wrong packaged bytes' }
+          Write-Host "Candidate EXE SHA256: $expected"
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media fixture encoder failed' }
+      - name: Prove actual native PiP and background render with bounded multi-time raster samples
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'hwigoat-beta-package'
+          $exe = Join-Path $out 'verify-extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          python -u benchmarks/next132_playback.py $exe (Join-Path $out 'evidence/media') media (Join-Path $env:RUNNER_TEMP 'unused-meter.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Media gate incomplete' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -cne $before) { throw 'Packaged bytes changed' }
+      - name: Retain text evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: beta132-pip-raster-recheck-text
+          path: |
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/*.txt
+            ${{ runner.temp }}/hwigoat-beta-package/evidence/media/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
