@@ -14,16 +14,76 @@ pub struct Entry {
     pub url: String,
     pub title: String,
 }
+// The WebView2 beta shares these non-private browser-owned metadata lists
+// between its global/window/async-writer snapshots. Mutations still have
+// exclusive Vec semantics; the on-disk JSON remains a plain array. The
+// existing CEF/legacy consumers retain their original Vec type.
+#[cfg(not(feature = "shared-profile-snapshots"))]
+pub type EntryList = Vec<Entry>;
+
+#[cfg(feature = "shared-profile-snapshots")]
+#[derive(Clone, Debug, Default)]
+pub struct EntryList(std::sync::Arc<Vec<Entry>>);
+
+#[cfg(feature = "shared-profile-snapshots")]
+impl std::ops::Deref for EntryList {
+    type Target = Vec<Entry>;
+    fn deref(&self) -> &Self::Target { self.0.as_ref() }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl std::ops::DerefMut for EntryList {
+    fn deref_mut(&mut self) -> &mut Self::Target { std::sync::Arc::make_mut(&mut self.0) }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl PartialEq for EntryList {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || self.0.as_ref() == other.0.as_ref()
+    }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl Eq for EntryList {}
+#[cfg(feature = "shared-profile-snapshots")]
+impl From<Vec<Entry>> for EntryList {
+    fn from(value: Vec<Entry>) -> Self { Self(std::sync::Arc::new(value)) }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl FromIterator<Entry> for EntryList {
+    fn from_iter<T: IntoIterator<Item = Entry>>(iter: T) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl Serialize for EntryList {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl<'de> Deserialize<'de> for EntryList {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<Entry>::deserialize(deserializer).map(Into::into)
+    }
+}
+#[cfg(feature = "shared-profile-snapshots")]
+impl EntryList {
+    // Clearing an explicitly user-cleared history need not duplicate it first.
+    pub fn clear(&mut self) {
+        if self.is_empty() { return; }
+        if let Some(entries) = std::sync::Arc::get_mut(&mut self.0) { entries.clear(); }
+        else { self.0 = Default::default(); }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Saved {
     pub windows: Vec<WindowSession>,
     pub tabs: Vec<Entry>,
     pub active: usize,
-    pub bookmarks: Vec<Entry>,
-    pub history: Vec<Entry>,
+    pub bookmarks: EntryList,
+    pub history: EntryList,
     pub light: bool,
-    pub shortcuts: Vec<Entry>,
+    pub shortcuts: EntryList,
     pub memory_saver: bool,
     pub auto_release: bool,
     pub release_minutes: u64,
@@ -38,10 +98,10 @@ impl Default for Saved {
             windows: vec![],
             tabs: vec![],
             active: 0,
-            bookmarks: vec![],
-            history: vec![],
+            bookmarks: Default::default(),
+            history: Default::default(),
             light: false,
-            shortcuts: vec![],
+            shortcuts: Default::default(),
             memory_saver: true,
             auto_release: false,
             release_minutes: 10,
@@ -75,6 +135,10 @@ pub fn durable_entry(e: &Entry) -> Option<Entry> {
 }
 pub fn sanitize_saved(s: &mut Saved) {
     for entries in [&mut s.history, &mut s.bookmarks, &mut s.shortcuts] {
+        // The writer is a read-mostly clone; do not detach a shared list just
+        // to retain every element. This does not skip any URL/privacy check.
+        if cfg!(feature = "shared-profile-snapshots")
+            && entries.iter().all(|e| allowed(&e.url) && !sensitive_url(&e.url)) { continue; }
         entries.retain(|e| allowed(&e.url) && !sensitive_url(&e.url));
     }
     s.tabs = s.tabs.iter().filter_map(durable_entry).collect();
