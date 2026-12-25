@@ -194,10 +194,10 @@ function Close-NormalBrowser($entry,$root,[int]$timeout=100){
 }
 try{
  $older=Join-Path $work 'old.exe'
- Copy-Item -LiteralPath $PredecessorRuntime -Destination $older
- $newInput=Resolve-Path 'fixture-inputs/hwigoat-rust.exe'
- if((Get-FileHash -LiteralPath $newInput -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Unexpected exact newer fixture'}
- $newer=Join-Path $work 'new.exe';Copy-Item -LiteralPath $newInput -Destination $newer
+ $initial=Resolve-Path 'fixture-inputs/hwigoat-rust.exe'
+ if((Get-FileHash -LiteralPath $initial -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Unexpected exact 1.3.1d bootstrap runtime'}
+ Copy-Item -LiteralPath $initial -Destination $older
+ $newer=Join-Path $work 'new.exe';Copy-Item -LiteralPath $SuccessorRuntime -Destination $newer
  $env:HWIGOAT_STANDALONE_FIXTURE_ROOT=Join-Path $work 'fixed-signed-feed'
  $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1d' $older '1.3.1e' $newer
  Native 'Ephemeral product signed predecessor/newer and channel control fixture'
