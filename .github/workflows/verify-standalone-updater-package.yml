@@ -42,3 +42,43 @@ jobs:
           ./next-update/test-fixtures/verify-standalone-updater.ps1
           if ($LASTEXITCODE) {throw 'Standalone native fixture failed'}
           exit 0
+
+  exact-public-anchor-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Review exact published public anchor without key-generation or secret access
+        shell: pwsh
+        run: |
+          $historic=Join-Path $env:RUNNER_TEMP 'historical-reviewed-setup.exe'
+          $pub=Join-Path $env:RUNNER_TEMP 'reviewed-product-public.b64'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $historic
+          if($LASTEXITCODE){throw 'Pinned public bytes unavailable'}
+          python ./next-update/updater_setup/preflight/extract-reviewed-public-identity.py $historic $pub
+          if($LASTEXITCODE){throw 'Audited public anchor not found'}
+          "REVIEWED_PUBLIC_FILE=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Test exact ownerless candidate native setup and status, preserve internal unsigned review
+        shell: pwsh
+        run: |
+          ./next-update/test-fixtures/verify-standalone-updater.ps1 -ReviewedProductPublicFile $env:REVIEWED_PUBLIC_FILE -UnsignedCandidateOutput (Join-Path $env:RUNNER_TEMP 'unsigned-ownerless-candidate')
+          if($LASTEXITCODE){throw 'Exact audited public candidate verification failed'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: INTERNAL-UNSIGNED-OWNERLESS-UPDATER-NOT-FOR-DISTRIBUTION
+          path: ${{ runner.temp }}/unsigned-ownerless-candidate
+          if-no-files-found: error
+          retention-days: 7
