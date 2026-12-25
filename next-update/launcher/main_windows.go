@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -66,6 +67,10 @@ func readBounded(p string, limit int64) ([]byte, error) {
 }
 
 func installBundle(ctx context.Context, i *update.Installer, first bool, tag, dir string, key ed25519.PublicKey) error {
+ return installBundlePinned(ctx,i,first,tag,dir,key,"")
+}
+
+func installBundlePinned(ctx context.Context, i *update.Installer, first bool, tag, dir string, key ed25519.PublicKey, pin string) error {
 	if !tagPattern.MatchString(tag) || !filepath.IsAbs(dir) {
 		return errors.New("expected a canonical stable version and an absolute bundle directory")
 	}
@@ -80,6 +85,7 @@ func installBundle(ctx context.Context, i *update.Installer, first bool, tag, di
 		if err != nil {
 			return nil, nil, err
 		}
+		if pin!="" && fmt.Sprintf("%x",sha256.Sum256(raw))!=pin {return nil,nil,errors.New("initial bundle manifest pin mismatch")}
 		sig, err := readBounded(filepath.Join(dir, "next-webview2-update.sig"), 88)
 		return raw, sig, err
 	}
@@ -390,6 +396,8 @@ func run(args []string) error {
 	ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt)
 	defer cancel()
 	switch {
+	case len(args)==3 && args[0]=="--bootstrap-initial-ui":
+		return bootstrapInitialInterface(ctx,i,k,args[1],args[2])
 	case len(args)==1 && args[0]=="--setup-package":
 		return installPackage(ctx,i,root,k)
 	case len(args)==3 && args[0]=="--setup-ui":
