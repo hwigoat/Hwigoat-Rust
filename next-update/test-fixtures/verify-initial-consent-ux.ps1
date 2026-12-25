@@ -250,8 +250,15 @@ try{
  try{
   [IO.File]::AppendAllText($manifest,' ')
   $p=Start-Bootstrap $setup
-  $h=Wait-Dialog $p 40
-  if([SetupDialogs]::DialogText($h) -notmatch '설치하지 못했습니다' -or ![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -eq 0){throw 'Tampered initial pin not rejected by actual Setup'}
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  do{
+   Start-Sleep -Milliseconds 150
+   $p.Refresh()
+   if($p.HasExited){throw "Tampered Setup exited before expected error acknowledgement: $($p.ExitCode)"}
+   $h=[SetupDialogs]::Find([uint32]$p.Id)
+   if($h -ne [IntPtr]::Zero -and [SetupDialogs]::DialogText($h) -match '설치하지 못했습니다'){break}
+  }while($watch.Elapsed.TotalSeconds -lt 40)
+  if($h -eq [IntPtr]::Zero -or [SetupDialogs]::DialogText($h) -notmatch '설치하지 못했습니다' -or ![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -eq 0){throw 'Tampered initial pin not rejected by actual Setup'}
  }finally{[IO.File]::WriteAllBytes($manifest,$original)}
  $status=Run-Bounded 'tampered initial product' $entry '--updater-status'
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저 없음' -or (Get-FileHash -LiteralPath $session -Algorithm SHA256).Hash -cne $sessionHash){throw 'Tampered bundle changed prior state'}
