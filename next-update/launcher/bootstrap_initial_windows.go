@@ -51,12 +51,26 @@ func checkInitialProductDir(tag,dir string)error{
 
 func bootstrapInitialInterface(ctx context.Context,i *update.Installer,k ed25519.PublicKey,tag,dir string)error{
  if initialProductTag==""||initialManifestDigest==""||tag!=initialProductTag{return errors.New("initial product enrollment not provisioned")}
+ // Missing owner authority must never reinterpret a stale or damaged local
+ // enrollment receipt as an unprovisioned installation. Preserve it verbatim.
+ if ownerPolicyKey=="" {
+  present,err:=i.HasAppMaintenanceReceipt();if err!=nil{return err}
+  if present{return errors.New("기존 운영 정책 권한 복구 필요. 기존 등록 기록을 변경하지 않았습니다.")}
+ }else if maintenanceAuthority()==nil{return errors.New("운영 정책 공개 키 검증 실패. 기존 데이터와 등록 기록을 유지합니다.")}
  if l,e:=i.OpenActive();e==nil {
   active:=l.Version()
   if e=l.Close();e!=nil{return e}
-  // A repeat setup must not reinstall, downgrade, or change auto choice.
+  // The active pointer may have been committed before an interrupted
+  // initial auto-choice. Ask only when the receipt is truly absent on a
+  // healthy verified install. Invalid receipts fail closed and are retained.
+  pending,e:=i.FirstRunPolicyPending();if e!=nil{return e}
+  if pending{
+   if e=chooseUpdates(i,true);e!=nil{return e}
+  }
   if e=ensureCompanionManagedLink(ctx,i);e!=nil{return e}
-  _,e=showDialog(titleStandaloneUpdater,fmt.Sprintf("업데이터를 설치했습니다. 이미 관리 중인 브라우저 %s을(를) 유지합니다. 기존 업데이트 설정은 변경하지 않았습니다.",active),msgOK|iconInformation)
+  text:=fmt.Sprintf("업데이터를 설치했습니다. 이미 관리 중인 브라우저 %s을(를) 유지합니다. 기존 업데이트 설정은 변경하지 않았습니다.",active)
+  if pending{text=fmt.Sprintf("업데이터를 설치했습니다. 이미 관리 중인 브라우저 %s을(를) 유지하고 미완료 업데이트 선택을 마쳤습니다.",active)}
+  _,e=showDialog(titleStandaloneUpdater,text,msgOK|iconInformation)
   return e
  }
  if err:=checkInitialProductDir(tag,dir);err!=nil{return err}
