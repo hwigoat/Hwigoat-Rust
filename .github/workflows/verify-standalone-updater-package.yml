@@ -34,7 +34,7 @@ jobs:
         shell: pwsh
         run: |
 
-          go test ./next-update -run 'TestAppMaintenanceBoundaries|TestActualAppPolicyFeedAndConsent|TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose' -v
+          go test ./next-update -run 'TestStandaloneEntryRejectsForeignBeforeWorkerWrite|TestAppMaintenanceBoundaries|TestActualAppPolicyFeedAndConsent|TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose' -v
           if ($LASTEXITCODE) {throw 'Signed app-only policy fixtures failed'}
       - name: Prove unprovisioned ownerless standalone install, product security and prior enrollment launch protection
         shell: pwsh
