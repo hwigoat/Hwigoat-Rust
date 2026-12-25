@@ -181,7 +181,7 @@ mod tests{
     use super::*;
     #[test] fn host_prefix_and_title_suggestions(){
         let mut s=Saved::default();
-        s.history=vec![Entry{url:"https://www.youtube.com/watch?v=abc".into(),title:"Music".into()},Entry{url:"https://example.com/".into(),title:"Example".into()},Entry{url:"https://accounts.google.com/".into(),title:"Google login".into()}];
+        s.history=vec![Entry{url:"https://www.youtube.com/watch?v=abc".into(),title:"Music".into()},Entry{url:"https://example.com/".into(),title:"Example".into()},Entry{url:"https://accounts.google.com/".into(),title:"Google login".into()}].into();
         let rows=suggest(&s,"y");
         assert_eq!(rows[0].url,"https://www.youtube.com/");
         assert_eq!(rows[0].completion,"youtube.com");
