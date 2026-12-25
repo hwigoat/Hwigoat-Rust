@@ -1,7 +1,7 @@
 name: Isolated Servo developer launch UX (no release)
 on:
   push:
-    branches: ['verify/1.3.2-servo-launch-ux']
+    branches: ['verify/1.3.2-servo-launch-ux-inline']
 permissions:
   contents: read
 jobs:
@@ -79,7 +79,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-launch-ux') { throw 'Verification branch required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-launch-ux-inline') { throw 'Verification branch required' }
           $isolated = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('servo-proof-' + [guid]::NewGuid()))).FullName
           $bin = (New-Item -ItemType Directory -Path (Join-Path $isolated 'bin')).FullName
           foreach ($file in @('winit_minimal.exe','libEGL.dll','libGLESv2.dll')) {
@@ -133,6 +133,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: servo-developer-launch-evidence
+          name: servo-developer-launch-inline-evidence
           path: servo-typed-evidence/
           if-no-files-found: ignore
