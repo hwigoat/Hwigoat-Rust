@@ -5,7 +5,7 @@ use std::{
     fs, io,
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Condvar, Mutex, MutexGuard,
     },
 };
@@ -71,6 +71,7 @@ struct State {
 #[derive(Default)]
 struct Shared {
     stopped: AtomicBool,
+    revision: AtomicU64,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -80,6 +81,9 @@ impl Shared {
     }
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
+    }
+    fn superseded(&self, revision: u64) -> bool {
+        self.stopped() || self.revision.load(Ordering::Relaxed) != revision
     }
 }
 
@@ -110,6 +114,7 @@ impl FileSearch {
             return;
         }
         state.revision = state.revision.wrapping_add(1);
+        self.shared.revision.store(state.revision, Ordering::Relaxed);
         state.request = Request {
             text: text.chars().take(128).collect(),
             folder,
@@ -256,8 +261,13 @@ struct Entry {
     native: OsString,
     parent: Option<usize>,
     end: usize, // DFS subtree endpoint (exclusive)
-    folded_name: String,
-    folded_relative: String,
+    // Identical lowercase strings borrow the original display string.
+    folded_name: Option<String>,
+    folded_relative: Option<String>,
+}
+impl Entry {
+    fn folded_name(&self) -> &str { self.folded_name.as_deref().unwrap_or(&self.row.name) }
+    fn folded_relative(&self) -> &str { self.folded_relative.as_deref().unwrap_or(&self.row.relative) }
 }
 #[derive(Default)]
 struct Index {
@@ -320,6 +330,10 @@ impl Index {
             self.bytes += added_bytes;
             let id = self.entries.len();
             let folder = metadata.is_dir();
+            // Preserve the existing logical text cap and enumeration scope.
+            // Retain a separate normalized allocation only if bytes differ.
+            let folded_name = (folded_name != name).then_some(folded_name);
+            let folded_relative = (folded_relative != relative).then_some(folded_relative);
             self.entries.push(Entry {
                 row: SearchRow { id, name, relative: relative.clone(), folder },
                 native, parent, end: id + 1, folded_name, folded_relative,
@@ -354,7 +368,7 @@ impl Index {
         names.into_iter().rev().collect()
     }
 
-    fn search(&self, request: &Request, stop: &AtomicBool) -> Published {
+    fn search(&self, request: &Request, shared: &Shared, revision: u64) -> Option<Published> {
         let folder = request.folder.filter(|id| self.entries.get(*id).is_some_and(|entry| entry.row.folder));
         let (start, end, parent, folder_name) = if let Some(id) = folder {
             let dir = &self.entries[id];
@@ -369,8 +383,8 @@ impl Index {
         if text.is_empty() {
             let mut cursor = start;
             while cursor < end {
-                if matches & 255 == 0 && stop.load(Ordering::Relaxed) {
-                    break;
+                if matches & 255 == 0 && shared.superseded(revision) {
+                    return None;
                 }
                 let entry = &self.entries[cursor];
                 debug_assert_eq!(entry.parent, folder);
@@ -391,19 +405,19 @@ impl Index {
             }
         } else {
             for (offset, entry) in self.entries[start..end].iter().enumerate() {
-                if offset & 255 == 0 && stop.load(Ordering::Relaxed) {
-                    break;
+                if offset & 255 == 0 && shared.superseded(revision) {
+                    return None;
                 }
-                let rank = if entry.folded_name == text
-                    || (!entry.row.folder && entry.folded_name.rsplit_once('.')
+                let rank = if entry.folded_name() == text
+                    || (!entry.row.folder && entry.folded_name().rsplit_once('.')
                         .is_some_and(|(stem, _)| stem == text))
                 {
                     0
-                } else if entry.folded_name.starts_with(&text) {
+                } else if entry.folded_name().starts_with(&text) {
                     1
-                } else if words.iter().all(|word| entry.folded_name.contains(word)) {
+                } else if words.iter().all(|word| entry.folded_name().contains(word)) {
                     2
-                } else if words.iter().all(|word| entry.folded_relative.contains(word)) {
+                } else if words.iter().all(|word| entry.folded_relative().contains(word)) {
                     3
                 } else {
                     continue;
@@ -414,9 +428,10 @@ impl Index {
                 }
             }
         }
+        if shared.superseded(revision) { return None; }
         for rank in &mut ranks {
-            rank.sort_unstable_by(|a, b| a.folded_name.cmp(&b.folded_name)
-                .then_with(|| a.folded_relative.cmp(&b.folded_relative)));
+            rank.sort_unstable_by(|a, b| a.folded_name().cmp(b.folded_name())
+                .then_with(|| a.folded_relative().cmp(b.folded_relative())));
         }
         let rows: Vec<_> = ranks.into_iter().flatten().take(MAX_RESULTS)
             .map(|entry| entry.row.clone()).collect();
@@ -425,10 +440,10 @@ impl Index {
             let dir = if row.folder { Some(row.id) } else { entry.parent };
             (row.id, self.native_relative(dir))
         }).collect();
-        Published { paths, page: SearchPage {
+        Some(Published { paths, page: SearchPage {
             rows, indexed: self.entries.len(), matches, partial: self.partial,
             folder, parent, folder_name,
-        } }
+        } })
     }
 }
 
@@ -459,14 +474,16 @@ fn index_task(root: PathBuf, shared: &Shared, wake: &(dyn Fn() + Send + Sync)) {
             if shared.stopped() { return; }
             (state.revision, state.request.clone())
         };
-        let page = index.search(&request, &shared.stopped);
+        let page = index.search(&request, shared, revision);
         let mut state = shared.lock();
         if shared.stopped() { return; }
         last_seen = Some(revision);
         if state.revision == revision {
-            state.shown = Some(page);
-            drop(state);
-            wake();
+            if let Some(page) = page {
+                state.shown = Some(page);
+                drop(state);
+                wake();
+            }
         }
     }
 }
@@ -510,7 +527,7 @@ mod tests {
         let (pending, value) = search.poll_changed(Some(indexing)).unwrap();
         assert_eq!(value, SearchPoll::Pending);
         let index = Index::default();
-        search.shared.lock().shown = Some(index.search(&Request::default(), &search.shared.stopped));
+        search.shared.lock().shown = index.search(&Request::default(), &search.shared, search.shared.revision.load(Ordering::Relaxed));
         let (ready, value) = search.poll_changed(Some(pending)).unwrap();
         assert!(matches!(value, SearchPoll::Ready(_)));
         assert!(search.poll_changed(Some(ready)).is_none());
@@ -518,7 +535,7 @@ mod tests {
         assert_eq!(search.poll_changed(None), Some((ready, value)));
         // Even if the next request gives the same rows, its reply is distinct.
         search.query("");
-        search.shared.lock().shown = Some(index.search(&Request::default(), &search.shared.stopped));
+        search.shared.lock().shown = index.search(&Request::default(), &search.shared, search.shared.revision.load(Ordering::Relaxed));
         let (latest, value) = search.poll_changed(Some(ready)).unwrap();
         assert!(matches!(value, SearchPoll::Ready(_)));
         search.shared.lock().failed = true;
