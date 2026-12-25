@@ -1,0 +1,55 @@
+name: Actual installed updater explicit and automatic last-close transition (DISPOSABLE FIXTURE ONLY)
+on:
+  push:
+    branches: [verify/standalone-updater-full-transition-fixture]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-transition:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: UNSIGNED-131d-first-stage-signing-inputs-NOT-FOR-DISTRIBUTION
+          run-id: 51541991024
+          github-token: ${{ github.token }}
+          path: fixture-inputs
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build launcher-compatible predecessor fixture only (not public 1.3.1c)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Push-Location browser
+          try{
+            $raw=Get-Content 'src/main.rs' -Raw
+            if(!$raw.Contains('const RELEASE_DISPLAY: &str = "1.3.1d";')){throw 'Unexpected candidate version'}
+            $raw.Replace('const RELEASE_DISPLAY: &str = "1.3.1d";','const RELEASE_DISPLAY: &str = "1.3.1c";') | Set-Content 'src/main.rs' -Encoding utf8NoBOM
+            foreach($p in @('Cargo.toml','Cargo.lock')){
+              $raw=Get-Content $p -Raw
+              if(!$raw.Contains('version = "1.3.1-d"')){throw "Unexpected version in $p"}
+              $raw.Replace('version = "1.3.1-d"','version = "1.3.1-c"') | Set-Content $p -Encoding utf8NoBOM
+            }
+            cargo build --locked --release --features next-webview2
+            if($LASTEXITCODE){throw 'Predecessor fixture build failed'}
+            $old=Join-Path $env:RUNNER_TEMP 'old-compatible-fixture.exe'
+            Copy-Item 'target/release/hwigoat-rust.exe' $old
+            "PREDECESSOR_RUNTIME=$old" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }finally{Pop-Location}
+      - name: Actual GUI explicit signed update and automatic opted-in last-close transition
+        shell: pwsh
+        run: |
+          ./next-update/test-fixtures/verify-standalone-updater.ps1 -PredecessorRuntime $env:PREDECESSOR_RUNTIME
+          if($LASTEXITCODE){throw 'Actual full transition fixture failed'}
+          exit 0
