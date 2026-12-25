@@ -1,4 +1,4 @@
-param()
+param([string]$ReviewedProductPublicFile,[string]$UnsignedCandidateOutput)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') {throw 'Disposable hosted Windows fixture only'}
@@ -113,6 +113,14 @@ function Run-Bounded([string]$label,[string]$path,[string]$argumentsText,[int]$m
  }finally{if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
 }
 try {
+ if($ReviewedProductPublicFile){
+  if(!$UnsignedCandidateOutput){throw 'Public-key verification requires explicit internal candidate output'}
+  $product=(Get-Content -LiteralPath $ReviewedProductPublicFile -Raw).Trim()
+  if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid reviewed public product key'}
+  $rawKey=[Convert]::FromBase64String($product)
+  $keyHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($rawKey)).ToLowerInvariant()
+  if($keyHash -cne '3e91ad3eb28e20a9328cd6ec6ef3b784dbdf0d20647e88452c16c7954cdd073e'){throw 'Public anchor mismatch'}
+ } else {
  $input=Resolve-Path 'fixture-inputs/hwigoat-rust.exe'
  if ((Get-FileHash -LiteralPath $input -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Wrong isolated compatible test runtime'}
  Copy-Item -LiteralPath $input -Destination (Join-Path $work 'hwigoat-rust.exe')
@@ -120,6 +128,7 @@ try {
  $product=go run ./next-update/test-fixtures/sign-local.go '1.3.1c' $runtime '1.3.1d' $runtime
  Native 'Generate disposable product fixture key'
  if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid fixture product key'}
+ }
  $bundle=Join-Path $package 'bundle'
  [void](New-Item -ItemType Directory -Path $bundle)
  $worker=Join-Path $bundle 'worker.exe'
@@ -193,6 +202,18 @@ try {
  }finally{[IO.File]::WriteAllBytes($installedWorker,$orig)}
  $repair=Run-Bounded 'exact standalone repair' $setup '--install-updater-only'
  if($repair.ExitCode -ne 0){throw 'Exact standalone repair failed'}
+ if($ReviewedProductPublicFile){
+  # Exact real-public-key candidate exits before any fixture-signed app enrollment.
+  if(Test-Path -LiteralPath $UnsignedCandidateOutput){throw 'Candidate output already occupied'}
+  [void](New-Item -ItemType Directory -Path $UnsignedCandidateOutput)
+  Copy-Item -LiteralPath $setup -Destination (Join-Path $UnsignedCandidateOutput 'Hwigoat-Updater-Setup.exe')
+  Copy-Item -LiteralPath $bundle -Destination $UnsignedCandidateOutput -Recurse
+  $inv=@{}
+  foreach($p in @('Hwigoat-Updater-Setup.exe','bundle/dispatcher.exe','bundle/worker.exe')){$inv[$p]=(Get-FileHash -LiteralPath (Join-Path $UnsignedCandidateOutput $p) -Algorithm SHA256).Hash.ToLowerInvariant()}
+  [IO.File]::WriteAllText((Join-Path $UnsignedCandidateOutput 'INTERNAL-UNSIGNED-REVIEW.json'),(@{source_commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;product_public_sha256=$keyHash;owner_policy='not provisioned';authenticode='NOT SIGNED - NOT FOR DISTRIBUTION';executable_sha256=$inv}|ConvertTo-Json -Depth 6))
+  Write-Host 'PASS exact audited production-public-key candidate native setup, pinned status shortcut, tamper refusal, repair, unmanaged data unchanged. Unsigned internal review only.'
+  return
+ }
  # Separate explicit compatible-app enrollment; never performed by standalone Setup.
  $dBundle=Join-Path $work 'test-bundle-1.3.1d'
  $sigPath=Join-Path $dBundle 'next-webview2-update.sig'
