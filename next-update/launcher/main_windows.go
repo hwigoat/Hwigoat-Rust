@@ -311,7 +311,13 @@ func maintenanceAuthority() ed25519.PublicKey {
 }
 func checkLaunchMaintenance(ctx context.Context,i *update.Installer)error{
  key:=maintenanceAuthority()
- if key==nil{return nil} // never silently substitute product signing or input key
+ if key==nil{
+  if ownerPolicyKey!=""{return errors.New("설치된 운영 정책 권한이 유효하지 않습니다. 사용자 데이터는 변경하지 않았습니다.")}
+  enrolled,e:=i.HasAppMaintenanceReceipt()
+  if e!=nil{return e}
+  if enrolled{return errors.New("기존 운영 정책 연결을 확인할 수 없습니다. 등록된 권한의 복구가 필요합니다.")}
+  return nil // deliberately unprovisioned; normal product-signed updater remains independent
+ }
  l,err:=i.OpenActive()
  if err!=nil{return err}
  version:=l.Version()
@@ -461,7 +467,11 @@ func run(args []string) error {
 			managed="관리되는 브라우저: "+l.Version()
 			if err=l.Close();err!=nil{return err}
 		}
-		trust:="운영 정책 공개 키 미설정"
+		trust:="원격 운영 정책 미연결 (일반 서명 업데이트만 지원)"
+		if ownerPolicyKey=="" {
+			present,e:=i.HasAppMaintenanceReceipt();if e!=nil{return e}
+			if present{trust="기존 운영 정책 권한 복구 필요 (실행 보호 중)"}
+		} else if maintenanceAuthority()==nil {trust="운영 정책 공개 키 검증 실패 (실행 보호 중)"}
 		if owner:=maintenanceAuthority();len(owner)==ed25519.PublicKeySize && !bytes.Equal(owner,k) {
 			trust="운영 정책 공개 키 설정됨 (실시간 연결 미확인)"
 		}
