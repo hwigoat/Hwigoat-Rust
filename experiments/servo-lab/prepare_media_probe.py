@@ -1,0 +1,160 @@
+"""Generate silent synthetic media and extend the guarded Windows lab only."""
+from pathlib import Path
+import hashlib
+import shutil
+import struct
+import subprocess
+import sys
+
+from prepare import replace_once
+
+RUST = r'''
+fn media_probe_mode() -> bool {
+    MODE.load(Ordering::Relaxed) == 1 &&
+        std::env::args_os().any(|arg| arg == "--ci-media-capability-probe")
+}
+
+fn media_probe_asset(url: &Url) -> Option<(&'static [u8], &'static str)> {
+    match url.as_str() {
+        "https://hwigoat-test.invalid/media/direct.webm" => Some((include_bytes!("hwigoat-direct.webm"), "video/webm")),
+        "https://hwigoat-test.invalid/media/direct.mp4" => Some((include_bytes!("hwigoat-direct.mp4"), "video/mp4")),
+        "https://hwigoat-test.invalid/media/init.mp4" => Some((include_bytes!("hwigoat-init.mp4"), "video/mp4")),
+        "https://hwigoat-test.invalid/media/segment.mp4" => Some((include_bytes!("hwigoat-segment.mp4"), "video/mp4")),
+        _ => None,
+    }
+}
+
+fn media_probe_range(raw: &str, len: usize) -> Option<(usize, usize)> {
+    let rest = raw.strip_prefix("bytes=")?;
+    let (a, b) = rest.split_once('-')?;
+    if a.is_empty() {
+        let suffix = b.parse::<usize>().ok()?;
+        if suffix == 0 { return None; }
+        return Some((len.saturating_sub(suffix), len - 1));
+    }
+    let start = a.parse::<usize>().ok()?;
+    let end = if b.is_empty() { len - 1 } else { b.parse::<usize>().ok()?.min(len - 1) };
+    (start <= end && end < len).then_some((start, end))
+}
+'''
+INTERCEPT = r'''    // A separate, fixed, in-memory media fixture in dedicated test mode. Never add
+    // the synthetic origin to the network/transport allowlist.
+    if media_probe_mode() && !request.is_for_main_frame && method_ok && no_credentials {
+        if let Some((bytes, mime)) = media_probe_asset(&url) {
+            let mut response = embedder_traits::WebResourceResponse::new(url.clone());
+            let range = request.headers.get("range");
+            let (start, end) = if let Some(value) = range {
+                let Some(pair) = value.to_str().ok().and_then(|raw| media_probe_range(raw, bytes.len())) else {
+                    load.intercept(response).cancel();
+                    return;
+                };
+                response.status_code = 206u16.try_into().unwrap();
+                response.status_message = b"Partial Content".to_vec();
+                response.headers.insert("content-range", format!("bytes {}-{}/{}", pair.0, pair.1, bytes.len()).parse().unwrap());
+                pair
+            } else { (0, bytes.len() - 1) };
+            response.headers.insert("content-type", mime.parse().unwrap());
+            response.headers.insert("accept-ranges", "bytes".parse().unwrap());
+            response.headers.insert("content-length", (end-start+1).to_string().parse().unwrap());
+            let head = request.method.as_str() == "HEAD";
+            let partial = range.is_some();
+            let mut intercepted = load.intercept(response);
+            if !head { intercepted.send_body_data(bytes[start..=end].to_vec()); }
+            intercepted.finish();
+            println!("HWIGOAT_MEDIA_PROBE LOCAL_ASSET path={} partial={}", url.path(), partial);
+            return;
+        }
+    }
+    if media_probe_mode() && request.is_for_main_frame && document == 8 && method_ok && no_credentials {
+        let mut response = embedder_traits::WebResourceResponse::new(url);
+        response.headers.insert("content-type", "text/html; charset=utf-8".parse().unwrap());
+        response.headers.insert("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self'".parse().unwrap());
+        let mut intercepted = load.intercept(response);
+        intercepted.send_body_data(include_bytes!("hwigoat-media-probe.html").to_vec());
+        intercepted.finish();
+        GUARDED.fetch_or(8, Ordering::Relaxed);
+        println!("HWIGOAT_MEDIA_PROBE SYNTHETIC_FIXTURE_NO_NETWORK");
+        return;
+    }
+'''
+
+def generated_clip(out, codec, args):
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+               "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=12",
+               "-t", "2.5", "-an", "-c:v", codec, *args, str(out)]
+    subprocess.run(command, check=True, timeout=30)
+    if not 100 < out.stat().st_size < 2_000_000:
+        raise RuntimeError(f"invalid generated fixture size: {out.name}")
+    print(f"HWIGOAT_MEDIA_FIXTURE {out.name} sha256={hashlib.sha256(out.read_bytes()).hexdigest()} bytes={out.stat().st_size}")
+
+def split_mp4(source, init, segment):
+    data = source.read_bytes()
+    offset = 0
+    boxes = []
+    while offset < len(data):
+        if offset + 8 > len(data):
+            raise RuntimeError("truncated MP4 header")
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        if size < 8 or offset + size > len(data):
+            raise RuntimeError("unexpected MP4 box length")
+        boxes.append((kind, offset))
+        offset += size
+    marker = next(start for kind, start in boxes if kind == b"moof")
+    assert any(kind == b"moov" and start < marker for kind, start in boxes)
+    assert any(kind == b"mdat" and start > marker for kind, start in boxes)
+    tail = next((start for kind, start in boxes if kind == b"mfra" and start > marker), len(data))
+    init.write_bytes(data[:marker])
+    segment.write_bytes(data[marker:tail])
+    print("HWIGOAT_MEDIA_FIXTURE init/media MP4 boundaries verified")
+
+def prepare(root):
+    directory = root / "components/servo/examples"
+    source = directory / "winit_minimal.rs"
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("Synthetic media generation unavailable: FFmpeg missing")
+    generated_clip(directory / "hwigoat-direct.webm", "libvpx", ["-b:v", "160k"])
+    h264 = ["-pix_fmt", "yuv420p", "-profile:v", "baseline", "-level", "3.0", "-g", "12", "-threads", "1"]
+    generated_clip(directory / "hwigoat-direct.mp4", "libx264", [*h264, "-movflags", "+faststart"])
+    fragmented = directory / "hwigoat-fragmented.mp4"
+    generated_clip(fragmented, "libx264", [*h264, "-movflags", "+frag_keyframe+empty_moov+default_base_moof"])
+    split_mp4(fragmented, directory / "hwigoat-init.mp4", directory / "hwigoat-segment.mp4")
+    def avc_codec(path):
+        data = path.read_bytes()
+        i = data.index(b"avcC")
+        assert data[i+4] == 1
+        return "avc1." + data[i+5:i+8].hex().upper()
+    codec = avc_codec(directory / "hwigoat-init.mp4")
+    assert codec == avc_codec(directory / "hwigoat-direct.mp4")
+    print(f"HWIGOAT_MEDIA_FIXTURE actual_h264_codec={codec}")
+    html = Path(__file__).with_name("media_probe.html").read_text(encoding="utf-8")
+    (directory / "hwigoat-media-probe.html").write_text(html.replace("__HWIGOAT_AVC_CODEC__", codec), encoding="utf-8", newline="\n")
+    src = source.read_text(encoding="utf-8")
+    src = replace_once(src, "fn main() ->", RUST + "\nfn main() ->")
+    src = replace_once(src, "    let proxy = event_loop.create_proxy();", """    if media_probe_mode() {
+        println!("HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER={}", cfg!(feature = "media-gstreamer"));
+    }
+    let proxy = event_loop.create_proxy();""")
+    src = replace_once(src, "    if request.is_for_main_frame && document == 8 && method_ok && no_credentials {",
+                       INTERCEPT + "    if request.is_for_main_frame && document == 8 && method_ok && no_credentials {")
+    src = replace_once(src, "                                | (document.head && document.head.children.length > 0 ? 2048 : 0);",
+        """                                | (document.head && document.head.children.length > 0 ? 2048 : 0)
+                                | (document.getElementById('hwigoat-media-result') ? 4096 : 0);""")
+    src = replace_once(src, "                                && (bit != 8 || flags & 128 != 0)",
+        """                                && (bit != 8 || flags & 128 != 0)
+                                && (bit != 8 || !media_probe_mode() || flags & 4096 != 0)""")
+    src = replace_once(src, "                            let ready = wake.clone();",
+        """                            if bit == 8 && media_probe_mode() {
+                                inspected.evaluate_javascript(
+                                    "document.getElementById('hwigoat-media-result').textContent",
+                                    move |result| {
+                                        if let Ok(embedder_traits::JSValue::String(text)) = result && text.len() <= 4096 {
+                                            println!("HWIGOAT_MEDIA_PROBE RESULT {text}");
+                                        }
+                                    },
+                                );
+                            }
+                            let ready = wake.clone();""")
+    source.write_text(src, encoding="utf-8", newline="\n")
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]).resolve(strict=True))
