@@ -267,6 +267,20 @@ try {
  $h=Wait-ExpectedDialog $ui '서명된 제품 설치 확인 완료'
  if(![SetupDialogs]::CloseInformation($h) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Actual signed enrollment UI did not complete'}
  Write-Host 'PASS actual Start Menu updater picker, verified product enrollment and explicit automatic setting'
+ $managedLink=Join-Path $programs 'Hwigoat Browser (managed).lnk'
+ $ml=$ws.CreateShortcut($managedLink)
+ if($ml.TargetPath -ine $entry -or $ml.Arguments -cne '--launch' -or $ml.WorkingDirectory -ine [IO.Path]::GetDirectoryName($entry)){throw 'Wrong companion-owned normal browser shortcut'}
+ $originalLink=[IO.File]::ReadAllBytes($managedLink)
+ try{
+  Remove-Item -LiteralPath $managedLink -Force
+  $foreign=$ws.CreateShortcut($managedLink);$foreign.TargetPath=Join-Path $env:SystemRoot 'System32\\notepad.exe';$foreign.Arguments='';$foreign.Save()
+  $foreignHash=(Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash
+  $p=Start-Process -FilePath $link -PassThru
+  $h=Wait-ExpectedDialog $p '업데이트 작업을 완료하지 못했습니다' 30
+  if(![SetupDialogs]::CloseInformation($h) -or !$p.WaitForExit(15000) -or $p.ExitCode -eq 0){throw 'Foreign occupied managed link was not refused'}
+  if((Get-FileHash -LiteralPath $managedLink -Algorithm SHA256).Hash -cne $foreignHash){throw 'Foreign shortcut overwritten'}
+ }finally{[IO.File]::WriteAllBytes($managedLink,$originalLink)}
+ Write-Host 'PASS companion-owned normal launch link, foreign occupied link refused unchanged'
  $status=Run-Bounded 'enrolled companion status' $entry '--updater-status'
  if($status.ExitCode -ne 0 -or $status.Output -notmatch '관리되는 브라우저: 1.3.1d' -or $status.Output -notmatch '원격 운영 정책 미연결'){throw 'Ownerless status incorrectly reported connection'}
  try{
@@ -301,7 +315,7 @@ try {
   # Only this synthetic fixture writes the marker. No production rollback or removal.
   Remove-Item -LiteralPath $receipt -Force
  }
- $launch=Start-Process -FilePath $entry -ArgumentList '--launch' -PassThru
+ $launch=Start-Process -FilePath $managedLink -PassThru
  $browser=$null
  try {
   $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -342,7 +356,14 @@ try {
  $existingEntry=Join-Path $priorRoot 'entry\Hwigoat-Next.exe'
  $existingStatus=Run-Bounded 'existing compatible active slot through fixed companion entry' $existingEntry '--updater-status'
  if($existingStatus.ExitCode -ne 0 -or $existingStatus.Output -notmatch '관리되는 브라우저: 1.3.1d' -or (Get-FileHash -LiteralPath $priorSentinel -Algorithm SHA256).Hash -cne $priorHash){throw 'Existing compatible profile or active version changed'}
- $existingBrowserLaunch=Start-Process -FilePath $existingEntry -ArgumentList '--launch' -PassThru
+ $newStatusLink=Join-Path $programs 'Hwigoat Updater.lnk'
+ $p=Start-Process -FilePath $newStatusLink -PassThru
+ $h=Wait-ExpectedDialog $p '서명된 공식 제품 업데이트가 있는지 확인'
+ if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7) -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0){throw 'Existing compatible managed status UI failed'}
+ $newManagedLink=Join-Path $programs 'Hwigoat Browser (managed).lnk'
+ $ml=$ws.CreateShortcut($newManagedLink)
+ if($ml.TargetPath -ine $existingEntry -or $ml.Arguments -cne '--launch'){throw 'Existing eligible shortcut wrong'}
+ $existingBrowserLaunch=Start-Process -FilePath $newManagedLink -PassThru
  $browser=$null
  try{
   $watch=[Diagnostics.Stopwatch]::StartNew()
