@@ -13,11 +13,13 @@ import tempfile
 from urllib.parse import urlencode
 
 from windows_typed_proof import WIN_ENUM, user, title, send, wait
+from windows_hwnd_capture import viewport, user as capture_user
 
 CONSENT = "Hwigoat Servo Lab - Developer consent"
-UNSUPPORTED = "Hwigoat Servo Lab - Unsupported address"
+IDLE_STATUS = "격리된 Servo 개발자 실험 · 일반 WebView2는 변경되지 않습니다."
+REJECTED_STATUS = "지원하지 않는 주소입니다. 일반 WebView2에서 직접 새 탭을 여세요. 자동 전환 없음."
 LAB = "Hwigoat The Next / Servo Lab - Isolated developer test"
-BRANCH = "refs/heads/verify/1.3.2-servo-launch-ux"
+BRANCH = "refs/heads/verify/1.3.2-servo-launch-ux-inline"
 
 
 def checked_runtime(exe):
@@ -53,6 +55,23 @@ def click_dialog(process, expected, button):
         assert user.SendMessageTimeoutW(hwnd, 0x0400, 0, 0, 2, 2000, c.byref(result))
         assert result.value & 0xffff == 7, "Consent default must be No"
     assert user.PostMessageW(button_hwnd, 0x00F5, 0, 0), expected
+
+
+def control_text(hwnd):
+    value = c.create_unicode_buffer(1025)
+    send(hwnd, 0x000D, len(value), c.addressof(value))
+    return value.value
+
+
+def verify_status_geometry(host, pid, status):
+    assert status and user.IsWindowVisible(status)
+    status_rect, view_rect, host_rect = w.RECT(), w.RECT(), w.RECT()
+    assert capture_user.GetWindowRect(status, c.byref(status_rect))
+    assert capture_user.GetWindowRect(viewport(host, pid), c.byref(view_rect))
+    assert capture_user.GetWindowRect(host, c.byref(host_rect))
+    assert host_rect.left <= status_rect.left < status_rect.right <= host_rect.right
+    assert host_rect.top <= status_rect.top < status_rect.bottom <= view_rect.top, \
+        "Trusted status must be outside the untrusted Servo viewport"
 
 
 def submit(edit, text):
@@ -97,17 +116,23 @@ def proof(exe, profile, evidence, accept):
             assert "CONSENT_ACCEPTED" in output()
             edit = user.GetDlgItem(host, 310)
             assert edit and user.IsWindowVisible(edit)
+            status = user.GetDlgItem(host, 315)
+            verify_status_geometry(host, process.pid, status)
+            assert control_text(status) == IDLE_STATUS
             # Explicitly rejected invalid/private origin: no hidden navigation or fallback.
             submit(edit, "http://127.0.0.1/")
-            click_dialog(process, UNSUPPORTED, 1)
-            wait(process, lambda: not owned_window(process, UNSUPPORTED) and user.IsWindowEnabled(host),
-                 "unsupported dialog dismissed")
-            wait(process, lambda: "EXPLICIT_NORMAL_TAB_ONLY" in output(), "visible fallback notice")
+            wait(process, lambda: control_text(status) == REJECTED_STATUS,
+                 "actual native fallback notice")
+            verify_status_geometry(host, process.pid, status)
+            assert user.IsWindowEnabled(host), "Inline notice must not block the window"
+            assert "EXPLICIT_NORMAL_TAB_ONLY" in output()
+            print("HWIGOAT_DEVELOPER_UX VISIBLE_NATIVE_STATUS_VERIFIED", flush=True)
             assert "SUBMITTED" not in output(), "Rejected input navigated"
             # Valid Korean query is intercepted locally under same strict raster gate.
             submit(edit, "청주 날씨")
             expected = "HWIGOAT_TYPED_SERVO PRESENTED case=synthetic url=https://hwigoat-test.invalid/search?" + urlencode({"q": "청주 날씨"})
             wait(process, lambda: expected in output(), "strict synthetic DOM/raster", timeout=50)
+            assert control_text(status) == IDLE_STATUS
             image = evidence / "synthetic-servo-content.png"
             assert image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             capture = Path(__file__).with_name("windows_hwnd_capture.py")
