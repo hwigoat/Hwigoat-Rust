@@ -1,0 +1,64 @@
+name: WebView2 renderer roles (fixture-only diagnostic)
+on:
+  push:
+    branches: ['verify/1.3.2-pb-renderer-attribution']
+    paths: ['.github/workflows/v132-renderer-attribution.yml','browser/tests/fixtures/renderer_attribution.rs','benchmarks/renderer_attribution.py']
+permissions:
+  contents: read
+jobs:
+  native-renderer-map:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 53e0d27a031014855ac06e2eb057bfddaf97306f
+          path: old-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a75a93615c208af00563e578ff18452031408e03
+          path: new-source
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Validate source and add CI-only observer to disposable checkouts
+        run: |
+          if ((git -C old-source rev-parse HEAD).Trim() -cne '53e0d27a031014855ac06e2eb057bfddaf97306f') { throw 'wrong public source' }
+          if ((git -C new-source rev-parse HEAD).Trim() -cne 'a75a93615c208af00563e578ff18452031408e03') { throw 'wrong integrated source' }
+          python benchmarks/renderer_attribution.py prepare old-source new-source
+          if($LASTEXITCODE -ne 0) {throw 'fixture preparation failed'}
+      - name: Build diagnostic copies only
+        run: |
+          foreach($lane in @(@{Dir='old-source/browser';Feature='next-webview2'},@{Dir='new-source/browser';Feature='next-public-beta132'})){
+            Push-Location $lane.Dir
+            try {
+              cargo build --locked --release --features $lane.Feature
+              if($LASTEXITCODE -ne 0) {throw "diagnostic build failed: $($lane.Dir)"}
+            } finally {Pop-Location}
+          }
+      - name: Install pinned synthetic video encoder
+        run: |
+          $req=Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if($LASTEXITCODE -ne 0) {throw 'encoder failed'}
+      - name: One ordinary isolated session per source and codec
+        run: |
+          python -u benchmarks/renderer_attribution.py diagnostic old-source/browser/target/release/hwigoat-rust.exe new-source/browser/target/release/hwigoat-rust.exe (Join-Path $env:RUNNER_TEMP 'renderer-proof')
+          if($LASTEXITCODE -ne 0) {throw 'No complete renderer attribution'}
+      - name: Retain classification summary only, no diagnostic binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fixture-renderer-role-map
+          path: ${{ runner.temp }}/renderer-proof/renderer-map.json
+          if-no-files-found: ignore
+          retention-days: 7
