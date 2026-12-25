@@ -6,12 +6,12 @@ type isolatedStandaloneTransport struct{root string}
 func (t isolatedStandaloneTransport) RoundTrip(r *http.Request)(*http.Response,error){
  if r.Method!="GET"||!fixedRequest(r.URL){return nil,errors.New("isolated fixed transport rejected URL")}
  paths:=map[string]string{
-  apiRoot+"/tags/1.3.1d":"release.json",
+  apiRoot+"/tags/1.3.1e":"release.json",
   assetRoot+controlTag+"/"+controlFile:controlFile,
   assetRoot+controlTag+"/"+controlSignature:controlSignature,
-  assetRoot+"1.3.1d/"+manifestFile:manifestFile,
-  assetRoot+"1.3.1d/"+signatureFile:signatureFile,
-  assetRoot+"1.3.1d/"+archiveName("1.3.1d"):archiveName("1.3.1d"),
+  assetRoot+"1.3.1e/"+manifestFile:manifestFile,
+  assetRoot+"1.3.1e/"+signatureFile:signatureFile,
+  assetRoot+"1.3.1e/"+archiveName("1.3.1e"):archiveName("1.3.1e"),
  }
  name,ok:=paths[r.URL.String()];if !ok{return nil,errors.New("unexpected fixture-only fixed URL")}
  p:=filepath.Join(t.root,name)
