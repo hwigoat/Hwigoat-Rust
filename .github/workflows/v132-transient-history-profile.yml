@@ -1,0 +1,72 @@
+name: 1.3.2 native history-return bounded memory comparison (verification only)
+on:
+  push:
+    branches: [verify/1.3.2-pb-transient-history-profile]
+    paths: ['.github/workflows/v132-transient-history-profile.yml','benchmarks/compare_video.py','benchmarks/next132_transient_ab.py']
+permissions:
+  contents: read
+jobs:
+  same-run-ab:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f9a705dddaa1fa7680e6e09ee50f04dc581f64ef
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build both sources on identical runner and hash-check extracted packages
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-pb-transient-history-profile') { throw 'Verification branch required' }
+          $old = (git -C before rev-parse HEAD).Trim()
+          if ($old -cne 'f9a705dddaa1fa7680e6e09ee50f04dc581f64ef') { throw 'Wrong baseline commit' }
+          foreach ($lane in @(@{Name='before';Root='before'},@{Name='after';Root='.'})) {
+            $browser=Join-Path $lane.Root 'browser'
+            $resolved=(Resolve-Path $browser).Path
+            Push-Location $resolved
+            try {
+              cargo build --locked --release --features next-public-beta132
+              if ($LASTEXITCODE -ne 0) { throw "Build failed: $($lane.Name)" }
+            } finally { Pop-Location }
+            $out=Join-Path $env:RUNNER_TEMP ("candidate-" + $lane.Name)
+            ./browser/tools/package-beta132.ps1 -Executable (Join-Path $resolved 'target/release/hwigoat-rust.exe') -OutDirectory $out
+            $zip=Join-Path $out 'Hwigoat-Browser-1.3.2-Beta-Windows-x64.zip'
+            $dst=Join-Path $out 'extracted'
+            Expand-Archive -LiteralPath $zip -DestinationPath $dst
+            $exe=Join-Path $dst 'Hwigoat-Browser-1.3.2-Beta-x64.exe'
+            $expected=((Get-Content -LiteralPath (Join-Path $dst 'SHA256SUMS.txt')) -split '\s+')[0]
+            if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected){throw 'Wrong package'}
+            Write-Host "$($lane.Name) EXE SHA256: $expected"
+          }
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Media generator failed' }
+      - name: Compare video after real history return using process-tree evidence
+        run: |
+          $after=Join-Path $env:RUNNER_TEMP 'candidate-after/extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          $before=Join-Path $env:RUNNER_TEMP 'candidate-before/extracted/Hwigoat-Browser-1.3.2-Beta-x64.exe'
+          python -u benchmarks/next132_transient_ab.py $after (Join-Path $env:RUNNER_TEMP 'transient-ab') $before
+          if ($LASTEXITCODE -ne 0) { throw 'One or more comparisons incomplete' }
+      - name: Preserve only measurement data and package checksums
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: transient-ui-ab-text
+          path: |
+            ${{ runner.temp }}/candidate-before/evidence/*.txt
+            ${{ runner.temp }}/candidate-after/evidence/*.txt
+            ${{ runner.temp }}/transient-ab/*.json*
+          if-no-files-found: ignore
+          retention-days: 7
