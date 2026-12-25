@@ -46,6 +46,7 @@ func (i *Installer) OfficialFeed() (*OfficialFeed,error) {
 	if i==nil || len(i.key)!=ed25519.PublicKeySize {
 		return nil,errors.New("official feed lacks the installed WebView2 trust anchor")
 	}
+	if f,enabled,err:=standaloneFixtureOfficialFeed(i);enabled{return f,err}
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 10*time.Second, KeepAlive: 30*time.Second}).DialContext,
 		ForceAttemptHTTP2: true,
