@@ -734,7 +734,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
             Event::UserEvent(Msg::PageFullscreen(id))=>{app.page_fullscreen_event(id);},
             Event::UserEvent(Msg::FullscreenKey(id,escape))=>{if started&&smoke.is_none(){app.fullscreen_key(id,escape);}},
             Event::UserEvent(Msg::Probe(is_ui,result))=>{
-                if is_ui && result=="true" && !ui_ok {ui_ok=true;trace("UI DOM and IPC acknowledgement verified");}
+                if is_ui && result=="true" && !ui_ok {ui_ok=true;trace("UI DOM and IPC acknowledgement verified");if BETA132&&app.native.is_none(){trace("Transient settings rows released and restored in actual trusted WebView");}}
                 if !is_ui && result=="true" && !content_ok {content_ok=true;trace("Content DOM and JavaScript verified");}
                 if !is_ui && result!="true" && smoke_media {
                     if let Ok(value)=serde_json::from_str::<serde_json::Value>(&result){
@@ -813,6 +813,7 @@ fn run_single()->Result<(),Box<dyn std::error::Error>> {
                     let p=app.proxy.clone();
                     let tab_check=if app.native.is_some(){"document.getElementById('tabs')"}else{"document.querySelector('#tabs .tab')"};
                     let check=format!("Boolean(window.__hwigoatReadyAck===true && typeof window.renderState==='function' && document.getElementById('address') && {tab_check} && !document.getElementById('feedbackButton') && document.getElementById('windowControls'))");
+                    let check=if BETA132&&app.native.is_none(){format!("({check} && ({}))",include_str!("../tests/fixtures/ui_transient_rows_check.js"))}else{check};
                     if let Err(e)=app.chrome.evaluate_script_with_callback(&check,move |r|{let _=p.send_event(Msg::Probe(true,r));}){trace(&format!("UI probe error: {e}"));}
                 }
                 if !content_ok {if let Some(v)=app.tabs.get(app.active).and_then(|t|t.view.as_ref()){
