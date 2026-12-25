@@ -180,8 +180,8 @@ def validate(row):
     return fps
 
 
-def verify_history_panel(app, hwnd, expected):
-    """Check the visible real WebView2 accessibility tree owned by the trial."""
+def verify_history_panel(app, hwnd, expected, *, action="visible"):
+    """Check or invoke only controls owned by the isolated trial host."""
     script = r'''
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -191,19 +191,45 @@ $c = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::NameProperty, [string]$env:HWIGOAT_UIA_EXPECTED)
 $matches = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)
 foreach ($m in $matches) {
-    if (!$m.Current.IsOffscreen) { exit 0 }
+    if (!$m.Current.IsOffscreen) {
+        if ($env:HWIGOAT_UIA_ACTION -eq 'hidden') { exit 1 }
+        if ($env:HWIGOAT_UIA_ACTION -eq 'invoke') {
+            $pattern=$m.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $pattern.Invoke()
+        }
+        exit 0
+    }
 }
+if ($env:HWIGOAT_UIA_ACTION -eq 'hidden') { exit 0 }
 exit 1
 '''
     until = time.monotonic()+15
     while time.monotonic()<until and app.poll() is None:
         result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
-                                 script],capture_output=True,timeout=8,
-                                env=dict(os.environ,HWIGOAT_UIA_HWND=str(hwnd),HWIGOAT_UIA_EXPECTED=expected))
+                                 script],capture_output=True,timeout=8,creationflags=subprocess.CREATE_NO_WINDOW,
+                                env=dict(os.environ,HWIGOAT_UIA_HWND=str(hwnd),HWIGOAT_UIA_EXPECTED=expected,
+                                         HWIGOAT_UIA_ACTION=action))
         if result.returncode == 0:
             return
         time.sleep(.25)
-    raise RuntimeError("History panel visible sentinel was not confirmed by UI Automation")
+    raise RuntimeError(f"UI Automation could not confirm {action} for owned history control")
+
+
+def focus_owned_content(win, hwnd, app):
+    # Match normal native media's content-focus interaction, not injected JS.
+    import ctypes as C
+    from ctypes import wintypes as W
+    from compare import bind
+    win.focus(hwnd,app)
+    rect=W.RECT()
+    assert win.rect(hwnd,C.byref(rect))
+    user=C.WinDLL("user32")
+    cursor=bind(user,"SetCursorPos",W.BOOL,C.c_int,C.c_int)
+    mouse=bind(user,"mouse_event",None,W.DWORD,W.DWORD,W.DWORD,W.DWORD,C.c_size_t)
+    assert win.foreground()==hwnd
+    assert cursor(rect.left+(rect.right-rect.left)//2,rect.top+(rect.bottom-rect.top)//2)
+    mouse(2,0,0,0,0);mouse(4,0,0,0,0)
+    time.sleep(.2)
 
 
 def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_history=False):
@@ -251,8 +277,10 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
                 win.ctrl(hwnd,0x48)
                 verify_history_panel(app,hwnd,"History retained row 000")
                 row["history_panel_visible"]=True
-                win.keys((0x1B,0,0),(0x1B,0,2))
-                time.sleep(.7)
+                verify_history_panel(app,hwnd,"웹페이지로 돌아가기",action="invoke")
+                verify_history_panel(app,hwnd,"웹페이지로 돌아가기",action="hidden")
+                row["history_panel_hidden"]=True
+                focus_owned_content(win,hwnd,app)
                 win.navigate(hwnd,url)
             deadline = time.monotonic() + 35
             last = 0
@@ -298,6 +326,15 @@ def trial(win, exe, directory, url, events, row, *, profile_dir=None, warm_histo
             except subprocess.TimeoutExpired:
                 # The runner is disposable. Never kill a possibly active session.
                 raise SystemExit("test browser did not close, refusing contaminated trials")
+            if warm_history:
+                try:
+                    saved=json.loads(profile.read_text(encoding="utf-8"))
+                    selected=saved["windows"][0]["tabs"][saved["windows"][0]["active"]]
+                    # Only the synthetic fixture or a failure label; never record unrelated URLs.
+                    row["warm_final_title"]=selected["title"] if selected["url"].startswith(url) else "<unexpected-destination>"
+                    row["warm_final_is_video"]=selected["url"]==url
+                except (ValueError,KeyError,IndexError,OSError):
+                    row["warm_state_unverified"]=True
             if code:
                 raise RuntimeError(f"abnormal exit {code}")
 
