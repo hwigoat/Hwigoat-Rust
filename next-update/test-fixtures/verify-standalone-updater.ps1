@@ -1,4 +1,4 @@
-param([string]$ReviewedProductPublicFile,[string]$UnsignedCandidateOutput)
+param([string]$ReviewedProductPublicFile,[string]$UnsignedCandidateOutput,[string]$ReviewedProductBundle)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') {throw 'Disposable hosted Windows fixture only'}
@@ -145,7 +145,7 @@ function Run-Bounded([string]$label,[string]$path,[string]$argumentsText,[int]$m
 }
 try {
  if($ReviewedProductPublicFile){
-  if(!$UnsignedCandidateOutput){throw 'Public-key verification requires explicit internal candidate output'}
+  if(!$UnsignedCandidateOutput -and !$ReviewedProductBundle){throw 'Public-key verification requires explicit internal candidate output or reviewed signed bundle'}
   $product=(Get-Content -LiteralPath $ReviewedProductPublicFile -Raw).Trim()
   if($product -cnotmatch '^[A-Za-z0-9+/]{43}=$'){throw 'Invalid reviewed public product key'}
   $rawKey=[Convert]::FromBase64String($product)
@@ -233,7 +233,7 @@ try {
  }finally{[IO.File]::WriteAllBytes($installedWorker,$orig)}
  $repair=Run-Bounded 'exact standalone repair' $setup '--install-updater-only'
  if($repair.ExitCode -ne 0){throw 'Exact standalone repair failed'}
- if($ReviewedProductPublicFile){
+ if($ReviewedProductPublicFile -and !$ReviewedProductBundle){
   # Exact real-public-key candidate exits before any fixture-signed app enrollment.
   if(Test-Path -LiteralPath $UnsignedCandidateOutput){throw 'Candidate output already occupied'}
   [void](New-Item -ItemType Directory -Path $UnsignedCandidateOutput)
@@ -247,6 +247,15 @@ try {
  }
  # Separate explicit compatible-app enrollment; never performed by standalone Setup.
  $dBundle=Join-Path $work 'test-bundle-1.3.1d'
+ if($ReviewedProductBundle){
+  if(!$ReviewedProductPublicFile){throw 'Reviewed signed bundle requires independently audited public product key'}
+  [void](New-Item -ItemType Directory -Path $dBundle)
+  foreach($name in @('next-webview2-update.json','next-webview2-update.sig','Hwigoat-The-Next-1.3.1d-Windows-x64.zip')){
+   Copy-Item -LiteralPath (Join-Path $ReviewedProductBundle $name) -Destination $dBundle
+  }
+  if((Get-FileHash -LiteralPath (Join-Path $dBundle 'next-webview2-update.json') -Algorithm SHA256).Hash -ine 'b91f36ea7ab6cd869c2790e05e8b92e12f5a9923a0603f745ba391f7732335e5'){throw 'Exact reviewed product manifest mismatch'}
+  Write-Host 'Testing only immutable previously product-signed compatible browser bytes, copied into disposable fixture; no re-signing or public deployment'
+ }
  $sigPath=Join-Path $dBundle 'next-webview2-update.sig'
  $originalSig=[IO.File]::ReadAllBytes($sigPath)
  try{
@@ -354,6 +363,7 @@ try {
  }finally{if($browser -and !$browser.HasExited){Stop-Process -Id $browser.Id -Force}}
  if((Get-FileHash -LiteralPath $priorSentinel -Algorithm SHA256).Hash -cne $priorHash){throw 'Existing user data changed'}
  Write-Host 'PASS existing compatible signed app adopted by explicitly installed companion; retained active version/profile sentinel and native normal launch/close'
+ if($ReviewedProductBundle){Write-Host 'PASS actual original-product-key standalone GUI enrollment and prior compatible app migration with exact previously signed product package, isolated hosted runner only; no browser release.'}
  Write-Host 'PASS unprovisioned standalone consent/entry/repair, legacy unchanged, authenticated first app enrollment, forged install/update refused, old owner receipt blocks launch, genuinely unprovisioned app launches/closes normally. Fixture only.'
 }finally{
  $env:LOCALAPPDATA=$oldLocal
