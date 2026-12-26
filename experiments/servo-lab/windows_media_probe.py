@@ -12,7 +12,7 @@ import tempfile
 from windows_typed_proof import WIN_ENUM, user, title, send, wait
 
 WINDOW = "Hwigoat The Next 1.3.2 / Servo Acceptance"
-BRANCH = "refs/heads/verify/1.3.2-servo-media-capability-single-eval"
+BRANCH = "refs/heads/verify/1.3.2-servo-gstreamer-capability"
 RESULT = "HWIGOAT_MEDIA_PROBE RESULT "
 PRESENTED = "HWIGOAT_TYPED_SERVO PRESENTED case=synthetic url=https://hwigoat-test.invalid/search?"
 
@@ -39,11 +39,21 @@ def sanitized_failure_diagnostics(path):
 
 def proof(exe, profile, evidence):
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != BRANCH \
-            or os.environ.get("HWIGOAT_CI_ACTIVE_GUARD") != "1":
+            or os.environ.get("HWIGOAT_CI_ACTIVE_GUARD") != "1" or os.environ.get("HWIGOAT_CI_TOTAL_EGRESS_DENY") != "1":
         raise RuntimeError("Media proof requires its guarded disposable CI")
     isolated = Path(tempfile.mkdtemp(prefix="media-", dir=profile))
-    env = dict(os.environ, HWIGOAT_TYPED_EVIDENCE=str(evidence), APPDATA=str(isolated),
-               LOCALAPPDATA=str(isolated), USERPROFILE=str(isolated))
+    empty_plugins = isolated / "no-global-plugins"
+    empty_plugins.mkdir()
+    # The curated plugins are loaded explicitly from the staged executable
+    # directory by pinned Servo. Disable registry helper and global/home scans.
+    env = {key:value for key,value in os.environ.items() if not key.upper().startswith("GST_")}
+    env.update(HWIGOAT_TYPED_EVIDENCE=str(evidence), APPDATA=str(isolated),
+               LOCALAPPDATA=str(isolated), USERPROFILE=str(isolated),
+               GST_PLUGIN_PATH=str(empty_plugins), GST_PLUGIN_PATH_1_0=str(empty_plugins),
+               GST_PLUGIN_SYSTEM_PATH=str(empty_plugins), GST_PLUGIN_SYSTEM_PATH_1_0=str(empty_plugins),
+               GST_REGISTRY=str(isolated / "gst-registry.bin"), GST_REGISTRY_1_0=str(isolated / "gst-registry.bin"),
+               GST_REGISTRY_FORK="no", GST_PLUGIN_SCANNER=str(empty_plugins / "disabled-scanner.exe"),
+               GST_PLUGIN_SCANNER_1_0=str(empty_plugins / "disabled-scanner.exe"))
     log = isolated / "stdout.log"
     stderr = isolated / "stderr.log"
 
@@ -67,7 +77,8 @@ def proof(exe, profile, evidence):
                 user.EnumWindows(callback, 0)
                 return found[0] if len(found) == 1 else None
             host = wait(process, owned, "actual media probe browser window", timeout=25)
-            assert "HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER=false" in lines(), "Unexpected build feature set"
+            assert "HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER=true" in lines(), "GStreamer feature not enabled"
+            assert any(x.startswith("HWIGOAT_MEDIA_PROBE RUNTIME_GSTREAMER=1.22.8.") for x in lines()), "Linked GStreamer runtime version mismatch"
             edit = user.GetDlgItem(host, 310)
             assert edit and user.IsWindowVisible(edit)
             send(edit, 0x00B1, 0, -1)
