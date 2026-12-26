@@ -143,6 +143,11 @@ def prepare(root):
     src = replace_once(src, "fn main() ->", RUST + "\nfn main() ->")
     src = replace_once(src, "    let proxy = event_loop.create_proxy();", """    if media_probe_mode() {
         println!("HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER={}", cfg!(feature = "media-gstreamer"));
+        #[cfg(feature = "media-gstreamer")]
+        {
+            let (major, minor, micro, nano) = gstreamer::version();
+            println!("HWIGOAT_MEDIA_PROBE RUNTIME_GSTREAMER={major}.{minor}.{micro}.{nano}");
+        }
     }
     let proxy = event_loop.create_proxy();""")
     src = replace_once(src, "    if request.is_for_main_frame && document == 8 && method_ok && no_credentials {",
