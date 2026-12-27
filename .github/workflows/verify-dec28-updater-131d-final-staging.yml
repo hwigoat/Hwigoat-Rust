@@ -1,0 +1,114 @@
+name: Final standalone updater and 1.3.1d release staging (NO PUBLICATION)
+on:
+  push:
+    branches: [verify/dec28-updater-131d-final-staging]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  final-staging:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: INTERNAL-COMPATIBLE-131d-INITIAL-BOOTSTRAP-NOT-FOR-DISTRIBUTION
+          run-id: 51832516680
+          github-token: ${{ github.token }}
+          path: reviewed
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original product public identity and app-only boundaries
+        shell: pwsh
+        run: |
+          $historical=Join-Path $env:RUNNER_TEMP 'historical.exe'
+          $public=Join-Path $env:RUNNER_TEMP 'product-public.b64'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 100 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/v261211_1.2.6/Hwigoat_Rust_Setup_v261211_1.2.6_x64.exe' -o $historical
+          if($LASTEXITCODE){throw 'Historical public anchor unavailable'}
+          python ./next-update/updater_setup/preflight/extract-reviewed-public-identity.py $historical $public
+          if($LASTEXITCODE){throw 'Audited public anchor mismatch'}
+          "REVIEWED_PUBLIC_FILE=$public" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          go test ./next-update -run 'TestStandaloneEntryRejectsForeignBeforeWorkerWrite|TestAppMaintenanceBoundaries|TestActualAppPolicyFeedAndConsent|TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose' -v
+          if($LASTEXITCODE){throw 'App-only boundary tests failed'}
+      - name: Build and exercise exact native installation and recovery bytes
+        shell: pwsh
+        run: |
+          ./next-update/test-fixtures/verify-initial-consent-ux.ps1 -ReviewedProductPublicFile $env:REVIEWED_PUBLIC_FILE -ReviewedProductBundle (Resolve-Path 'reviewed/initial-product').Path -CandidateOutput (Join-Path $env:RUNNER_TEMP 'final-verified-input')
+          if($LASTEXITCODE){throw 'Native consent, repair or launch failed'}
+          exit 0
+      - name: Stage only the six tested payload files and verify final archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:RUNNER_TEMP 'final-verified-input'
+          $evidence=Get-Content -LiteralPath (Join-Path $src 'INTERNAL-BOOTSTRAP-REVIEW.json') -Raw | ConvertFrom-Json -AsHashtable
+          if($evidence.run_id -ne $env:GITHUB_RUN_ID -or $evidence.source_commit -ne $env:GITHUB_SHA){throw 'Input evidence provenance mismatch'}
+          $out=Join-Path $env:RUNNER_TEMP 'staged-distribution'
+          $clean=Join-Path $env:RUNNER_TEMP 'clean-distribution'
+          $reopen=Join-Path $env:RUNNER_TEMP 'reopened-distribution'
+          $runtime=Join-Path $env:RUNNER_TEMP 'product-runtime'
+          New-Item -ItemType Directory -Path @($out,$clean,$reopen,$runtime,(Join-Path $clean 'bundle'),(Join-Path $clean 'initial-product')) | Out-Null
+          $names=@('Hwigoat-Updater-Setup.exe','bundle/dispatcher.exe','bundle/worker.exe','initial-product/next-webview2-update.json','initial-product/next-webview2-update.sig','initial-product/Hwigoat-The-Next-1.3.1d-Windows-x64.zip')
+          $lines=@()
+          $signatures=@{}
+          foreach($n in $names){
+            $input=Join-Path $src $n
+            $dest=Join-Path $clean $n
+            if((Get-Item -LiteralPath $input).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected reparse point'}
+            Copy-Item -LiteralPath $input -Destination $dest
+            $hash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($hash -cne $evidence.files_sha256[$n]){throw "Native-tested hash mismatch: $n"}
+            $lines+="$hash  $n"
+            if($n.EndsWith('.exe')){$signatures[$n]=(Get-AuthenticodeSignature -LiteralPath $dest).Status.ToString()}
+          }
+          $product=Join-Path $clean $names[5]
+          if((Get-FileHash -LiteralPath $product -Algorithm SHA256).Hash -ine '363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b'){throw 'Original product archive mismatch'}
+          Expand-Archive -LiteralPath $product -DestinationPath $runtime
+          $browser=@(Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter 'hwigoat-rust.exe')
+          if($browser.Count -ne 1 -or (Get-FileHash -LiteralPath $browser[0].FullName -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Exact product runtime mismatch'}
+          $signatures['browser/runtime']=(Get-AuthenticodeSignature -LiteralPath $browser[0].FullName).Status.ToString()
+          Set-Content -LiteralPath (Join-Path $clean 'SHA256SUMS.txt') -Value $lines -Encoding utf8
+          $readme=@'
+          # 휘고트 독립 업데이터 — 1.3.1d 초기 연결 설치본
+          전체 ZIP을 새 폴더에 압축 해제하고 기존 휘고트 창을 정상 종료한 뒤 Hwigoat-Updater-Setup.exe를 실행하세요. 하위 폴더 구조를 유지하세요.
+          업데이터 설치, 포함된 1.3.1d WebView2 브라우저 설치, 자동 업데이트는 별도 선택입니다. 자동 업데이트 기본값은 꺼짐입니다.
+          시작 메뉴 Hwigoat Updater → Hwigoat Browser (managed)로 실행하세요. 기존 프로그램과 바로가기는 자동 교체하지 않습니다.
+          Windows 게시자 서명은 없으며 자체 제품 서명·파일 무결성 검증은 유지됩니다. 출처 또는 해시가 일치하지 않으면 실행하지 마세요.
+          향후 자동 업데이트에는 실제 공식 서명된 호환 배포가 필요합니다. 기존 구버전의 자동 전환이나 실시간 원격 연결은 제공하지 않습니다.
+          문제 발생 시 기존 프로필을 삭제하지 말고 동일 설치본으로 재시도하세요. 완전 제거 기능은 아직 검증하지 않았습니다.
+          '@
+          Set-Content -LiteralPath (Join-Path $clean 'README-KO.txt') -Value $readme -Encoding utf8
+          $zip=Join-Path $out 'Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip'
+          Compress-Archive -Path (Join-Path $clean '*') -DestinationPath $zip -CompressionLevel Optimal
+          Expand-Archive -LiteralPath $zip -DestinationPath $reopen
+          $expected=@($names)+@('SHA256SUMS.txt','README-KO.txt')
+          $actual=@(Get-ChildItem -LiteralPath $reopen -Recurse -File | ForEach-Object {$_.FullName.Substring($reopen.Length+1).Replace('\','/')})
+          if($actual.Count -ne $expected.Count -or (Compare-Object $actual $expected)){throw 'Final ZIP inventory mismatch'}
+          foreach($n in $names){
+            if((Get-FileHash -LiteralPath (Join-Path $reopen $n) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $evidence.files_sha256[$n]){throw "Reopened archive differs from native-tested bytes: $n"}
+          }
+          Copy-Item -LiteralPath $product -Destination (Join-Path $out 'Hwigoat-The-Next-1.3.1d-Windows-x64.zip')
+          Copy-Item -LiteralPath (Join-Path $clean $names[3]) -Destination $out
+          Copy-Item -LiteralPath (Join-Path $clean $names[4]) -Destination $out
+          $digests=@{}
+          Get-ChildItem -LiteralPath $out -File | ForEach-Object {$digests[$_.Name]=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          @{classification='FINAL BYTE STAGING, NOT PUBLISHED';source_base='f13a4014aa6a4c0436ca03c1caefa38aa9eb9298';source_commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;archived_payloads=$evidence.files_sha256;authenticode=$signatures;artifacts=$digests;limitations='Hosted Windows native testing; stock Windows 11 browser download / Explorer / SmartScreen not tested; no live OTA or remote control'} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'STAGING-PROVENANCE.json') -Encoding utf8
+          Get-Content -LiteralPath (Join-Path $out 'STAGING-PROVENANCE.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FINAL-131d-AND-UPDATER-STAGING-NOT-PUBLISHED
+          path: ${{ runner.temp }}/staged-distribution
+          if-no-files-found: error
+          retention-days: 7
