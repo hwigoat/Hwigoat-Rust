@@ -4,6 +4,7 @@ import hashlib
 import base64
 import json
 import struct
+import subprocess
 import sys
 
 from prepare import replace_once
@@ -20,6 +21,7 @@ fn media_probe_asset(url: &Url) -> Option<(&'static [u8], &'static str)> {
         "https://hwigoat-test.invalid/media/direct.mp4" => Some((include_bytes!("hwigoat-direct.mp4"), "video/mp4")),
         "https://hwigoat-test.invalid/media/init.mp4" => Some((include_bytes!("hwigoat-init.mp4"), "video/mp4")),
         "https://hwigoat-test.invalid/media/segment.mp4" => Some((include_bytes!("hwigoat-segment.mp4"), "video/mp4")),
+        "https://hwigoat-test.invalid/media/tone.m4a" => Some((include_bytes!("hwigoat-tone.m4a"), "audio/mp4")),
         _ => None,
     }
 }
@@ -123,10 +125,25 @@ def split_mp4(source, init, segment):
     segment.write_bytes(data[marker:tail])
     print("HWIGOAT_MEDIA_FIXTURE init/media MP4 boundaries verified")
 
+def materialize_tone(directory):
+    """An owned diagnostic sine tone, no external media or recording."""
+    import imageio_ffmpeg
+    target = directory / "hwigoat-tone.m4a"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-nostdin",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=18",
+                    "-c:a", "aac", "-b:a", "96k", "-vn", "-movflags", "+faststart",
+                    "-y", str(target)], check=True, timeout=90)
+    data = target.read_bytes()
+    if not 1000 < len(data) < 500_000 or b"ftyp" not in data[:32] or b"mp4a" not in data:
+        raise RuntimeError("Generated AAC fixture did not pass format and size guard")
+    print(f"HWIGOAT_MEDIA_FIXTURE diagnostic AAC sha256={hashlib.sha256(data).hexdigest()} bytes={len(data)}")
+
+
 def prepare(root):
     directory = root / "components/servo/examples"
     source = directory / "winit_minimal.rs"
     materialize_fixtures(directory)
+    materialize_tone(directory)
     fragmented = directory / "hwigoat-fragmented.mp4"
     split_mp4(fragmented, directory / "hwigoat-init.mp4", directory / "hwigoat-segment.mp4")
     def avc_codec(path):

@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Hwigoat Search Fixture</title>
 <style>body{font:16px system-ui;background:#17253c;color:#f3f8ff;padding:24px}h1{color:#ffd56c}section{display:flex;gap:20px}figure{margin:0;padding:12px;background:#233a55}video{width:160px;height:96px;background:#111}pre{white-space:pre-wrap;color:#bbf5e0}</style>
 <h1>Servo 0.9 isolated synthetic media capability</h1>
-<p id="hwigoat-fixture">Generated silent test pattern, intercepted locally. No external media.</p>
+<p id="hwigoat-fixture">Generated silent video and diagnostic audio tone, intercepted locally. No external media.</p>
 <section id="players"></section>
 <p id="progress">Media capability probe in progress.</p>
 <script>
@@ -106,12 +106,44 @@ async function mse(){
   finally{if(objectUrl)URL.revokeObjectURL(objectUrl);}
   return result;
 }
+async function directAudio(){
+  const a=document.createElement("audio");
+  a.preload="auto";a.muted=false;a.volume=0.5;a.controls=true;
+  document.getElementById("players").appendChild(a);
+  let result={mime:'audio/mp4; codecs="mp4a.40.2"',canPlay:"",
+      playResolved:false,playRejected:"",loadeddata:false,clockAdvanced:false,
+      elapsedMs:0,mediaAdvance:0,paused:true,muted:true,error:0};
+  result.canPlay=a.canPlayType(result.mime);
+  a.addEventListener("loadeddata",()=>result.loadeddata=true);
+  a.src=base+"tone.m4a";
+  try {
+    const playing=a.play();
+    if(playing && typeof playing.then==="function")
+      playing.then(()=>result.playResolved=true,e=>result.playRejected=errorName(e));
+  }catch(e){result.playRejected=errorName(e);}
+  const start=performance.now(), initial=a.currentTime;
+  // Include a sufficiently long moving-clock interval for process loopback.
+  // The capture tool independently establishes whether audio actually reached
+  // a Windows render stream; the media clock alone is not output evidence.
+  for(let n=0;n<100;n++){
+    await sleep(100);
+    result.elapsedMs=performance.now()-start;
+    result.mediaAdvance=Math.max(0,Number(a.currentTime)-initial)||0;
+    result.clockAdvanced=result.mediaAdvance>=5;
+    result.paused=a.paused;result.muted=a.muted;
+    result.error=a.error?a.error.code:0;
+    if(result.error||result.playRejected||a.ended||result.clockAdvanced)break;
+  }
+  a.pause();a.removeAttribute("src");try{a.load();}catch(_){}
+  return result;
+}
 (async()=>{
-  const result={webm:null,mp4:null,mse:null,assayError:""};
+  const result={webm:null,mp4:null,mse:null,audio:null,assayError:""};
   try{
     result.webm=await direct("Direct WebM VP8","direct.webm",'video/webm; codecs="vp8"');
     result.mp4=await direct("Direct H.264 MP4","direct.mp4",'video/mp4; codecs="__HWIGOAT_AVC_CODEC__"');
     result.mse=await mse();
+    result.audio=await directAudio();
   }catch(e){result.assayError=errorName(e);}
   document.getElementById("progress").textContent="Probe complete; playback positive only with decoded frames and moving clock.";
   const marker=document.createElement("pre");marker.id="hwigoat-media-result";marker.textContent=JSON.stringify(result);

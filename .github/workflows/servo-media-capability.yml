@@ -1,7 +1,7 @@
-name: Pinned Servo GStreamer 1.22.8 synthetic media capability (no release)
+name: Servo 0.9 AAC clock and process-output assay (NO RELEASE)
 on:
   push:
-    branches: ['verify/1.3.2-servo-gstreamer-capability']
+    branches: ['verify/dec28-servo-aac-output']
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: experiments/servo-lab
+          sparse-checkout: |
+            experiments/servo-lab
+            benchmarks
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: servo/servo
@@ -43,6 +45,37 @@ jobs:
           $uv = uv --version
           if ($LASTEXITCODE -ne 0 -or $uv -notmatch '^uv 0\.11\.16(?:[ (]|$)') { throw "Expected uv 0.11.16, got $uv" }
           $uv
+      - name: Install pinned synthetic media generator
+        shell: pwsh
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'servo-synthetic-media.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned generator unavailable' }
+      - name: Try building process-tree audio meter
+        shell: pwsh
+        run: |
+          $meter = Join-Path $env:RUNNER_TEMP 'servo-audio-meter.exe'
+          Remove-Item -LiteralPath $meter -ErrorAction SilentlyContinue
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { Write-Warning 'No VS audio compiler'; exit 0 }
+          $dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          $src = (Resolve-Path 'benchmarks/measure-process-audio.cpp').Path
+          $cmd = Join-Path $env:RUNNER_TEMP 'build-servo-meter.cmd'
+          @(
+            '@echo off',
+            ('call "' + $dev + '" -arch=x64 -host_arch=x64'),
+            'if errorlevel 1 exit /b 1',
+            ('cl /nologo /EHsc /std:c++17 /O2 /DNOMINMAX /D_WIN32_WINNT=0x0A00 "' + $src + '" /Fo"' + (Join-Path $env:RUNNER_TEMP 'servo-audio-meter.obj') + '" /Fe"' + $meter + '" /link ole32.lib Mmdevapi.lib /PDB:"' + (Join-Path $env:RUNNER_TEMP 'servo-audio-meter.pdb') + '"'),
+            'exit /b %errorlevel%'
+          ) | Set-Content -LiteralPath $cmd -Encoding ascii
+          & cmd.exe /d /c $cmd
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $meter)) {
+            Remove-Item -LiteralPath $meter -ErrorAction SilentlyContinue
+            Write-Warning 'Meter compile unavailable; do not claim audio output'
+          }
+          exit 0
       - name: Prepare the isolated native input and HTTPS proof variant
         shell: pwsh
         run: |
@@ -112,7 +145,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/verify/1.3.2-servo-gstreamer-capability') { throw 'Verification branch required' }
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/dec28-servo-aac-output') { throw 'Verification branch required' }
           $isolated = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('servo-proof-' + [guid]::NewGuid()))).FullName
           $bin = (New-Item -ItemType Directory -Path (Join-Path $isolated 'bin')).FullName
           foreach ($file in @('winit_minimal.exe','libEGL.dll','libGLESv2.dll')) {
@@ -185,7 +218,7 @@ jobs:
           try {
             $env:HWIGOAT_CI_ACTIVE_GUARD = '1'
             $env:HWIGOAT_CI_TOTAL_EGRESS_DENY = '1'
-            python -u experiments/servo-lab/windows_media_probe.py $exe $profile $evidence
+            python -u experiments/servo-lab/windows_media_probe.py $exe $profile $evidence (Join-Path $env:RUNNER_TEMP 'servo-audio-meter.exe')
             if ($LASTEXITCODE -ne 0) { throw 'Synthetic media capability assay failed' }
           } finally {
             Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue
@@ -194,6 +227,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: servo-gstreamer-capability-evidence
+          name: servo-aac-output-evidence
           path: servo-typed-evidence/
           if-no-files-found: ignore
