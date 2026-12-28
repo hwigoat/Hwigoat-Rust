@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8"><title>Hwigoat Search Fixture</title>
+<style>html{background:#17253c;color:#f3f8ff;font:16px system-ui}body{margin:0}header{position:sticky;top:0;background:#293b50;padding:12px;z-index:9}main{display:grid;grid-template-columns:repeat(3,240px);gap:12px;padding:12px}article{height:130px;border:1px solid #698090;border-radius:14px;background:linear-gradient(135deg,#375369,#182e43);box-shadow:0 3px 12px #0004;padding:10px}i{display:block;margin:14px 0;height:12px;border-radius:4px;background:#8ac9df;width:63%}pre{white-space:pre-wrap;color:#bbf5e0}</style>
+<header id="hwigoat-fixture">Hwigoat 1.3.2 · heap pressure comparison</header><main></main><p id="progress">Memory</p>
+<script>
+"use strict";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const raf=()=>new Promise(r=>requestAnimationFrame(r));
+const stats=a=>{let b=a.slice().sort((x,y)=>x-y),n=b.length;return {n,p95:n?b[Math.ceil(.95*n)-1]:null,max:n?b[n-1]:null,over50:b.filter(x=>x>50).length,over100:b.filter(x=>x>100).length}};
+const main=document.querySelector("main"), progress=document.querySelector("#progress");
+const result={error:"",viewport:[innerWidth,innerHeight],cards:0,scroll:null,alloc:null,recover:null};
+function setCard(card,i,epoch){card.innerHTML="<h2>Document "+i+"</h2><p>Controlled row "+epoch+"</p><i></i><i></i>";}
+function build(){for(let i=0;i<360;i++){const a=document.createElement("article");setCard(a,i,0);main.append(a);}return main.children.length}
+async function phase(name,ms,steps,fn){
+ progress.textContent=name; let phaseStart=performance.now(), wallStart=Date.now(),last=null,gaps=[],range=0,hidden=false,active=true,work=0,checksum=0;
+ function tick(t){if(!active)return;if(last!==null)gaps.push(t-last);last=t;range=Math.max(range,scrollY);hidden=hidden||document.hidden;requestAnimationFrame(tick);}
+ requestAnimationFrame(tick);
+ for(let i=0;i<steps;i++){checksum=(checksum+(fn(i)|0))>>>0;work++;await sleep(Math.max(0,phaseStart+(i+1)*ms/steps-performance.now()));}
+ await sleep(Math.max(0,phaseStart+ms-performance.now()));active=false;
+ return {wall_start_ms:wallStart,wall_end_ms:Date.now(),elapsed_ms:performance.now()-phaseStart,steps:work,checksum,range,raf:stats(gaps),hidden};
+}
+let active=[];
+(async()=>{try{
+ result.cards=build();await raf();await raf();
+ result.scroll=await phase("scroll",8000,60,i=>{scrollTo(0,(i+1)*100);return i+1;});
+ // Repeated JavaScript objects and nested arrays represent real ephemeral data in SPAs.
+ // Keep the last 3 batches live, release older batches naturally. Every object is read
+ // through a checksum. Deterministic data + DOM updates identical in both arms.
+ result.alloc=await phase("alloc",12000,48,i=>{
+  const batch=[];let sum=0;
+  for(let j=0;j<3200;j++){const row={id:i*3200+j,score:(j*17+i*13)&65535,values:[j,j+1,j+2,j+3,j+4,j+5,j+6,j+7],label:"row-"+i+"-"+j};batch.push(row);sum=(sum+row.score+row.values[7]+row.label.length)>>>0;}
+  active.push(batch);if(active.length>3)active.shift();
+  for(let n=0;n<24;n++){const ix=(i*24+n)%360;setCard(main.children[ix],ix,i);sum=(sum+main.children[ix].textContent.length)>>>0;}
+  scrollTo(0,((i+1)*125)%6000);return sum;
+ });
+ active=[];scrollTo(0,0);for(let n=0;n<360;n++)setCard(main.children[n],n,100);
+ // No explicit GC or cache purge. Observe natural reclamation during foreground idle.
+ result.recover=await phase("recover",8000,16,i=>{scrollTo(0,(i+1)*100);return i+1;});
+ }catch(e){result.error=String(e&&e.message||e).slice(0,160);}
+ progress.textContent="complete";const marker=document.createElement("pre");marker.id="hwigoat-media-result";marker.textContent=JSON.stringify(result);document.body.append(marker);scrollTo(0,0);
+})();
+</script>
