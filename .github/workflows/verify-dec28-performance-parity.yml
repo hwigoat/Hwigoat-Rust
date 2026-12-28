@@ -1,0 +1,46 @@
+name: 1.3.2 responsiveness and 1440p30 jank vs 1.3.1d (NO RELEASE)
+on:
+  push:
+    branches: [verify/dec28-performance-parity]
+permissions:
+  contents: read
+jobs:
+  performance:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12'
+      - name: Build isolated WebView2 candidate
+        working-directory: browser
+        run: |
+          cargo build --locked --release --features next-public-beta132
+          if($LASTEXITCODE){throw 'Beta build failed'}
+      - name: Install pinned synthetic media generator
+        run: |
+          $req = Join-Path $env:RUNNER_TEMP 'video-requirements.txt'
+          'imageio-ffmpeg==0.6.0 --hash=sha256:02fa47c83703c37df6bfe4896aab339013f62bf02c5ebf2dce6da56af04ffc0a' | Set-Content -LiteralPath $req -Encoding ascii
+          python -m pip install --require-hashes --only-binary=:all: -r $req
+          if($LASTEXITCODE){throw 'Media generator failed'}
+      - name: Native scrolling and 1440p frame/clock/resource tail measurements
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'jank-evidence'
+          python -u benchmarks/next132_jank.py browser/target/release/hwigoat-rust.exe $out
+          if($LASTEXITCODE){throw 'Performance parity incomplete or degraded'}
+      - name: Text-only result upload, never candidate binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jank-comparison-text-no-binaries
+          path: |
+            ${{ runner.temp }}/jank-evidence/*.jsonl
+            ${{ runner.temp }}/jank-evidence/*.json
+          if-no-files-found: ignore
+          retention-days: 7
