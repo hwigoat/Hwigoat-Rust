@@ -10,6 +10,15 @@ Windows x64용 휘고트 브라우저입니다. 1.3.0부터 제품 표시 이름
 
 ## 다운로드
 
+> **1.3.1d WebView2 정식판 · 독립 업데이터 초기 연결**
+>
+> [업데이터 + 1.3.1d 설치 ZIP (권장)](https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.1d/Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip) · [릴리스 및 설치 안내](https://github.com/hwigoat/Hwigoat-Rust/releases/tag/1.3.1d) · [SHA-256](https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.1d/SHA256SUMS.txt)
+>
+> 이 ZIP 하나에 브라우저가 포함되어 있습니다. 전체 압축을 풀고 `Hwigoat-Updater-Setup.exe`를 실행하세요. 포함된 브라우저 설치 질문에 **예**를 선택하면 설치됩니다(기본값 아니요). 자동 설치는 별도 선택이며, 동의한 관리형 설치본에만 서명된 필수 업데이트가 정상 종료 후 적용됩니다. 시작 메뉴의 **Hwigoat Updater → Hwigoat Browser (managed)**로 실행하세요.
+>
+> [공식 관리형 업데이트 채널](https://github.com/hwigoat/Hwigoat-Rust/releases/tag/next-channel-control-v1)의 서명된 정책과 1.3.1d 원본 다운로드를 [Windows 실서버 검증](https://github.com/hwigoat/Hwigoat-Rust/actions/runs/52194558390)에서 확인했습니다. 현재 1.3.1d는 선택 업데이트이며, 기존 비관리 설치본은 자동 전환되지 않습니다. 일반 브라우저 ZIP은 별도 수동 실행용입니다. Windows 게시자 서명은 없으므로 운영체제 보호 기능을 유지하고 제공된 해시와 출처를 확인하세요.
+
+
 | 선택 | 정식판 1.2.6 | 공개 베타 1.3.0 |
 | --- | --- | --- |
 | 제품명 | Hwigoat Rust | Hwigoat The Next |
