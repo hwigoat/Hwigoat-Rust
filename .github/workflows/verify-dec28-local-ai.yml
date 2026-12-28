@@ -1,0 +1,63 @@
+name: Hwigoat AI on-demand lab
+on:
+  push:
+    branches: [verify/dec28-local-ai-on-demand]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile exact native broker
+        run: cargo build --manifest-path browser/Cargo.toml --locked --release --features next-public-beta132 --example hwigoat_ai_lab
+      - name: Auth, cancellation, Korean fixture contract and process lifecycle
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path browser/target/release/examples/hwigoat_ai_lab.exe).Path
+          $out = & $exe --self-check
+          $rc = $LASTEXITCODE
+          $out | Write-Host
+          if ($rc -ne 0) { throw "fixture failure" }
+          $start = @($out | Select-String 'WORKER_STARTED pid=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          $end = @($out | Select-String 'WORKER_REAPED pid=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          if ($start.Count -lt 12 -or ($start -join ',') -ne ($end -join ',')) { throw "worker lifecycle mismatch" }
+          foreach ($id in $end) { if (Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue) { throw "worker pid remains: $id" } }
+      - name: Actual small open-model inference (synthetic text, no production data)
+        shell: pwsh
+        env:
+          HWIGOAT_CI_LOCAL_AI_GUARD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'hwigoat-ai-lab'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = Join-Path $dir 'llama.zip'
+          $model = Join-Path $dir 'smol.gguf'
+          curl.exe --fail --location --retry 2 -o $zip 'https://github.com/ggml-org/llama.cpp/releases/download/b13738/llama-b13738-bin-win-cpu-x64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'runtime download failed' }
+          if ((Get-FileHash $zip).Hash.ToLower() -ne '90436fcb0d3805144a0159ca2061c98e8ca10884ae8aee8637bd2600bc62676b') { throw 'runtime hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'runtime')
+          curl.exe --fail --location --retry 2 -o $model 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+          if ($LASTEXITCODE -ne 0) { throw 'model download failed' }
+          if ((Get-FileHash $model).Hash.ToLower() -ne '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d') { throw 'model hash mismatch' }
+          $servers = @(Get-ChildItem (Join-Path $dir 'runtime') -Recurse -File -Filter 'llama-server.exe')
+          if ($servers.Count -ne 1) { throw 'runtime server missing or ambiguous' }
+          $server = $servers[0].FullName
+          $sha = (Get-FileHash $server).Hash.ToLower()
+          if (@(Get-NetFirewallProfile | Where-Object { -not $_.Enabled }).Count -ne 0) { throw 'firewall disabled' }
+          $rule = 'HwigoatAiLab-' + [guid]::NewGuid()
+          try {
+            New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Block -Program $server -RemoteAddress '0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0' -Profile Any | Out-Null
+            $r = Get-NetFirewallRule -DisplayName $rule
+            if ($r.Enabled -ne 'True' -or $r.Action -ne 'Block') { throw 'network guard not active' }
+            $exe = (Resolve-Path browser/target/release/examples/hwigoat_ai_lab.exe).Path
+            $out = & $exe --real-ci smol $server $sha $model
+            $rc = $LASTEXITCODE
+            $out | Write-Host
+            if ($rc -ne 0) { throw 'real inference failed' }
+            if (-not ($out -match 'HWIGOAT_AI_REAL_SMOKE')) { throw 'inference evidence missing' }
+            $end = @($out | Select-String 'WORKER_REAPED pid=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if ($end.Count -ne 1) { throw 'real worker not reaped' }
+            if (Get-Process -Id ([int]$end[0]) -ErrorAction SilentlyContinue) { throw 'real worker still alive' }
+          } finally { Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue }

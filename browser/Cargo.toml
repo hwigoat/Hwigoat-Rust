@@ -10,6 +10,7 @@ next-public-beta132 = ["next-webview2", "hwigoat-browser-core/shared-profile-sna
 hwigoat-browser-core = { path = "../browser-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "=0.11.3"
 url = "2"
 [target.'cfg(windows)'.dependencies]
 tao = { version = "=0.38.0", features = ["rwh_06"] }

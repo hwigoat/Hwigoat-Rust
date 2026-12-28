@@ -873,6 +873,7 @@ dependencies = [
  "hwigoat-browser-core",
  "serde",
  "serde_json",
+ "sha2",
  "tao",
  "url",
  "webview2-com",
