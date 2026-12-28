@@ -27,13 +27,16 @@ def baseline(root,z):
     p=root/"hwigoat-baseline.exe";p.write_bytes(exe[0]);return p
 @contextmanager
 def serve(assets):
-    events=queue.Queue()
+    events=queue.Queue();requested=threading.Event();armed=threading.Event();phases=[]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
         def do_HEAD(self):self.reply(False)
         def do_GET(self):self.reply(True)
         def reply(self,body):
+            if self.path=="/start":
+                self.send_response(204 if armed.is_set() else 503);self.send_header("Cache-Control","no-store");self.end_headers();return
             if self.path not in assets:self.send_error(404);return
+            if self.path=="/" and body:requested.set()
             data,ctype=assets[self.path]
             partial=self.headers.get("Range")
             try:lo,hi=byte_range(partial,len(data))
@@ -46,11 +49,13 @@ def serve(assets):
                 except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         def do_POST(self):
             n=int(self.headers.get("Content-Length","0"))
+            if self.path=="/phase" and 0<n<=128:
+                phases.append(self.rfile.read(n).decode("ascii","replace")[:40]);self.send_response(204);self.end_headers();return
             if self.path!="/sample" or not 0<n<=4096:self.send_error(400);return
             events.put(json.loads(self.rfile.read(n)));self.send_response(204);self.end_headers()
     with ThreadingHTTPServer(("127.0.0.1",0),Handler) as http:
         t=threading.Thread(target=http.serve_forever,daemon=True);t.start()
-        try:yield f"http://127.0.0.1:{http.server_port}/",events
+        try:yield f"http://127.0.0.1:{http.server_port}/",events,requested,armed,phases
         finally:http.shutdown();t.join(3)
 def process_sample(win,pid,lane):
     rows=win.rows();result={}
@@ -87,11 +92,11 @@ def trial(win,lane,exe,root,assets,evidence):
     for name in ("GST_PLUGIN_PATH","GST_PLUGIN_PATH_1_0","GST_PLUGIN_SYSTEM_PATH","GST_PLUGIN_SYSTEM_PATH_1_0"):env[name]=str(empty)
     for name in ("GST_REGISTRY","GST_REGISTRY_1_0"):env[name]=str(root/"gst-registry.bin")
     env.update(GST_REGISTRY_FORK="no",GST_PLUGIN_SCANNER=str(empty/"disabled-scanner.exe"),GST_PLUGIN_SCANNER_1_0=str(empty/"disabled-scanner.exe"))
-    with serve(assets) as (url,events), (root/"stdout.log").open("wb") as out,(root/"stderr.log").open("wb") as err:
+    with serve(assets) as (url,events,requested,armed,phases), (root/"stdout.log").open("wb") as out,(root/"stderr.log").open("wb") as err:
         servo=lane=="Servo"
         if not servo:
             p=root/"HwigoatTheNext131WebView2"/"session.json";p.parent.mkdir()
-            p.write_text(json.dumps({"windows":[{"active":0,"tabs":[{"title":"Blank","url":"about:blank"}]}],"auto_update":False,"auto_release":False,"future_glass":False}),encoding="utf-8")
+            p.write_text(json.dumps({"windows":[{"active":0,"tabs":[{"title":"Controlled fixture","url":url}]}],"auto_update":False,"auto_release":False,"future_glass":False}),encoding="utf-8")
         t0=time.monotonic();app=subprocess.Popen([str(exe)]+(["--ci-typed-https-proof","--local-search-control","--ci-media-capability-probe"] if servo else []),cwd=root,env=env,stdout=out,stderr=err);hwnd=None
         samples=[];result=None
         def lines():return (root/"stdout.log").read_text(encoding="utf-8",errors="replace").splitlines()
@@ -104,7 +109,13 @@ def trial(win,lane,exe,root,assets,evidence):
                 edit=user.GetDlgItem(hwnd,310);assert edit;send(edit,0x00B1,0,-1)
                 for ch in "청주 날씨":send(edit,0x0102,ord(ch),1)
                 send(edit,0x0100,13,1)
-            else:win.navigate(hwnd,url)
+            else:
+                # Restore the controlled page directly, matching the proven baseline
+                # launch lane. Delay work until native window focus is established.
+                if not requested.wait(8):
+                    win.navigate(hwnd,url)
+                    if not requested.wait(12):raise RuntimeError("baseline page was not requested")
+                armed.set()
             deadline=time.monotonic()+85
             while time.monotonic()<deadline and app.poll() is None:
                 if win.foreground()!=hwnd:raise RuntimeError("foreground lost")
@@ -117,7 +128,7 @@ def trial(win,lane,exe,root,assets,evidence):
                     try:result=events.get_nowait();break
                     except queue.Empty:pass
                 time.sleep(.5)
-            if result is None:raise RuntimeError("no structured result")
+            if result is None:raise RuntimeError(f"no structured result; requested={requested.is_set()} phases={phases[-8:]}")
             if servo:
                 limit=time.monotonic()+15
                 while time.monotonic()<limit and not any(x.startswith("HWIGOAT_TYPED_SERVO PRESENTED case=synthetic") for x in lines()):time.sleep(.2)
@@ -147,7 +158,7 @@ def comparison(rows):
         result={}
         for engine,g in rows.items():
             values=[r["telemetry"][phase] for r in g if r["telemetry"][phase]]
-            good=[v for v in values if phase=="scroll" or video_valid(v)]
+            good=[r["telemetry"][phase] for r in g if valid_scroll(r)] if phase=="scroll" else [v for v in values if video_valid(v)]
             row={"valid_trials":len(good),"trials":len(g),"mse":[r["telemetry"]["mse"] for r in g]}
             if good and all(v["raf"]["p95"] is not None for v in good):
                 row.update(raf_p95=round(S.median(v["raf"]["p95"] for v in good),2),raf_worst=round(max(v["raf"]["max"] for v in good),2),raf_over50=sum(v["raf"]["over50"] for v in good))

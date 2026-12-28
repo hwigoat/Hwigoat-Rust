@@ -7,7 +7,9 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const raf=()=>new Promise(r=>requestAnimationFrame(r));
 const stats=a=>{let b=a.slice().sort((a,b)=>a-b),n=b.length;return {n,p95:n?b[Math.ceil(.95*n)-1]:null,max:n?b[n-1]:null,over50:b.filter(x=>x>50).length,over100:b.filter(x=>x>100).length}};
 const result={scroll:null,h264:null,vp9:null,mse:typeof MediaSource==="function",assayError:""};
-const phase=(name)=>{document.getElementById("progress").textContent=name;};
+const local=location.hostname==="127.0.0.1";
+const phase=(name)=>{document.getElementById("progress").textContent=name;if(local)fetch("/phase",{method:"POST",body:name,cache:"no-store"}).catch(()=>{});};
+async function armed(){if(!local)return;for(let i=0;i<150;i++){try{const r=await fetch("/start",{cache:"no-store"});if(r.ok)return;}catch(_){}await sleep(100);}throw new Error("baseline focus gate timed out");}
 async function scrollTest(){
  const main=document.querySelector("main"), t=performance.now();
  for(let n=0;n<360;n++){const a=document.createElement("article");a.innerHTML="<h2>Document "+n+"</h2><p>Controlled row "+n+"</p><i></i><i></i>";main.append(a);}
@@ -41,7 +43,7 @@ async function videoTest(file){
  const out={ready_ms:ready,wall_start_ms:wallStart,wall_end_ms:Date.now(),elapsed_ms:performance.now()-start,clock:v.currentTime-initial,width:v.videoWidth,height:v.videoHeight,paused:v.paused,error:v.error?v.error.code:0,reject,hidden,draws,distinct:hashes.size,callbacks:cb,presented:latest?latest.presentedFrames-f0:null,total:q0&&q1?q1.totalVideoFrames-q0.totalVideoFrames:null,dropped:q0&&q1?q1.droppedVideoFrames-q0.droppedVideoFrames:null,raf:stats(rafGaps),frame:stats(callbackGaps)};
  v.pause();v.removeAttribute("src");try{v.load();}catch(_){}v.remove();return out;
 }
-(async()=>{try{phase("scroll");result.scroll=await scrollTest();phase("h264");result.h264=await videoTest("direct.mp4");phase("vp9");result.vp9=await videoTest("direct.webm");}catch(e){result.assayError=String(e&&e.message||e).slice(0,120);}
+(async()=>{try{await armed();phase("scroll");result.scroll=await scrollTest();phase("h264");result.h264=await videoTest("direct.mp4");phase("vp9");result.vp9=await videoTest("direct.webm");}catch(e){result.assayError=String(e&&e.message||e).slice(0,120);}
 phase("complete");const marker=document.createElement("pre");marker.id="hwigoat-media-result";marker.textContent=JSON.stringify(result);document.body.append(marker);
 if(location.hostname==="127.0.0.1")fetch("/sample",{method:"POST",body:JSON.stringify(result),cache:"no-store"}).catch(()=>{});
 })();
