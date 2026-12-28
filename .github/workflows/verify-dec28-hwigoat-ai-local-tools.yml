@@ -1,0 +1,43 @@
+name: Hwigoat AI local consent tools (NO RELEASE)
+on:
+  push:
+    branches: ['verify/dec28-hwigoat-ai-local-tools']
+permissions:
+  contents: read
+jobs:
+  policy-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile dependency-free policy tests
+        run: rustc --edition=2021 --test browser/src/local_tools.rs -o /tmp/hwigoat-local-tools-tests
+      - name: Deny unsafe and unapproved plans
+        run: /tmp/hwigoat-local-tools-tests --nocapture --test-threads=1
+  native-windows:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile dependency-free native action broker
+        shell: pwsh
+        run: |
+          rustc --edition=2021 --test browser/src/local_tools.rs -o "$env:RUNNER_TEMP/hwigoat-local-tools-tests.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native consent / launch / move / normal close own empty Notepad only
+        shell: pwsh
+        env:
+          HWIGOAT_LOCAL_TOOLS_CI_SMOKE: '1'
+        run: |
+          $log = "$env:RUNNER_TEMP/local-tools-result.txt"
+          & "$env:RUNNER_TEMP/hwigoat-local-tools-tests.exe" --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw "Consent broker tests failed" }
+          $s = Get-Content -LiteralPath $log -Raw
+          foreach ($marker in @('native_exact_dialog_decline_no_launch=pass','native_explicit_launch_owned_notepad=pass','native_move_owned_window=pass','native_normal_close_and_stale_token_rejected=pass','network_browser_open=not_executed_no_external_requests')) {
+            if (!$s.Contains($marker)) { throw "Missing marker $marker" }
+          }
+          if (!$s.Contains('native_focus=pass') -and !$s.Contains('native_focus=windows_foreground_policy_denied')) { throw 'Missing actual focus result' }
