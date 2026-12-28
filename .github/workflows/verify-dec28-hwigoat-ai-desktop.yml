@@ -1,0 +1,83 @@
+name: Hwigoat AI standalone Windows app proof (NO RELEASE)
+on:
+  push:
+    branches: [verify/dec28-hwigoat-ai-desktop]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact standalone native app
+        working-directory: browser
+        run: |
+          cargo build --locked --release --bin hwigoat_ai_desktop
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Run actual Korean desktop UI and local synthetic worker smoke
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -cne 'refs/heads/verify/dec28-hwigoat-ai-desktop') { throw 'Isolated proof only' }
+          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('hwigoat-ai-desktop-' + [guid]::NewGuid()))).FullName
+          $env:LOCALAPPDATA = Join-Path $scratch 'Local'
+          $env:APPDATA = Join-Path $scratch 'Roaming'
+          $env:USERPROFILE = $scratch
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA,$env:APPDATA | Out-Null
+          $evidence = (New-Item -ItemType Directory -Path 'ai-desktop-evidence').FullName
+          $env:HWIGOAT_AI_SMOKE_FILE = Join-Path $evidence 'native-smoke.txt'
+          $exe = (Resolve-Path 'browser/target/release/hwigoat_ai_desktop.exe').Path
+          $rules = @()
+          try {
+            # Prevent all outbound traffic from the exact test app except its
+            # own explicit local fixture protocol. No real model or user data.
+            $blocked = 'HwigoatAIDesktopNoExternal-' + [guid]::NewGuid()
+            New-NetFirewallRule -Name $blocked -DisplayName $blocked -Direction Outbound -Enabled True -Action Block -Program $exe -RemoteAddress Internet -Profile Any | Out-Null
+            $rules += $blocked
+            $process = Start-Process -FilePath $exe -ArgumentList '--ci-smoke' -PassThru
+            if (!$process.WaitForExit(90000)) { Stop-Process -Id $process.Id -Force; throw 'Native UI proof timed out' }
+            if ($process.ExitCode -ne 0) { throw ('Desktop exit ' + $process.ExitCode) }
+            $log = Get-Content -LiteralPath $env:HWIGOAT_AI_SMOKE_FILE -Raw
+            $log
+            foreach($marker in @('UI_READY','FIXTURE_NORMAL_START','PASS · Korean synthetic content rendered','FIXTURE_SLOW_START','USER_CANCEL_SIGNAL','PASS · cancellation rendered','HWIGOAT_AI_DESKTOP_SMOKE_PASS')){
+              if (!$log.Contains($marker)) { throw ('Missing evidence marker: ' + $marker) }
+            }
+            if ([regex]::Matches($log,'BROKER_COUNTS spawned=1 reaped=1').Count -ne 2) { throw 'Two actual fixture workers must be reaped' }
+            if ($log.Contains('SMOKE_TIMEOUT')) { throw 'Desktop smoke deadline exceeded' }
+            $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -ieq $exe })
+            if ($left.Count) { throw 'Fixture app/worker still running after close' }
+            'PASS · no exact app/fixture process remained after close'
+          } finally {
+            if ($rules.Count) { Remove-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue }
+          }
+      - name: Package the verified development executable (not a release)
+        run: |
+          $output = (New-Item -ItemType Directory -Path 'ai-desktop-proof').FullName
+          $exe = Join-Path $output 'Hwigoat AI.exe'
+          Copy-Item -LiteralPath 'browser/target/release/hwigoat_ai_desktop.exe' -Destination $exe
+          Copy-Item -LiteralPath 'browser/src/bin/HWIGOAT_AI_DESKTOP.md' -Destination (Join-Path $output 'README-ko.md')
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  Hwigoat AI.exe" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
+          Get-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt')
+          Get-AuthenticodeSignature -LiteralPath $exe | Select-Object Status
+      - name: Keep native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hwigoat-ai-desktop-evidence
+          path: ai-desktop-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Keep the standalone development executable
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hwigoat-ai-desktop-dev-proof-windows-x64
+          path: ai-desktop-proof/
+          if-no-files-found: error
+          retention-days: 7
