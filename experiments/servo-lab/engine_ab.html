@@ -5,7 +5,7 @@
 "use strict";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const raf=()=>new Promise(r=>requestAnimationFrame(r));
-const stats=a=>{let b=a.slice().sort((a,b)=>a-b),n=b.length;return {n,p95:n?b[Math.ceil(.95*n)-1]:null,max:n?b[n-1]:null,over50:b.filter(x=>x>50).length,over100:b.filter(x=>x>100).length}};
+const stats=a=>{let b=a.slice().sort((a,b)=>a-b),n=b.length;return {n,p95:n?b[Math.ceil(.95*n)-1]:null,p99:n?b[Math.ceil(.99*n)-1]:null,max:n?b[n-1]:null,over50:b.filter(x=>x>50).length,over100:b.filter(x=>x>100).length}};
 const result={scroll:null,h264:null,vp9:null,mse:typeof MediaSource==="function",assayError:""};
 const local=location.hostname==="127.0.0.1";
 const phase=(name)=>{document.getElementById("progress").textContent=name;if(local)fetch("/phase",{method:"POST",body:name,cache:"no-store"}).catch(()=>{});};
