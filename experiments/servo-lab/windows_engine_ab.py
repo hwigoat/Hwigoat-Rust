@@ -1,0 +1,180 @@
+"""Actual Servo embedding vs exact published WebView2 browser; same offline workload.
+Not an integrated Servo browser or evidence of production IPC/security parity.
+"""
+import ctypes as C
+from ctypes import wintypes as W
+from contextlib import contextmanager
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import json,os,queue,re,statistics as S,subprocess,sys,tempfile,threading,time
+from pathlib import Path
+from zipfile import ZipFile
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"benchmarks"))
+from compare import Windows, Counters, descendants
+from windows_typed_proof import send, user
+from compare_video import byte_range
+BASE_ZIP="363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b"
+BASE_EXE="840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424"
+RESULT="HWIGOAT_MEDIA_PROBE RESULT "
+BRANCH="refs/heads/verify/dec28-servo-engine-ab"
+def digest(p):return sha256(p.read_bytes()).hexdigest()
+def record(**r):print("ENGINE_AB_RESULT "+json.dumps(r,ensure_ascii=True),flush=True)
+def baseline(root,z):
+    assert digest(z)==BASE_ZIP
+    with ZipFile(z) as f:
+        exe=[f.read(x) for x in f.infolist() if x.filename.lower().split("/")[-1]=="hwigoat-rust.exe"]
+    assert len(exe)==1 and sha256(exe[0]).hexdigest()==BASE_EXE
+    p=root/"hwigoat-baseline.exe";p.write_bytes(exe[0]);return p
+@contextmanager
+def serve(assets):
+    events=queue.Queue()
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*_):pass
+        def do_HEAD(self):self.reply(False)
+        def do_GET(self):self.reply(True)
+        def reply(self,body):
+            if self.path not in assets:self.send_error(404);return
+            data,ctype=assets[self.path]
+            partial=self.headers.get("Range")
+            try:lo,hi=byte_range(partial,len(data))
+            except ValueError:self.send_error(416);return
+            self.send_response(206 if partial else 200)
+            if partial:self.send_header("Content-Range",f"bytes {lo}-{hi}/{len(data)}")
+            self.send_header("Content-Type",ctype);self.send_header("Accept-Ranges","bytes");self.send_header("Content-Length",str(hi-lo+1));self.send_header("Cache-Control","no-store");self.end_headers()
+            if body:
+                try:self.wfile.write(memoryview(data)[lo:hi+1])
+                except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
+        def do_POST(self):
+            n=int(self.headers.get("Content-Length","0"))
+            if self.path!="/sample" or not 0<n<=4096:self.send_error(400);return
+            events.put(json.loads(self.rfile.read(n)));self.send_response(204);self.end_headers()
+    with ThreadingHTTPServer(("127.0.0.1",0),Handler) as http:
+        t=threading.Thread(target=http.serve_forever,daemon=True);t.start()
+        try:yield f"http://127.0.0.1:{http.server_port}/",events
+        finally:http.shutdown();t.join(3)
+def process_sample(win,pid,lane):
+    rows=win.rows();result={}
+    def sample(p,parent):
+        h=win.open(0x1000,False,p)
+        if not h:raise RuntimeError("unreadable child")
+        try:
+            a,b,k,u=(W.FILETIME() for _ in range(4))
+            if not win.process_times(h,C.byref(a),C.byref(b),C.byref(k),C.byref(u)):raise RuntimeError("unreadable times")
+            def val(x):return (int(x.dwHighDateTime)<<32)|int(x.dwLowDateTime)
+            birth=val(a)
+            if birth<parent:return birth
+            c=Counters();c.size=C.sizeof(c)
+            if not win.memory(h,C.byref(c),c.size):raise RuntimeError("unreadable memory")
+            result[f"{p}:{birth}"]={"private":int(c.private),"cpu":(val(k)+val(u))/1e7,"image":rows[p][1]}
+            return birth
+        finally:win.close(h)
+    descendants(rows,pid,sample)
+    if lane=="WebView2" and not any(x["image"]=="msedgewebview2.exe" for x in result.values()):raise RuntimeError("WebView2 tree not present")
+    return {"wall":time.time()*1000,"tree":result}
+def metrics(samples,phase):
+    a=[s for s in samples if phase["wall_start_ms"]+400<=s["wall"]<=phase["wall_end_ms"]-200]
+    if len(a)<5:return None
+    cpu=[]
+    for p,q in zip(a,a[1:]):
+        if set(p["tree"])!=set(q["tree"]):continue
+        cpu.append(sum(q["tree"][k]["cpu"]-p["tree"][k]["cpu"] for k in q["tree"])/((q["wall"]-p["wall"])/1000))
+    return {"samples":len(a),"private_mib":round(S.median(sum(i["private"] for i in s["tree"].values()) for s in a)/1048576,2),
+            "cpu_cores":round(S.mean(cpu),3) if len(cpu)>=3 else None}
+def trial(win,lane,exe,root,assets,evidence):
+    env={k:v for k,v in os.environ.items() if not k.upper().startswith(("GST_","WEBVIEW2_")) and not any(x in k.upper() for x in ("TOKEN","SECRET","PASSWORD","CREDENTIAL","COOKIE","PROXY","API_KEY","AUTHORIZATION"))}
+    env.update(APPDATA=str(root),LOCALAPPDATA=str(root),USERPROFILE=str(root),HWIGOAT_TYPED_EVIDENCE=str(evidence))
+    empty=root/"empty-plugins";empty.mkdir()
+    for name in ("GST_PLUGIN_PATH","GST_PLUGIN_PATH_1_0","GST_PLUGIN_SYSTEM_PATH","GST_PLUGIN_SYSTEM_PATH_1_0"):env[name]=str(empty)
+    for name in ("GST_REGISTRY","GST_REGISTRY_1_0"):env[name]=str(root/"gst-registry.bin")
+    env.update(GST_REGISTRY_FORK="no",GST_PLUGIN_SCANNER=str(empty/"disabled-scanner.exe"),GST_PLUGIN_SCANNER_1_0=str(empty/"disabled-scanner.exe"))
+    with serve(assets) as (url,events), (root/"stdout.log").open("wb") as out,(root/"stderr.log").open("wb") as err:
+        servo=lane=="Servo"
+        if not servo:
+            p=root/"HwigoatTheNext131WebView2"/"session.json";p.parent.mkdir()
+            p.write_text(json.dumps({"windows":[{"active":0,"tabs":[{"title":"Blank","url":"about:blank"}]}],"auto_update":False,"auto_release":False,"future_glass":False}),encoding="utf-8")
+        t0=time.monotonic();app=subprocess.Popen([str(exe)]+(["--ci-typed-https-proof","--local-search-control","--ci-media-capability-probe"] if servo else []),cwd=root,env=env,stdout=out,stderr=err);hwnd=None
+        samples=[];result=None
+        def lines():return (root/"stdout.log").read_text(encoding="utf-8",errors="replace").splitlines()
+        try:
+            hwnd=win.get_window(app);win.focus(hwnd,app);launch=(time.monotonic()-t0)*1000
+            time.sleep(.8)
+            if servo:
+                assert "HWIGOAT_MEDIA_PROBE FEATURE_GSTREAMER=true" in lines()
+                assert any(x.startswith("HWIGOAT_MEDIA_PROBE RUNTIME_GSTREAMER=1.22.8.") for x in lines())
+                edit=user.GetDlgItem(hwnd,310);assert edit;send(edit,0x00B1,0,-1)
+                for ch in "청주 날씨":send(edit,0x0102,ord(ch),1)
+                send(edit,0x0100,13,1)
+            else:win.navigate(hwnd,url)
+            deadline=time.monotonic()+85
+            while time.monotonic()<deadline and app.poll() is None:
+                if win.foreground()!=hwnd:raise RuntimeError("foreground lost")
+                try:samples.append(process_sample(win,app.pid,lane))
+                except RuntimeError:pass
+                if servo:
+                    row=next((x for x in lines() if x.startswith(RESULT)),None)
+                    if row:result=json.loads(row[len(RESULT):]);break
+                else:
+                    try:result=events.get_nowait();break
+                    except queue.Empty:pass
+                time.sleep(.5)
+            if result is None:raise RuntimeError("no structured result")
+            if servo:
+                limit=time.monotonic()+15
+                while time.monotonic()<limit and not any(x.startswith("HWIGOAT_TYPED_SERVO PRESENTED case=synthetic") for x in lines()):time.sleep(.2)
+                raster=any(x.startswith("HWIGOAT_TYPED_SERVO PRESENTED case=synthetic") for x in lines())
+            else:
+                raster=win.get_color(hwnd) is not None
+            return {"launch_ms":launch,"telemetry":result,"raster":raster,"resources":{k:metrics(samples,result[k]) if result[k] else None for k in ("scroll","h264","vp9")}}
+        finally:
+            if hwnd and app.poll() is None:win.message(hwnd,0x10,0,0)
+            try:app.wait(20)
+            except subprocess.TimeoutExpired:app.kill();app.wait(10);raise SystemExit("browser close timeout")
+            if app.returncode!=0:raise RuntimeError(f"browser close {app.returncode}")
+def valid_scroll(r):
+    v=r["telemetry"]["scroll"]
+    return r["raster"] and not r["telemetry"]["assayError"] and v and v["steps"]==60 and v["cards"]==360 and 5700<=v["range"]<=6100 and 7800<=v["elapsed_ms"]<=11000 and not v["hidden"] and v["raf"]["n"]>=10
+def video_valid(v):
+    return v and v["width"]==2560 and v["height"]==1440 and not v["paused"] and not v["error"] and not v["reject"] and not v["hidden"] and 7800<=v["elapsed_ms"]<=10000 and .85<=v["clock"]/(v["elapsed_ms"]/1000)<=1.15 and v["distinct"]>=20
+def full_video(v):
+    return video_valid(v) and v["presented"] is not None and 28.5<=v["presented"]/(v["elapsed_ms"]/1000)<=31.5 and v["dropped"]==0 and v["total"] is not None and v["total"]>=v["presented"]-2
+def comparison(rows):
+    for phase in ("scroll","h264","vp9"):
+        valid=all(len(g)==3 and all(valid_scroll(r) if phase=="scroll" else r["raster"] and full_video(r["telemetry"][phase]) for r in g) for g in rows.values())
+        if valid and phase=="scroll":
+            dims=[r["telemetry"]["scroll"]["viewport"] for g in rows.values() for r in g]
+            # Same static 720 px grid, require similar visible content area.
+            valid=all(max(d[i] for d in dims)/min(d[i] for d in dims)<=1.12 for i in (0,1))
+        result={}
+        for engine,g in rows.items():
+            values=[r["telemetry"][phase] for r in g if r["telemetry"][phase]]
+            good=[v for v in values if phase=="scroll" or video_valid(v)]
+            row={"valid_trials":len(good),"trials":len(g),"mse":[r["telemetry"]["mse"] for r in g]}
+            if good and all(v["raf"]["p95"] is not None for v in good):
+                row.update(raf_p95=round(S.median(v["raf"]["p95"] for v in good),2),raf_worst=round(max(v["raf"]["max"] for v in good),2),raf_over50=sum(v["raf"]["over50"] for v in good))
+            if phase=="scroll" and good:row["ready_ms"]=round(S.median(v["ready_ms"] for v in good),2)
+            if phase!="scroll":row.update(full_frame_trials=sum(bool(full_video(v)) for v in values),decoded_and_clock_trials=len(good))
+            res=[r["resources"][phase] for r in g]
+            if valid and all(res):
+                row["private_mib"]=round(S.median(v["private_mib"] for v in res),2)
+                if all(v["cpu_cores"] is not None for v in res):row["cpu_cores"]=round(S.median(v["cpu_cores"] for v in res),3)
+            result[engine]=row
+        record(gate="comparison",phase=phase,equivalent=valid,lanes=result)
+def main(exe,profile,evidence,fixture,zip_path):
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REF")==BRANCH and os.environ.get("HWIGOAT_CI_ACTIVE_GUARD")=="1" and os.environ.get("HWIGOAT_CI_TOTAL_EGRESS_DENY")=="1"
+    base=baseline(profile,zip_path)
+    assets={"/":((fixture/"hwigoat-media-probe.html").read_bytes(),"text/html; charset=utf-8"),"/media/direct.mp4":((fixture/"hwigoat-direct.mp4").read_bytes(),"video/mp4"),"/media/direct.webm":((fixture/"hwigoat-direct.webm").read_bytes(),"video/webm")}
+    record(gate="provenance",baseline=digest(base),servo=digest(exe),fixture_hashes={k:sha256(v[0]).hexdigest() for k,v in assets.items()},logical_cpus=os.cpu_count(),servo_build="release optimized, lab embedding only")
+    win=Windows();rows={"WebView2":[],"Servo":[]}
+    for n in range(1,4):
+        for lane in (rows if n%2 else reversed(rows)):
+            root=profile/f"{lane}-{n}";root.mkdir()
+            ed=evidence/f"{lane}-{n}";ed.mkdir()
+            try:
+                row=trial(win,lane,exe if lane=="Servo" else base,root,assets,ed)
+                rows[lane].append(row);record(gate="trial",lane=lane,repeat=n,**row)
+            except Exception as e:record(gate="invalid",lane=lane,repeat=n,reason=f"{type(e).__name__}: {str(e)[:200]}")
+            time.sleep(2)
+    comparison(rows)
+    (evidence/"engine-ab.json").write_text(json.dumps(rows,indent=2),encoding="utf-8")
+    assert all(len(x)==3 for x in rows.values()),"One or more invalid trials"
+if __name__=="__main__":main(*[Path(x).resolve(strict=True) for x in sys.argv[1:]])

@@ -1,0 +1,48 @@
+<!doctype html><meta charset="utf-8"><title>Hwigoat Search Fixture</title>
+<style>html{background:#17253c;color:#f3f8ff;font:16px system-ui}body{margin:0}header{position:sticky;top:0;background:#293b50;padding:12px;z-index:9}main{display:grid;grid-template-columns:repeat(3,240px);gap:12px;padding:12px}article{height:130px;border:1px solid #698090;border-radius:14px;background:linear-gradient(135deg,#375369,#182e43);box-shadow:0 3px 12px #0004;padding:10px}i{display:block;margin:14px 0;height:12px;border-radius:4px;background:#8ac9df;width:63%}video{display:block;width:640px;height:360px;background:#111}pre{white-space:pre-wrap;color:#bbf5e0}</style>
+<header id="hwigoat-fixture">Hwigoat 1.3.2 · controlled engine comparison</header><main></main><section id="players"></section><p id="progress">Offline comparison</p>
+<script>
+"use strict";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const raf=()=>new Promise(r=>requestAnimationFrame(r));
+const stats=a=>{let b=a.slice().sort((a,b)=>a-b),n=b.length;return {n,p95:n?b[Math.ceil(.95*n)-1]:null,max:n?b[n-1]:null,over50:b.filter(x=>x>50).length,over100:b.filter(x=>x>100).length}};
+const result={scroll:null,h264:null,vp9:null,mse:typeof MediaSource==="function",assayError:""};
+const phase=(name)=>{document.getElementById("progress").textContent=name;};
+async function scrollTest(){
+ const main=document.querySelector("main"), t=performance.now();
+ for(let n=0;n<360;n++){const a=document.createElement("article");a.innerHTML="<h2>Document "+n+"</h2><p>Controlled row "+n+"</p><i></i><i></i>";main.append(a);}
+ await raf(); await raf();
+ let ready=performance.now()-t,start=performance.now(),wallStart=Date.now(),last=null,gaps=[],steps=0,maxY=0,hidden=false,active=true;
+ function tick(t){if(!active)return;if(last!==null)gaps.push(t-last);last=t;maxY=Math.max(maxY,scrollY);hidden=hidden||document.hidden;requestAnimationFrame(tick);}
+ requestAnimationFrame(tick);
+ for(let i=1;i<=60;i++){scrollTo(0,i*100);steps++;await sleep(Math.max(0,start+i*100-performance.now()));}
+ await sleep(Math.max(0,start+8000-performance.now()));active=false;
+ const out={ready_ms:ready,wall_start_ms:wallStart,wall_end_ms:Date.now(),elapsed_ms:performance.now()-start,steps,range:maxY,raf:stats(gaps),hidden,viewport:[innerWidth,innerHeight],cards:main.children.length};
+ main.remove();scrollTo(0,0);await raf();return out;
+}
+async function videoTest(file){
+ const v=document.createElement("video");v.muted=true;v.playsInline=true;v.preload="auto";document.getElementById("players").append(v);
+ const c=document.createElement("canvas");c.width=32;c.height=24;const ctx=c.getContext("2d");
+ let reject="",cb=0,latest=null,callbackGaps=[],rafGaps=[],lastFrame=null,lastRaf=null,active=false,finished=false;
+ if(typeof v.requestVideoFrameCallback==="function"){function f(t,m){if(finished)return;latest=m;if(active){cb++;if(lastFrame!==null)callbackGaps.push(t-lastFrame);lastFrame=t;}v.requestVideoFrameCallback(f);}v.requestVideoFrameCallback(f);}
+ function r(t){if(finished)return;if(active){if(lastRaf!==null)rafGaps.push(t-lastRaf);lastRaf=t;}requestAnimationFrame(r);}requestAnimationFrame(r);
+ v.src="/media/"+file;try{const p=v.play();if(p&&p.catch)p.catch(e=>reject=e.name);}catch(e){reject=e.name;}
+ const loadStart=performance.now();
+ while(v.currentTime<2&&!v.error&&!reject&&performance.now()-loadStart<16000)await sleep(100);
+ const ready=performance.now()-loadStart;const start=performance.now(),wallStart=Date.now(),initial=v.currentTime;
+ const quality=()=>{try{return v.getVideoPlaybackQuality();}catch(_){return null;}};
+ const q0=quality(),f0=latest&&latest.presentedFrames||0;
+ let hashes=new Set(),draws=0,hidden=false;
+ if(initial>=2&&!v.error&&!reject){active=true;
+ for(let i=0;i<80;i++){if(v.error||v.paused||v.ended)break;hidden=hidden||document.hidden;
+  try{ctx.drawImage(v,0,0,32,24);let raw=ctx.getImageData(0,0,32,24).data,h=2166136261,nonuniform=false;for(let n=0;n<raw.length;n+=4){nonuniform=nonuniform||raw[n]!==raw[0]||raw[n+1]!==raw[1]||raw[n+2]!==raw[2];h=Math.imul(h^raw[n]^(raw[n+1]<<8)^(raw[n+2]<<16),16777619);}if(nonuniform)hashes.add(h);draws++;}catch(_){}
+  await sleep(Math.max(0,start+(i+1)*100-performance.now()));}}
+ active=false;finished=true;const q1=quality();
+ const out={ready_ms:ready,wall_start_ms:wallStart,wall_end_ms:Date.now(),elapsed_ms:performance.now()-start,clock:v.currentTime-initial,width:v.videoWidth,height:v.videoHeight,paused:v.paused,error:v.error?v.error.code:0,reject,hidden,draws,distinct:hashes.size,callbacks:cb,presented:latest?latest.presentedFrames-f0:null,total:q0&&q1?q1.totalVideoFrames-q0.totalVideoFrames:null,dropped:q0&&q1?q1.droppedVideoFrames-q0.droppedVideoFrames:null,raf:stats(rafGaps),frame:stats(callbackGaps)};
+ v.pause();v.removeAttribute("src");try{v.load();}catch(_){}v.remove();return out;
+}
+(async()=>{try{phase("scroll");result.scroll=await scrollTest();phase("h264");result.h264=await videoTest("direct.mp4");phase("vp9");result.vp9=await videoTest("direct.webm");}catch(e){result.assayError=String(e&&e.message||e).slice(0,120);}
+phase("complete");const marker=document.createElement("pre");marker.id="hwigoat-media-result";marker.textContent=JSON.stringify(result);document.body.append(marker);
+if(location.hostname==="127.0.0.1")fetch("/sample",{method:"POST",body:JSON.stringify(result),cache:"no-store"}).catch(()=>{});
+})();
+</script>
