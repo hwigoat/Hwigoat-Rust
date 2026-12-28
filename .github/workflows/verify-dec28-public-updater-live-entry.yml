@@ -1,0 +1,44 @@
+name: Exact public updater live entry check (no release changes)
+on:
+  push:
+    branches: [verify/dec28-public-updater-live-entry]
+permissions:
+  contents: read
+jobs:
+  live-entry:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Exact downloaded worker, installed product and live official check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $work=Join-Path $env:RUNNER_TEMP 'hwigoat-live-entry'
+          New-Item -ItemType Directory -Path $work,(Join-Path $work 'local') | Out-Null
+          $zip=Join-Path $work 'release.zip'
+          $extract=Join-Path $work 'extracted'
+          curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 120 'https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.1d/Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip' -o $zip
+          if($LASTEXITCODE -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '03f365dc9a31906f4d9d7792400ea692486b2d9b027d1aa5d2ea336be6f25328'){throw 'Exact public setup mismatch'}
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $worker=Join-Path $extract 'bundle/worker.exe'
+          if((Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash -ine 'dde30f1e2d82bb8a15ccb6d8050f886ccbc74bea1ab5fc1811718b28ebd078e5'){throw 'Exact worker mismatch'}
+          $env:LOCALAPPDATA=Join-Path $work 'local'
+          $root=Join-Path $env:LOCALAPPDATA 'HwigoatTheNextUpdater'
+          $product=Join-Path $extract 'initial-product'
+          & $worker --install 1.3.1d $product
+          if($LASTEXITCODE){throw 'Public worker could not install exact signed bundled browser'}
+          $ledger=Join-Path $root 'next-active-v1.json'
+          $before=(Get-FileHash -LiteralPath $ledger -Algorithm SHA256).Hash
+          $state=Get-Content -LiteralPath $ledger -Raw | ConvertFrom-Json
+          if($state.active.version -ne '1.3.1d' -or $state.floor -ne '1.3.1d'){throw 'Wrong managed version'}
+          & $worker --auto-updates off
+          if($LASTEXITCODE){throw 'Explicit local opt-out failed'}
+          $out=& $worker --check-official
+          if($LASTEXITCODE -or ($out -join ' ') -notmatch 'No newer verified stable WebView2 release'){throw 'Exact public worker did not receive signed policy'}
+          $out
+          $receipt=Get-Content -LiteralPath (Join-Path $root 'next-channel-control-state-v1') -Raw | ConvertFrom-Json
+          if($receipt.sequence -ne 1 -or $receipt.sha256 -cne '19c3a081e4cf7a8fc62cd083635436844b7385917184fc3c22567006e54b470d'){throw 'Live signed receipt mismatch'}
+          if((Get-FileHash -LiteralPath $ledger -Algorithm SHA256).Hash -cne $before){throw 'Check altered active product'}
+          & $worker --auto-updates
+          if($LASTEXITCODE){throw 'Read local policy failed'}
+          Write-Host 'PASS published worker authenticates live policy and correctly sees no newer offer; active install unchanged.'
