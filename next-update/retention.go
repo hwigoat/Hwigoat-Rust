@@ -113,12 +113,17 @@ func (i *Installer) pruneInactive(ctx context.Context,f *OfficialFeed)(int,error
     if err:=checkRoot(i.root);err!=nil{return 0,err}
     lock,err:=takeLock(filepath.Join(i.root,activationLock),true)
     if err!=nil{return 0,err}
-    defer lock.Close()
     state,err:=i.state()
-    if err!=nil{return 0,err}
-    if _,err:=i.verifiedPath(state.Active);err!=nil{return 0,err}
+    if err!=nil{lock.Close();return 0,err}
+    if _,err:=i.verifiedPath(state.Active);err!=nil{lock.Close();return 0,err}
     entries,err:=os.ReadDir(i.root)
-    if err!=nil{return 0,err}
+    closeErr:=lock.Close()
+    if err!=nil||closeErr!=nil{return 0,errors.Join(err,closeErr)}
+    // Never hold the servicing/launch lock across network requests. A user
+    // may reopen the browser immediately. Reacquire exclusively before the
+    // bounded deletion and abandon if a launch or commit won the race.
+    ctx,cancelAll:=context.WithTimeout(ctx,45*time.Second)
+    defer cancelAll()
     removed:=0
     var problems error
     for _,entry:=range entries {
@@ -166,18 +171,49 @@ func (i *Installer) pruneInactive(ctx context.Context,f *OfficialFeed)(int,error
         remote,err:=f.downloadRecovery(check,a,r,sig)
         cancel()
         if err!=nil || !bytes.Equal(z,remote){problems=errors.Join(problems,fmt.Errorf("retain %s: recovery source unavailable",tag));continue}
-        for _,file:=range []string{executable,slotArchive}{
-            if file==executable&&!hasExe{continue}
-            now,e:=directoryIdentity(dir)
-            if e!=nil || !os.SameFile(identity,now) || checkRoot(dir)!=nil{problems=errors.Join(problems,errors.New("slot changed; cleanup refused"));break}
-            path:=filepath.Join(dir,file)
-            info,e:=os.Lstat(path)
-            if e!=nil || !info.Mode().IsRegular() || indirect(info){problems=errors.Join(problems,errors.New("slot file changed; cleanup refused"));break}
-            if e=os.Remove(path);e!=nil{problems=errors.Join(problems,e);break}
-            removed++
-        }
+        n,err:=i.removeInactivePayload(state,slot{tag,name},identity,a,r,sig,z,hasExe)
+        removed+=n
+        if err!=nil{return removed,errors.Join(problems,err)}
     }
     return removed,problems
+}
+
+func (i *Installer) removeInactivePayload(state ledger,s slot,identity os.FileInfo,a Accepted,raw,sig,z []byte,hasExe bool)(int,error){
+    lock,err:=takeLock(filepath.Join(i.root,activationLock),true)
+    if err!=nil{return 0,fmt.Errorf("cleanup deferred during browser reopening: %w",err)}
+    defer lock.Close()
+    if s.Dir==state.Active.Dir{return 0,errors.New("active slot cleanup refused")}
+    if err=i.requireUnchanged(state,false);err!=nil{return 0,err}
+    if _,err=i.verifiedPath(state.Active);err!=nil{return 0,err}
+    dir:=filepath.Join(i.root,s.Dir)
+    now,e:=directoryIdentity(dir)
+    if e!=nil||!os.SameFile(identity,now)||checkRoot(dir)!=nil{return 0,errors.New("slot changed; cleanup refused")}
+    // Revalidate original signed content & inventory after network waits.
+    b,r,sg,e:=i.slotReceipt(s)
+    if e!=nil||b.info!=a.info||!bytes.Equal(r,raw)||!bytes.Equal(sg,sig){return 0,errors.New("slot receipt changed")}
+    archive,e:=readRegular(filepath.Join(dir,slotArchive),a.info.Size)
+    if e!=nil||!bytes.Equal(archive,z){return 0,errors.New("slot archive changed")}
+    body,e:=a.ReadExecutable(bytes.NewReader(archive))
+    if e!=nil{return 0,e}
+    files,e:=os.ReadDir(dir)
+    if e!=nil{return 0,e}
+    expected:=map[string]bool{manifestFile:true,signatureFile:true,slotArchive:true}
+    if hasExe{expected[executable]=true}
+    if len(files)!=len(expected){return 0,errors.New("slot inventory changed")}
+    for _,file:=range files{if !expected[file.Name()]{return 0,errors.New("unexpected slot item")}}
+    if hasExe&&verifyStagedFile(filepath.Join(dir,executable),int64(len(body)),sha256.Sum256(body))!=nil{return 0,errors.New("slot executable changed")}
+    removed:=0
+    for _,file:=range []string{executable,slotArchive}{
+        if file==executable&&!hasExe{continue}
+        now,e:=directoryIdentity(dir)
+        if e!=nil||!os.SameFile(identity,now)||checkRoot(dir)!=nil{return removed,errors.New("slot changed; cleanup refused")}
+        path:=filepath.Join(dir,file)
+        info,e:=os.Lstat(path)
+        if e!=nil||!info.Mode().IsRegular()||indirect(info){return removed,errors.New("slot file changed; cleanup refused")}
+        if e=os.Remove(path);e!=nil{return removed,e}
+        removed++
+    }
+    return removed,nil
 }
 
 // Restore into a new verified slot, never overwrite the receipt-only directory.

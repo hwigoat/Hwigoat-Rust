@@ -273,6 +273,41 @@ try{
   Close-NormalBrowser $managedLink $root 120
   if((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Profile changed after later normal launch'}
   Write-Host "PASS $mode 1.3.1d fixture to signed 1.3.1e fixture via fixed installed updater entry, exact same worker/dispatcher and user profile, normal newer launch/close"
+  $ledgerPath=Join-Path $root 'next-active-v1.json'
+  $applied=Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json
+  $priorPath=Join-Path $root $applied.previous.dir
+  if($applied.previous.version -ne '1.3.1d' -or (Test-Path (Join-Path $priorPath 'hwigoat-rust.exe')) -or (Test-Path (Join-Path $priorPath 'verified.zip'))){throw 'Prior payload was not retired after committed update'}
+  if(!(Test-Path (Join-Path $priorPath 'next-webview2-update.json')) -or !(Test-Path (Join-Path $priorPath 'next-webview2-update.sig'))){throw 'Recovery receipt missing'}
+  # Simulate unavailable prior ZIP (isolated fixture only), no state loss.
+  $available=Join-Path $env:HWIGOAT_STANDALONE_FIXTURE_ROOT 'previous/Hwigoat-The-Next-1.3.1d-Windows-x64.zip'
+  $tempUnavailable=$available+'.unavailable'
+  Move-Item -LiteralPath $available -Destination $tempUnavailable
+  try{
+    $failed=Run-Bounded 'missing prior package recovery denied' $installedWorker '--recover 1.3.1d' 70
+    if($failed.ExitCode -eq 0){throw 'Unavailable recovery unexpectedly succeeded'}
+    $check=Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json
+    if($check.active.dir -ne $applied.active.dir -or $check.floor -ne '1.3.1e'){throw 'Failed recovery changed active ledger'}
+  }finally{Move-Item -LiteralPath $tempUnavailable -Destination $available}
+  # Actual fixed entry native recovery confirmation; first decline then accept.
+  $ui=Start-Process -FilePath $entry -ArgumentList '--recovery-ui' -PassThru
+  $h=Wait-ExpectedDialog $ui '1.3.1d'
+  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,7) -or !$ui.WaitForExit(15000) -or $ui.ExitCode -ne 0){throw 'Native recovery decline failed'}
+  $check=Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json
+  if($check.active.dir -ne $applied.active.dir){throw 'Decline changed active slot'}
+  $ui=Start-Process -FilePath $entry -ArgumentList '--recovery-ui' -PassThru
+  $h=Wait-ExpectedDialog $ui '1.3.1d'
+  if([SetupDialogs]::DefaultButton($h) -ne 7 -or ![SetupDialogs]::Reply($h,6) -or !$ui.WaitForExit(120000) -or $ui.ExitCode -ne 0){throw 'Native online recovery did not complete'}
+  $restored=Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json
+  if($restored.active.version -ne '1.3.1d' -or $restored.active.dir -eq $applied.previous.dir -or $restored.floor -ne '1.3.1e'){throw 'Recovery was not a fresh slot at unchanged high-water'}
+  $restoredExe=Join-Path (Join-Path $root $restored.active.dir) 'hwigoat-rust.exe'
+  if((Get-FileHash -LiteralPath $restoredExe -Algorithm SHA256).Hash -ine '840d090291332477acd81f32c3ded09eb69922b0d3b8d7fd04ff888494403424'){throw 'Restored executable did not match exact original'}
+  $inactive=Join-Path $root $applied.active.dir
+  if((Test-Path (Join-Path $inactive 'hwigoat-rust.exe')) -or (Test-Path (Join-Path $inactive 'verified.zip'))){throw 'Inactive newer payload was not retired after rollback'}
+  Close-NormalBrowser $managedLink $root 120
+  $final=Get-Content -LiteralPath $ledgerPath -Raw | ConvertFrom-Json
+  if($final.active.version -ne '1.3.1d' -or $final.floor -ne '1.3.1e' -or (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $profileHash){throw 'Recovered browser replayed newer release or modified profile'}
+  Write-Host "PASS $mode genuine native retirement, offline failure, default-No decline, exact redownload rollback, post-rollback launch and profile preservation"
+
  }
 }finally{
  $env:LOCALAPPDATA=$oldLocal

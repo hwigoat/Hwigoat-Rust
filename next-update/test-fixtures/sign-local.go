@@ -78,6 +78,16 @@ func main() {
    assets=append(assets,map[string]any{"name":name,"state":"uploaded","size":len(b)})
   }
   release,e:=json.Marshal(map[string]any{"tag_name":"1.3.1e","draft":false,"prerelease":false,"assets":assets});must(e);must(os.WriteFile(filepath.Join(root,"release.json"),release,0600))
+  // Prior fixture's exact signed release can be downloaded again after retirement.
+  previous:=filepath.Join(root,"previous"); must(os.Mkdir(previous,0700))
+  old:=filepath.Join(filepath.Dir(os.Args[2]),"test-bundle-1.3.1d")
+  oldAssets:=[]map[string]any{}
+  for _,name:=range []string{"next-webview2-update.json","next-webview2-update.sig","Hwigoat-The-Next-1.3.1d-Windows-x64.zip"}{
+    b,e:=os.ReadFile(filepath.Join(old,name));must(e);must(os.WriteFile(filepath.Join(previous,name),b,0600))
+    oldAssets=append(oldAssets,map[string]any{"name":name,"state":"uploaded","size":len(b)})
+  }
+  oldRelease,e:=json.Marshal(map[string]any{"tag_name":"1.3.1d","draft":false,"prerelease":false,"assets":oldAssets})
+  must(e);must(os.WriteFile(filepath.Join(previous,"release.json"),oldRelease,0600))
   p:=struct{
    Schema uint32 `json:"schema"`
    Channel string `json:"channel"`

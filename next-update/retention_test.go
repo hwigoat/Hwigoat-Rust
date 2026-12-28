@@ -90,3 +90,24 @@ func TestRetentionDefersWhenExactRecoveryUnavailableOrUnexpectedFile(t *testing.
     if n,err:=i.pruneInactive(ctx,receiptFeed(t,c));err!=nil||n!=0{t.Fatalf("unexpected files did not inhibit cleanup %d %v",n,err)}
     if _,err:=i.verifiedPath(*s.Previous);err!=nil{t.Fatal("changed unknown directory",err)}
 }
+
+func TestRetentionNetworkDoesNotBlockReopening(t *testing.T){
+    ctx:=context.Background();i,c:=bootstrap(t);d:=makeUpdate(t,"1.3.1d")
+    if err:=i.ApplyAfterClose(ctx,d.s,bytes.NewReader(d.data),d.lookup,fixtureProbe);err!=nil{t.Fatal(err)}
+    f:=receiptFeed(t,c)
+    original:=f.client.Transport
+    var live *LaunchLease
+    f.client.Transport=transportFunc(func(r *http.Request)(*http.Response,error){
+        if live==nil{
+            l,err:=i.OpenActive()
+            if err!=nil{t.Fatal("network cleanup prevents immediate reopen",err)}
+            live=l
+        }
+        return original.RoundTrip(r)
+    })
+    if n,err:=i.pruneInactive(ctx,f);err==nil||n!=0||live==nil{t.Fatalf("cleanup race was not deferred %d %v",n,err)}
+    _=live.Close()
+    state,_:=i.state()
+    if _,err:=i.verifiedPath(*state.Previous);err!=nil{t.Fatal("active reopen lost rollback copy",err)}
+    if n,err:=i.pruneInactive(ctx,receiptFeed(t,c));err!=nil||n!=2{t.Fatalf("cleanup retry failed %d %v",n,err)}
+}

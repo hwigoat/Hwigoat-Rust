@@ -93,6 +93,7 @@ func standaloneUpdaterInterface(ctx context.Context,i *update.Installer,k ed2551
  r,err=showDialog(titleStandaloneUpdater,fmt.Sprintf("검증된 공식 업데이트: %s\n모든 휘고트 창을 정상 종료한 뒤 진행하세요. 현재 버전과 프로필은 설치 검증 완료 전까지 그대로 유지합니다.\n설치할까요?",o.Version()),msgYesNo|iconQuestion|buttonDefault2)
  if err!=nil||r!=buttonYes{return err}
  if err=feed.ApplyExplicit(ctx,i,o.Version(),probe);err!=nil{return err}
+ if _,cleanupErr:=i.PruneInactiveOfficial(ctx);cleanupErr!=nil{fmt.Fprintln(os.Stderr,"Update succeeded; old-version cleanup deferred:",cleanupErr)}
  _,err=showDialog(titleStandaloneUpdater,"공식 제품 업데이트 설치 완료.",msgOK|iconInformation)
  return err
 }

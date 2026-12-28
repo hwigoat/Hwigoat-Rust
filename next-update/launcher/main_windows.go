@@ -337,6 +337,7 @@ func checkLaunchMaintenance(ctx context.Context,i *update.Installer)error{
   if consent,cerr:=i.AutomaticPolicy();cerr==nil&&consent==update.AutomaticRequiredAfterClose{
    if feed,ferr:=i.OfficialFeed();ferr==nil {
     if err=feed.ApplyExplicit(ctx,i,d.MinimumVersion,probe);err==nil{
+     if _,cleanupErr:=i.PruneInactiveOfficial(ctx);cleanupErr!=nil{fmt.Fprintln(os.Stderr,"Update succeeded; old-version cleanup deferred:",cleanupErr)}
      l,err=i.OpenActive()
      if err!=nil{return err}
      version=l.Version()
