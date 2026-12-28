@@ -1,0 +1,170 @@
+name: Activate signed managed WebView2 channel for existing 1.3.1d only
+on:
+  push:
+    branches: [release/dec28-official-131d-channel]
+permissions:
+  contents: read
+concurrency:
+  group: hwigoat-official-webview2-channel
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Download exact authorized released setup and browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view 1.3.1d -R hwigoat/Hwigoat-Rust --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and ([.assets[].name]|sort)==(["Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip","Hwigoat-The-Next-1.3.1d-Windows-x64.zip","SHA256SUMS.txt"]|sort)'
+          gh api repos/hwigoat/Hwigoat-Rust/releases/latest --jq .tag_name | grep -x v1.2.7
+          mkdir -p "$RUNNER_TEMP/channel"
+          cd "$RUNNER_TEMP/channel"
+          for n in Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip Hwigoat-The-Next-1.3.1d-Windows-x64.zip; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 "https://github.com/hwigoat/Hwigoat-Rust/releases/download/1.3.1d/$n" -o "$n"
+          done
+          printf '%s  %s\n' 03f365dc9a31906f4d9d7792400ea692486b2d9b027d1aa5d2ea336be6f25328 Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip 363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b Hwigoat-The-Next-1.3.1d-Windows-x64.zip | sha256sum -c -
+          mkdir bundle
+          unzip -p Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip initial-product/next-webview2-update.json > bundle/next-webview2-update.json
+          unzip -p Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip initial-product/next-webview2-update.sig > bundle/next-webview2-update.sig
+          unzip -p Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip initial-product/Hwigoat-The-Next-1.3.1d-Windows-x64.zip | cmp - Hwigoat-The-Next-1.3.1d-Windows-x64.zip
+          cd bundle
+          printf '%s  %s\n' b91f36ea7ab6cd869c2790e05e8b92e12f5a9923a0603f745ba391f7732335e5 next-webview2-update.json 71fa0ce4c45b56c4baa8f449742f633fb4bae447a36faf2dc4ac7ca45b71f622 next-webview2-update.sig | sha256sum -c -
+      - name: Verify original product identity and sign only the fixed channel offer
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/channel"
+          cat > policy.go <<'GO'
+          package main
+          import ("crypto/ed25519"; "crypto/sha256"; "encoding/base64"; "encoding/json"; "fmt"; "os"; "time")
+          func require(ok bool, msg string) { if !ok { panic(msg) } }
+          func read(p string) []byte { b,e:=os.ReadFile(p); require(e==nil,"read failed"); return b }
+          func main() {
+            pub,e:=base64.StdEncoding.Strict().DecodeString(os.Getenv("UPDATE_PUBLIC_KEY"))
+            require(e==nil && len(pub)==ed25519.PublicKeySize && fmt.Sprintf("%x",sha256.Sum256(pub))=="3e91ad3eb28e20a9328cd6ec6ef3b784dbdf0d20647e88452c16c7954cdd073e","existing public identity missing or mismatched")
+            raw:=read("bundle/next-webview2-update.json")
+            sig,e:=base64.StdEncoding.Strict().DecodeString(string(read("bundle/next-webview2-update.sig")))
+            require(e==nil && ed25519.Verify(pub,append([]byte("Hwigoat The Next WebView2 update v1\x00"),raw...),sig),"original bundle signature mismatch")
+            var m struct {Channel string; Version string; Archive string; Size int64; SHA256 string; Required bool}
+            require(json.Unmarshal(raw,&m)==nil && m.Channel=="next-webview2-win64-v1" && m.Version=="1.3.1d" && m.Archive=="Hwigoat-The-Next-1.3.1d-Windows-x64.zip" && m.Size==972696 && m.SHA256=="363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b","original manifest scope mismatch")
+            seed,e:=base64.StdEncoding.Strict().DecodeString(os.Getenv("UPDATE_SIGNING_KEY"))
+            require(e==nil && len(seed)==ed25519.SeedSize,"existing signing credential unavailable")
+            key:=ed25519.NewKeyFromSeed(seed)
+            require(key.Public().(ed25519.PublicKey).Equal(ed25519.PublicKey(pub)),"signing identity mismatch")
+            now:=time.Now().Unix()
+            raw=[]byte(fmt.Sprintf("{\"schema\":1,\"channel\":\"next-webview2-win64-v1\",\"sequence\":1,\"issued_at\":%d,\"expires_at\":%d,\"action\":\"offer\",\"target\":\"1.3.1d\",\"minimum_floor\":\"1.3.1\"}",now-60,now+13*86400))
+            msg:=append([]byte("Hwigoat The Next WebView2 channel policy v1\x00"),raw...)
+            sig=ed25519.Sign(key,msg)
+            require(ed25519.Verify(pub,msg,sig),"policy verification failed")
+            require(os.WriteFile("bundle/next-webview2-channel-policy.json",raw,0600)==nil,"policy write failed")
+            require(os.WriteFile("bundle/next-webview2-channel-policy.sig",[]byte(base64.StdEncoding.EncodeToString(sig)),0600)==nil,"signature write failed")
+            fmt.Printf("PASS existing product and policy signatures, fixed offer 1.3.1d, sequence 1, expires %d, original Required=%v\n",now+13*86400,m.Required)
+          }
+          GO
+          go run policy.go
+          ls -1 bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checked-131d-official-metadata
+          path: ${{ runner.temp }}/channel/bundle/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: stage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: checked-131d-official-metadata
+          path: metadata
+      - name: Publish only existing signed product metadata and dedicated channel receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=hwigoat/Hwigoat-Rust
+          tag=next-channel-control-v1
+          test "$(find metadata -type f | wc -l)" -eq 4
+          printf '%s  %s\n' b91f36ea7ab6cd869c2790e05e8b92e12f5a9923a0603f745ba391f7732335e5 metadata/next-webview2-update.json 71fa0ce4c45b56c4baa8f449742f633fb4bae447a36faf2dc4ac7ca45b71f622 metadata/next-webview2-update.sig | sha256sum -c -
+          jq -e '.schema==1 and .channel=="next-webview2-win64-v1" and .sequence==1 and .target=="1.3.1d" and .minimum_floor=="1.3.1" and .action=="offer"' metadata/next-webview2-channel-policy.json
+          test "$(wc -c < metadata/next-webview2-channel-policy.sig)" = 88
+          gh api "repos/$repo/releases/latest" --jq .tag_name | grep -x v1.2.7
+          gh release view 1.3.1d -R "$repo" --json isDraft,isPrerelease,assets | jq -e '.isDraft==false and .isPrerelease==false and ([.assets[].name]|sort)==(["Hwigoat-Updater-Setup-1.3.1d-Windows-x64.zip","Hwigoat-The-Next-1.3.1d-Windows-x64.zip","SHA256SUMS.txt"]|sort)'
+          # Do not touch an existing control tag or release, or any legacy release.
+          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then echo 'Control release already exists'; exit 1; fi
+          if gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then echo 'Control tag already exists'; exit 1; fi
+          gh release upload 1.3.1d metadata/next-webview2-update.json metadata/next-webview2-update.sig -R "$repo"
+          mkdir received
+          for n in next-webview2-update.json next-webview2-update.sig; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "https://github.com/$repo/releases/download/1.3.1d/$n" -o "received/$n"
+            cmp "metadata/$n" "received/$n"
+          done
+          gh release create "$tag" metadata/next-webview2-channel-policy.json metadata/next-webview2-channel-policy.sig -R "$repo" --target a0b72abf37c22e8534f7cc1cbdb3f3646b3e94cd --draft --latest=false --title 'Hwigoat WebView2 managed update channel' --notes 'Signed product update metadata only. Not a browser installer. Applies only to compatible managed WebView2 installations; local update choice and normal-close requirements remain. Legacy and beta feeds unchanged.'
+          gh release edit "$tag" -R "$repo" --draft=false --latest=false
+          for n in next-webview2-channel-policy.json next-webview2-channel-policy.sig; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "https://github.com/$repo/releases/download/$tag/$n" -o "received/$n"
+            cmp "metadata/$n" "received/$n"
+          done
+          gh api "repos/$repo/releases/latest" --jq .tag_name | grep -x v1.2.7
+          echo 'PASS signed official update metadata and policy public; legacy latest unchanged'
+  live-verification:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      GO111MODULE: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+      HWIGOAT_TEST_PUBLIC: ${{ vars.UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: a0b72abf37c22e8534f7cc1cbdb3f3646b3e94cd
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify real production discovery and authenticated download using disposable profile
+        shell: pwsh
+        run: |
+          @'
+          package nextupdate
+          import ("context"; "crypto/sha256"; "encoding/base64"; "fmt"; "os"; "testing"; "time")
+          func TestRealPublicChannel(t *testing.T) {
+            p,e:=base64.StdEncoding.Strict().DecodeString(os.Getenv("HWIGOAT_TEST_PUBLIC"))
+            if e!=nil || fmt.Sprintf("%x",sha256.Sum256(p))!="3e91ad3eb28e20a9328cd6ec6ef3b784dbdf0d20647e88452c16c7954cdd073e" {t.Fatal("public key mismatch")}
+            i,e:=NewInstaller(t.TempDir(),p);if e!=nil{t.Fatal(e)}
+            f,e:=i.OfficialFeed();if e!=nil{t.Fatal(e)}
+            ctx,cancel:=context.WithTimeout(context.Background(),4*time.Minute); defer cancel()
+            o,ok,e:=f.Discover(ctx,"1.3.1c")
+            if e!=nil || !ok || o.Version()!="1.3.1d"{t.Fatalf("live verified eligible offer failed: %v %v",ok,e)}
+            z,e:=f.Download(ctx,o)
+            if e!=nil || fmt.Sprintf("%x",sha256.Sum256(z))!="363ce6681fadacd68134eb046b4802f374777161212101c4d3a321613e96097b"{t.Fatalf("live authenticated archive failed: %v",e)}
+            _,ok,e=f.Discover(ctx,"1.3.1d")
+            if e!=nil || ok {t.Fatalf("same-version check failed: %v %v",ok,e)}
+            if _,e:=i.state();!os.IsNotExist(e){t.Fatal("discovery unexpectedly changed active installation")}
+            t.Log("PASS real HTTPS policy + exact offer, verified original archive, current 1.3.1d no redundant update; no activation or user file changes")
+          }
+          '@ | Set-Content -LiteralPath next-update/live_public_channel_test.go -Encoding utf8
+          go test ./next-update -run '^TestRealPublicChannel$' -count=1 -v
+          if($LASTEXITCODE){throw 'Live channel check failed'}
+          go test ./next-update -run 'TestChannelControlPolicyLifecycle|TestChannelControlCommitVetoWhileProbing|TestChannelControlFreshnessAndPurpose|TestOfficialSignedOfferThenVerifiedDownload|TestOfficialStopsIfWithdrawnOrArchiveTampered' -count=1 -v
+          if($LASTEXITCODE){throw 'Signed control regression failed'}
