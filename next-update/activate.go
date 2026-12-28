@@ -395,9 +395,13 @@ func (i *Installer) ready(ctx context.Context, s slot, probe Probe) error {
 
 // RecoverPrevious is a distinct explicit action for a local trusted UI. The
 // UI must request exactly the retained version; automatic code never calls it.
-// No feed is consulted and no old download becomes authorized. The immutable
-// signed retained slot is rechecked, and the high-water version never drops.
+// A retained signed receipt may authorize an exact official re-download after
+// payload cleanup. Local existing payloads are rechecked; the high-water never drops.
 func (i *Installer) RecoverPrevious(ctx context.Context, requested string, probe Probe) error {
+    return i.recoverPrevious(ctx,requested,probe,i.OfficialFeed)
+}
+
+func (i *Installer) recoverPrevious(ctx context.Context, requested string, probe Probe, makeFeed func()(*OfficialFeed,error)) error {
 	if ctx == nil || probe == nil || requested == "" {
 		return errors.New("explicit retained version and readiness probe required")
 	}
@@ -416,6 +420,19 @@ func (i *Installer) RecoverPrevious(ctx context.Context, requested string, probe
 	if s.Previous == nil || s.Previous.Version != requested {
 		return errors.New("requested recovery version is not the verified previous installation")
 	}
+    if _,err:=i.verifiedPath(s.Active);err!=nil{return err}
+    a,raw,sig,online,err:=i.recoveryReceipt(*s.Previous)
+    if err!=nil{return err}
+    if online{
+        // Only missing managed payloads opt into reinstallation. A tampered
+        // present package is never converted into a trusted recovery target.
+        f,err:=makeFeed()
+        if err!=nil{return err}
+        if f==nil || !bytes.Equal(f.pinned,i.key){return errors.New("recovery feed trust mismatch")}
+        z,err:=f.downloadRecovery(ctx,a,raw,sig)
+        if err!=nil{return err}
+        return i.restoreDownloaded(ctx,s,a,raw,sig,z,probe,func()error{return f.matchRecoveryReceipt(ctx,a,raw,sig)})
+    }
 	if err := i.ready(ctx, *s.Previous, probe); err != nil {
 		return err
 	}

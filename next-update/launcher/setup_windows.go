@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"syscall"
 	"unsafe"
 
@@ -71,11 +72,13 @@ func chooseRecovery(ctx context.Context, i *update.Installer) error {
 		_, err := showDialog(titleRecovery, "복구할 수 있는 이전 설치본이 없습니다.", msgOK|iconInformation)
 		return err
 	}
-	ret, err := showDialog(titleRecovery, fmt.Sprintf("검증된 이전 버전 %s(으)로 돌아갈까요?\n모든 휘고트 창을 닫아야 하며, 프로필은 그대로 유지됩니다.", tag), msgYesNo|iconQuestion|buttonDefault2)
+	ret, err := showDialog(titleRecovery, fmt.Sprintf("검증된 이전 버전 %s(으)로 돌아갈까요?\n모든 휘고트 창을 닫아야 하며, 프로필은 그대로 유지됩니다. 이전 실행 파일을 정리했다면 공식 서버에서 검증된 설치본을 다시 받습니다.", tag), msgYesNo|iconQuestion|buttonDefault2)
 	if err != nil || ret != buttonYes {
 		return err
 	}
-	return i.RecoverPrevious(ctx, tag, probe)
+	if err:=i.RecoverPrevious(ctx,tag,probe);err!=nil{return err}
+    if _,err:=i.PruneInactiveOfficial(ctx);err!=nil{fmt.Fprintln(os.Stderr,"Recovery succeeded; old-version cleanup deferred:",err)}
+    return nil
 }
 
 func setupInterface(ctx context.Context, i *update.Installer, install func() error) error {

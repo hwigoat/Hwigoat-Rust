@@ -441,9 +441,13 @@ func run(args []string) error {
 	case len(args)==1 && args[0]=="--recovery-ui":
 		return chooseRecovery(ctx,i)
 	case len(args)==3 && (args[0]=="--install" || args[0]=="--apply"):
-		return installBundle(ctx, i, args[0]=="--install", args[1], args[2], k)
+		if err:=installBundle(ctx, i, args[0]=="--install", args[1], args[2], k);err!=nil{return err}
+        if args[0]=="--apply"{if _,err:=i.PruneInactiveOfficial(ctx);err!=nil{fmt.Fprintln(os.Stderr,"Update succeeded; old-version cleanup deferred:",err)}}
+        return nil
 	case len(args)==2 && args[0]=="--recover":
-		return i.RecoverPrevious(ctx, args[1], probe)
+		if err:=i.RecoverPrevious(ctx,args[1],probe);err!=nil{return err}
+        if _,err:=i.PruneInactiveOfficial(ctx);err!=nil{fmt.Fprintln(os.Stderr,"Recovery succeeded; old-version cleanup deferred:",err)}
+        return nil
 	case len(args)==1 && args[0]=="--check-official":
 		f,err:=i.OfficialFeed()
 		if err!=nil { return err }
@@ -460,7 +464,9 @@ func run(args []string) error {
 	case len(args)==2 && args[0]=="--apply-official":
 		f,err:=i.OfficialFeed()
 		if err!=nil { return err }
-		return f.ApplyExplicit(ctx,i,args[1],probe)
+		if err:=f.ApplyExplicit(ctx,i,args[1],probe);err!=nil{return err}
+        if _,err:=i.PruneInactiveOfficial(ctx);err!=nil{fmt.Fprintln(os.Stderr,"Update succeeded; old-version cleanup deferred:",err)}
+        return nil
 	case (len(args)==1||len(args)==2) && args[0]=="--auto-updates":
 		if len(args)==2{
 			if err:=i.SetAutomaticPolicy(update.AutomaticPolicy(args[1]));err!=nil{return err}
@@ -519,6 +525,7 @@ func run(args []string) error {
 			fmt.Fprintf(os.Stderr,"No automatic update applied: %v\n",out.UpdateError)
 		}else if out.Applied{
 			fmt.Printf("Verified update %s applied after last close; browser not relaunched.\n",out.OfferVersion)
+            if _,err:=i.PruneInactiveOfficial(ctx);err!=nil{fmt.Fprintln(os.Stderr,"Update succeeded; old-version cleanup deferred:",err)}
 		}else if out.OfferVersion!= "" {
 			fmt.Printf("Verified official offer: %s. No automatic update applied.\n",out.OfferVersion)
 		}

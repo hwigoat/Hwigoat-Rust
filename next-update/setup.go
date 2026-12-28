@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-// VerifiedRecoveryTarget reports only the retained authenticated prior slot.
+// VerifiedRecoveryTarget reports only the retained authenticated prior slot or receipt.
 // RecoverPrevious repeats all checks under the exclusive close/activation gate;
 // a change between displaying this result and committing cannot be accepted.
 func (i *Installer) VerifiedRecoveryTarget() (string, bool, error) {
@@ -25,7 +25,7 @@ func (i *Installer) VerifiedRecoveryTarget() (string, bool, error) {
 	if s.Previous == nil {
 		return "", false, nil
 	}
-	if _, err := i.verifiedPath(*s.Previous); err != nil {
+	if _, _, _, _, err := i.recoveryReceipt(*s.Previous); err != nil {
 		return "", false, err
 	}
 	return s.Previous.Version, true, nil
